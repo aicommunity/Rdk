@@ -110,6 +110,7 @@ void UItem::FindConnectedProperty(const NameT &item_property_name, int index, UI
 // или вызов деструктора, если Storage == 0
 void UItem::Free(void)
 {
+ AdvanceIdentityObservation();
  DisconnectAll();
  UConnector::Free();
 }
