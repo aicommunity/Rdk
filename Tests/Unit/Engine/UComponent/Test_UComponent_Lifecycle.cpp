@@ -11,6 +11,9 @@ namespace {
 struct OperationReporter : UModule {
     void Report(const std::string& operation,const std::string& reason) {RecordOperationFailure(operation,reason);}
 };
+struct IdentityTestComponent : UComponent {
+    UComponent* New() override {return new IdentityTestComponent;}
+};
 }
 TEST(UModuleOperationDiagnostics,SuccessDoesNotEraseAnEarlierFailure)
 {
@@ -230,7 +233,7 @@ TEST(UModuleIdentityObservation, DestructionAndSameAddressReplacementNeverRevive
 
 TEST(UModuleIdentityObservation, OwnerRoundTripRevokesEvenWhenAddressAndFinalOwnerMatch)
 {
-    UComponent component,owner;
+    IdentityTestComponent component,owner;
     component.SetOwner(&owner);const auto original=component.ObserveIdentity();
     component.SetOwner(&owner);EXPECT_TRUE(original.IsCurrent());
     component.SetOwner(0);component.SetOwner(&owner);
@@ -240,7 +243,7 @@ TEST(UModuleIdentityObservation, OwnerRoundTripRevokesEvenWhenAddressAndFinalOwn
 
 TEST(UModuleIdentityObservation, StaticFreeRevokesWithoutDestroyingTheModule)
 {
-    UComponent component;component.SetStaticFlag(true);const auto identity=component.ObserveIdentity();
+    IdentityTestComponent component;component.SetStaticFlag(true);const auto identity=component.ObserveIdentity();
     component.Free();EXPECT_TRUE(identity.IsAlive());EXPECT_FALSE(identity.IsCurrent());
     const auto reused=component.ObserveIdentity();component.Reset();EXPECT_TRUE(reused.IsCurrent());
 }
