@@ -204,9 +204,10 @@ TEST(UModuleIdentityObservation, DefaultAssignmentAndUnInitRevokeBeforeCallbacks
     public:
         UModuleIdentityObservation watched;
         bool revokedAtDefault=false,revokedAtUnInit=false;
+        unsigned uninitCalls=0;
     protected:
         bool ADefault() override {revokedAtDefault=!watched.IsCurrent();return ObservedModule::ADefault();}
-        void AUnInit() override {revokedAtUnInit=!watched.IsCurrent();ObservedModule::AUnInit();}
+        void AUnInit() override {++uninitCalls;revokedAtUnInit=!watched.IsCurrent();ObservedModule::AUnInit();}
     };
     WatchedModule module;module.watched=module.ObserveIdentity();module.Default();
     EXPECT_TRUE(module.revokedAtDefault);EXPECT_TRUE(module.watched.IsAlive());
@@ -216,7 +217,13 @@ TEST(UModuleIdentityObservation, DefaultAssignmentAndUnInitRevokeBeforeCallbacks
     EXPECT_TRUE(original.IsCurrent());
     module.Init();module.watched=module.ObserveIdentity();module.UnInit();
     EXPECT_TRUE(module.revokedAtUnInit);EXPECT_FALSE(module.watched.IsCurrent());
-    const auto inactive=module.ObserveIdentity();module.UnInit();EXPECT_TRUE(inactive.IsCurrent());
+    // Generic UModule::UnInit does not clear InitFlag: another call executes
+    // the native hook again and must revoke another observation.
+    ASSERT_TRUE(module.IsInit());const auto repeated=module.ObserveIdentity();module.watched=repeated;
+    const auto calls=module.uninitCalls;module.UnInit();EXPECT_FALSE(repeated.IsCurrent());
+    EXPECT_TRUE(module.revokedAtUnInit);EXPECT_EQ(module.uninitCalls,calls+1);
+    ObservedModule neverInitialized;ASSERT_FALSE(neverInitialized.IsInit());
+    const auto inactive=neverInitialized.ObserveIdentity();neverInitialized.UnInit();EXPECT_TRUE(inactive.IsCurrent());
 }
 
 TEST(UModuleIdentityObservation, DestructionAndSameAddressReplacementNeverReviveObservation)
