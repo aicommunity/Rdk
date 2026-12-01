@@ -22,6 +22,7 @@ See file license.txt for more information
 namespace RDK {
 
 class UModule;
+class UModuleIdentityObservation;
 struct UModuleOperationFailure
 {
  std::uint64_t Sequence=0;
@@ -42,6 +43,22 @@ private:
  std::uint64_t Revision=0;
  UModuleLifecycleObservation(std::shared_ptr<State> state,std::uint64_t revision);
  friend class UModule;
+ friend class UModuleIdentityObservation;
+};
+
+/// Non-owning process-local identity of one use of a module. Unlike lifecycle
+/// observations, it survives ordinary dynamics resets and coefficient rebuilds.
+class RDK_LIB_TYPE UModuleIdentityObservation
+{
+public:
+ UModuleIdentityObservation()=default;
+ bool IsAlive() const;
+ bool IsCurrent() const;
+private:
+ std::shared_ptr<UModuleLifecycleObservation::State> ObservedState;
+ std::uint64_t Revision=0;
+ UModuleIdentityObservation(std::shared_ptr<UModuleLifecycleObservation::State> state,std::uint64_t revision);
+ friend class UModule;
 };
 
 class RDK_LIB_TYPE UModule
@@ -60,6 +77,8 @@ private:
 protected:
  /// For native overrides that enter lifecycle directly, without before-hooks.
  void AdvanceLifecycleObservation();
+ /// Revoke observations before replacing/detaching a module, including pool return.
+ void AdvanceIdentityObservation();
  // Process-local diagnostics, independent of lifecycle return-value artifacts.
  // UContainer records exceptions it catches and forwards them to its owners.
  void RecordOperationFailure(const std::string& operation,const std::string& reason);
@@ -77,6 +96,10 @@ virtual ~UModule(void);
 /// assignment/destruction. Calculate and no-op Build/Init do not invalidate it.
 /// Never serialized; copying a module creates an independent identity.
 UModuleLifecycleObservation ObserveLifecycle() const;
+/// Invalidated before Default, assignment, actual UnInit, owner change, Free or
+/// destruction. Reset, Build, Init and Calculate preserve this identity. It is
+/// neither a semantic model hash nor transferable/serialized edit authority.
+UModuleIdentityObservation ObserveIdentity() const;
  std::uint64_t OperationFailureSequence() const;
  bool HasOperationFailureSince(std::uint64_t sequence) const;
  UModuleOperationFailure LastOperationFailure() const;

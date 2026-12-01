@@ -3,12 +3,16 @@
 #include <string>
 #include <vector>
 #include <thread>
+#include <new>
 
 using namespace RDK;
 
 namespace {
 struct OperationReporter : UModule {
     void Report(const std::string& operation,const std::string& reason) {RecordOperationFailure(operation,reason);}
+};
+struct IdentityTestComponent : UComponent {
+    UComponent* New() override {return new IdentityTestComponent;}
 };
 }
 TEST(UModuleOperationDiagnostics,SuccessDoesNotEraseAnEarlierFailure)
@@ -182,4 +186,93 @@ TEST(UModuleLifecycleObservation, DirectContainerInitAndUnInitKeepTheirNativeHoo
     EXPECT_EQ(component.genericBeforeHooks,0);
     EXPECT_EQ(component.order,(std::vector<std::string>{"init","uninit"}));
     const auto inactive=component.ObserveLifecycle();component.UnInit();EXPECT_TRUE(inactive.IsCurrent());
+}
+
+TEST(UModuleIdentityObservation, PreservesIdentityAcrossDynamicsAndCoefficientRebuild)
+{
+    ObservedModule module;module.Default();const auto identity=module.ObserveIdentity();
+    const auto lifecycle=module.ObserveLifecycle();
+    module.Build();module.Init();module.Init();module.Reset();module.Calculate();
+    module.InvalidateStructure();module.Build();
+    EXPECT_TRUE(identity.IsAlive());EXPECT_TRUE(identity.IsCurrent());
+    EXPECT_FALSE(lifecycle.IsCurrent());
+}
+
+TEST(UModuleIdentityObservation, DefaultAssignmentAndUnInitRevokeBeforeCallbacks)
+{
+    class WatchedModule : public ObservedModule {
+    public:
+        UModuleIdentityObservation watched;
+        bool revokedAtDefault=false,revokedAtUnInit=false;
+        unsigned uninitCalls=0;
+    protected:
+        bool ADefault() override {revokedAtDefault=!watched.IsCurrent();return ObservedModule::ADefault();}
+        void AUnInit() override {++uninitCalls;revokedAtUnInit=!watched.IsCurrent();ObservedModule::AUnInit();}
+    };
+    WatchedModule module;module.watched=module.ObserveIdentity();module.Default();
+    EXPECT_TRUE(module.revokedAtDefault);EXPECT_TRUE(module.watched.IsAlive());
+    const auto beforeAssignment=module.ObserveIdentity();ObservedModule source;
+    static_cast<UModule&>(module)=source;EXPECT_FALSE(beforeAssignment.IsCurrent());
+    const auto original=source.ObserveIdentity();ObservedModule copy(source);copy.Default();
+    EXPECT_TRUE(original.IsCurrent());
+    module.Init();module.watched=module.ObserveIdentity();module.UnInit();
+    EXPECT_TRUE(module.revokedAtUnInit);EXPECT_FALSE(module.watched.IsCurrent());
+    // Generic UModule::UnInit does not clear InitFlag: another call executes
+    // the native hook again and must revoke another observation.
+    ASSERT_TRUE(module.IsInit());const auto repeated=module.ObserveIdentity();module.watched=repeated;
+    const auto calls=module.uninitCalls;module.UnInit();EXPECT_FALSE(repeated.IsCurrent());
+    EXPECT_TRUE(module.revokedAtUnInit);EXPECT_EQ(module.uninitCalls,calls+1);
+    ObservedModule neverInitialized;ASSERT_FALSE(neverInitialized.IsInit());
+    const auto inactive=neverInitialized.ObserveIdentity();neverInitialized.UnInit();EXPECT_TRUE(inactive.IsCurrent());
+}
+
+TEST(UModuleIdentityObservation, DestructionAndSameAddressReplacementNeverReviveObservation)
+{
+    alignas(ObservedModule) unsigned char memory[sizeof(ObservedModule)];
+    auto first=new(memory) ObservedModule;const auto original=first->ObserveIdentity();
+    first->~ObservedModule();EXPECT_FALSE(original.IsAlive());EXPECT_FALSE(original.IsCurrent());
+    auto second=new(memory) ObservedModule;const auto replacement=second->ObserveIdentity();
+    EXPECT_EQ(static_cast<void*>(second),static_cast<void*>(memory));
+    EXPECT_TRUE(replacement.IsCurrent());EXPECT_FALSE(original.IsCurrent());
+    second->~ObservedModule();EXPECT_FALSE(replacement.IsAlive());
+    const UModuleIdentityObservation empty;EXPECT_FALSE(empty.IsAlive());EXPECT_FALSE(empty.IsCurrent());
+}
+
+TEST(UModuleIdentityObservation, OwnerRoundTripRevokesEvenWhenAddressAndFinalOwnerMatch)
+{
+    IdentityTestComponent component,owner;
+    component.SetOwner(&owner);const auto original=component.ObserveIdentity();
+    component.SetOwner(&owner);EXPECT_TRUE(original.IsCurrent());
+    component.SetOwner(0);component.SetOwner(&owner);
+    EXPECT_TRUE(original.IsAlive());EXPECT_FALSE(original.IsCurrent());
+    EXPECT_EQ(component.GetOwner().Get(),&owner);component.SetOwner(0);
+}
+
+TEST(UModuleIdentityObservation, StaticFreeRevokesWithoutDestroyingTheModule)
+{
+    IdentityTestComponent component;component.SetStaticFlag(true);const auto identity=component.ObserveIdentity();
+    component.Free();EXPECT_TRUE(identity.IsAlive());EXPECT_FALSE(identity.IsCurrent());
+    const auto reused=component.ObserveIdentity();component.Reset();EXPECT_TRUE(reused.IsCurrent());
+}
+
+TEST(UModuleIdentityObservation, NativeContainerUnInitRevokesBeforeItsDirectHook)
+{
+    class DirectContainer : public UNet {
+    public:
+        UModuleIdentityObservation watched;bool revokedAtUnInit=false;
+    protected:
+        void AUnInit() override {revokedAtUnInit=!watched.IsCurrent();}
+    };
+    DirectContainer component;component.SetActivity(true);const auto original=component.ObserveIdentity();
+    component.Init();EXPECT_TRUE(original.IsCurrent());component.Reset();EXPECT_TRUE(original.IsCurrent());
+    component.watched=original;component.UnInit();EXPECT_TRUE(component.revokedAtUnInit);
+    EXPECT_FALSE(original.IsCurrent());const auto inactive=component.ObserveIdentity();
+    component.UnInit();EXPECT_TRUE(inactive.IsCurrent());
+}
+
+TEST(UModuleIdentityObservation, DiagnosticsDoNotRevokeIdentity)
+{
+    OperationReporter module;const auto identity=module.ObserveIdentity();
+    module.Report("Build","record only");EXPECT_TRUE(identity.IsCurrent());
+    module=module;EXPECT_TRUE(identity.IsCurrent());
 }

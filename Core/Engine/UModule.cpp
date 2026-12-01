@@ -26,6 +26,8 @@ struct UModuleLifecycleObservation::State
 {
  std::atomic<std::uint64_t> Revision{0};
  std::atomic<bool> Alive{true},Overflowed{false};
+ std::atomic<std::uint64_t> IdentityRevision{0};
+ std::atomic<bool> IdentityOverflowed{false};
  std::atomic<std::uint64_t> FailureSequence{0};
  std::atomic<bool> FailureOverflowed{false};
  mutable std::mutex FailureMutex;
@@ -48,6 +50,26 @@ void UModule::AdvanceLifecycleObservation()
  while(revision!=std::numeric_limits<std::uint64_t>::max())
   if(LifecycleState->Revision.compare_exchange_weak(revision,revision+1,std::memory_order_acq_rel))return;
  LifecycleState->Overflowed.store(true,std::memory_order_release);
+}
+
+UModuleIdentityObservation::UModuleIdentityObservation(
+ std::shared_ptr<UModuleLifecycleObservation::State> state,std::uint64_t revision)
+ : ObservedState(std::move(state)),Revision(revision) {}
+bool UModuleIdentityObservation::IsAlive() const
+{ return ObservedState && ObservedState->Alive.load(std::memory_order_acquire); }
+bool UModuleIdentityObservation::IsCurrent() const
+{
+ return IsAlive() && !ObservedState->IdentityOverflowed.load(std::memory_order_acquire) &&
+  ObservedState->IdentityRevision.load(std::memory_order_acquire)==Revision;
+}
+UModuleIdentityObservation UModule::ObserveIdentity() const
+{ return {LifecycleState,LifecycleState->IdentityRevision.load(std::memory_order_acquire)}; }
+void UModule::AdvanceIdentityObservation()
+{
+ auto revision=LifecycleState->IdentityRevision.load(std::memory_order_acquire);
+ while(revision!=std::numeric_limits<std::uint64_t>::max())
+  if(LifecycleState->IdentityRevision.compare_exchange_weak(revision,revision+1,std::memory_order_acq_rel))return;
+ LifecycleState->IdentityOverflowed.store(true,std::memory_order_release);
 }
 
 std::uint64_t UModule::OperationFailureSequence() const
@@ -87,7 +109,7 @@ UModule::UModule(const UModule& source):UModule()
 { Ready=source.Ready;InitFlag=source.InitFlag; }
 UModule& UModule::operator=(const UModule& source)
 {
- if(this!=&source){AdvanceLifecycleObservation();Ready=source.Ready;InitFlag=source.InitFlag;}
+ if(this!=&source){AdvanceIdentityObservation();AdvanceLifecycleObservation();Ready=source.Ready;InitFlag=source.InitFlag;}
  return *this;
 }
 
@@ -112,6 +134,7 @@ UModule::~UModule(void)
 // Восстановление настроек по умолчанию и сброс процесса счета
 bool UModule::BeforeDefault(void)
 {
+ AdvanceIdentityObservation();
  AdvanceLifecycleObservation();
  ABeforeDefault();
  return true;
@@ -239,6 +262,7 @@ void UModule::Init(void)
 // Выполняет деинициализацию этого объекта
 void UModule::BeforeUnInit(void)
 {
+ AdvanceIdentityObservation();
  AdvanceLifecycleObservation();
  ABeforeUnInit();
 }
