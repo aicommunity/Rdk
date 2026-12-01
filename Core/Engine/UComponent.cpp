@@ -201,6 +201,7 @@ bool UComponent::SetOwner(UEPtr<UComponent> owner)
  if(Owner == owner)
   return true;
 
+ AdvanceIdentityObservation();
  Owner=owner;
  return true;
 }
@@ -362,6 +363,7 @@ UContainerDescription* UComponent::ANewDescription(UComponentDescription* descri
 // Уничтожение этого объекта
 void UComponent::Free(void)
 {
+ AdvanceIdentityObservation();
  if(!StaticFlag)
   delete this;
 }
