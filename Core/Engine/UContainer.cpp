@@ -1102,6 +1102,7 @@ void UContainer::DisconnectPropertyDataSources(void)
 
 void UContainer::Free(void)
 {
+ AdvanceIdentityObservation();
  while(NumComponents)
  {
   ComponentsIdIndex.erase(PComponents[0]->Id);
@@ -1367,7 +1368,7 @@ UId UContainer::AddComponent(UEPtr<UContainer> comp, UEPtr<UIPointer> pointer)
   // Удаляет из таблицы компонентов
   DelComponentTable(comp);
 
-  comp->Owner=0;
+  comp->SetOwner(0);
   throw;
  }
 
@@ -2824,6 +2825,7 @@ void UContainer::UnInit(void)
  if(!IsInit())
   return;
 
+ AdvanceIdentityObservation();
  AdvanceLifecycleObservation();
  RDK_SYS_TRY
  {
@@ -3341,6 +3343,8 @@ void UContainer::AfterDelComponent(UEPtr<UContainer> comp, bool canfree)
 
 void UContainer::DelComponent(UEPtr<UContainer> comp, bool canfree)
 {
+ // Revoke authority before deletion hooks can expose a detached/reused object.
+ comp->AdvanceIdentityObservation();
  BeforeDelComponent(comp,canfree);
  SharesUnInit();
  ADelComponent(comp);
@@ -3357,7 +3361,7 @@ void UContainer::DelComponent(UEPtr<UContainer> comp, bool canfree)
  // Удаляет из таблицы компонентов
  DelComponentTable(comp);
 
- comp->Owner=0;
+ comp->SetOwner(0);
 
  AfterDelComponent(comp,canfree);
 
