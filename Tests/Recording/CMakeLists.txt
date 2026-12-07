@@ -1,12 +1,72 @@
 cmake_minimum_required(VERSION 3.16)
 project(RdkRecordingContract LANGUAGES CXX)
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(WIN32)
+  add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
 find_package(Qt5 REQUIRED COMPONENTS Core)
 find_package(ZLIB REQUIRED)
 enable_testing()
+add_executable(recording_model_store model_store_contract.cpp)
+target_link_libraries(recording_model_store PRIVATE Qt5::Core ZLIB::ZLIB)
+add_test(NAME recording_model_store COMMAND recording_model_store)
 add_executable(recording_contract recording_contract.cpp
     ../../Core/Utilities/Recording/ChunkTrace.cpp
     ../../Core/Utilities/Recording/RecordingSession.cpp)
 target_link_libraries(recording_contract PRIVATE Qt5::Core ZLIB::ZLIB)
 add_test(NAME recording_contract COMMAND recording_contract)
+add_test(NAME recording_file_exclusivity COMMAND recording_contract files)
+add_test(NAME recording_faults COMMAND recording_contract faults)
+add_test(NAME recording_semantic_session COMMAND recording_contract session "${CMAKE_CURRENT_BINARY_DIR}/semantic-session.nmrec")
+add_test(NAME recording_tiled_matrix COMMAND recording_contract matrix "${CMAKE_CURRENT_BINARY_DIR}/matrix.nmrec")
+if(DEFINED RECORDING_BASIC_SOURCE)
+  set(GFLAGS_USE_TARGET_NAMESPACE TRUE)
+  find_package(gflags CONFIG REQUIRED)
+  if(NOT TARGET gflags AND TARGET gflags::gflags)
+    add_library(gflags INTERFACE IMPORTED)
+    set_property(TARGET gflags PROPERTY INTERFACE_LINK_LIBRARIES gflags::gflags)
+  endif()
+  find_package(glog CONFIG REQUIRED)
+  find_package(Qt5 REQUIRED COMPONENTS Core Gui Widgets Network Sql)
+  add_library(recording_statistic_syntax OBJECT "${RECORDING_BASIC_SOURCE}/Core/UStatistic.cpp" statistic_templates.cpp)
+  target_include_directories(recording_statistic_syntax PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../Deploy/Include"
+    "${RECORDING_BASIC_SOURCE}/Core"
+    "${RECORDING_EXTRA_INCLUDE}")
+  target_compile_definitions(recording_statistic_syntax PRIVATE RDK_QT RDK_USE_GLOG RDK_LIB_CVS_REVISION=0)
+  target_link_libraries(recording_statistic_syntax PRIVATE glog::glog Qt5::Core Qt5::Gui Qt5::Widgets Qt5::Network Qt5::Sql)
+endif()
+if(DEFINED RECORDING_CONSOLE_SOURCE)
+  find_package(Qt5 REQUIRED COMPONENTS Core Gui Widgets Network Sql)
+  set(GFLAGS_USE_TARGET_NAMESPACE TRUE)
+  find_package(gflags CONFIG REQUIRED)
+  find_package(glog CONFIG REQUIRED)
+  add_library(recording_console_syntax OBJECT
+    "${RECORDING_CONSOLE_SOURCE}/App/NeuroModelerConsole/TimeLearnerTrainingJob.cpp"
+    "${RECORDING_CONSOLE_SOURCE}/App/NeuroModelerConsole/TimeLearnerProbeJob.cpp"
+    "${RECORDING_CONSOLE_SOURCE}/App/NeuroModelerConsole/TimeLearnerTransportJob.cpp"
+    "${RECORDING_CONSOLE_SOURCE}/App/NeuroModelerConsole/TimeLearnerCalibrationJob.cpp"
+    "${RECORDING_CONSOLE_SOURCE}/Libraries/Nmsdk-PulseLib/Core/TimeLearner/NativeRecognitionTrial.cpp"
+    "${RECORDING_CONSOLE_SOURCE}/Libraries/Nmsdk-PulseLib/Core/TimeLearner/NativeRecognitionObservationValidation.cpp"
+    "${RECORDING_CONSOLE_SOURCE}/Libraries/Nmsdk-PulseLib/Core/TimeLearner/NativeCalibratedState.cpp"
+    "${RECORDING_CONSOLE_SOURCE}/Libraries/Nmsdk-PulseLib/Core/TimeLearner/NativeCalibrationAssessment.cpp"
+    "${RECORDING_CONSOLE_SOURCE}/Libraries/Nmsdk-PulseLib/Core/TimeLearner/ModelIdentity.cpp"
+    "${RECORDING_CONSOLE_SOURCE}/Libraries/Nmsdk-PulseLib/Core/TimeLearner/NativeCalibrationProposal.cpp")
+  target_include_directories(recording_console_syntax PRIVATE
+    "${RECORDING_CONSOLE_SOURCE}/Rdk/Deploy/Include"
+    "${RECORDING_CONSOLE_SOURCE}/Libraries/Nmsdk-PulseLib/Core"
+    "${RECORDING_CONSOLE_SOURCE}/Libraries" "${RECORDING_EXTRA_INCLUDE}")
+  target_compile_definitions(recording_console_syntax PRIVATE RDK_QT RDK_USE_GLOG RDK_LIB_CVS_REVISION=0)
+  target_link_libraries(recording_console_syntax PRIVATE glog::glog Qt5::Core Qt5::Gui Qt5::Widgets Qt5::Network Qt5::Sql)
+  add_executable(recording_recognition_reader recognition_reader_contract.cpp
+    "${RECORDING_CONSOLE_SOURCE}/Libraries/Nmsdk-PulseLib/Core/TimeLearner/StrictNativeJson.cpp"
+    ../../Core/Utilities/Recording/ChunkTrace.cpp ../../Core/Utilities/Recording/RecordingSession.cpp)
+  target_include_directories(recording_recognition_reader PRIVATE
+    "${RECORDING_CONSOLE_SOURCE}/Rdk/Deploy/Include"
+    "${RECORDING_CONSOLE_SOURCE}/Libraries/Nmsdk-PulseLib/Core"
+    "${RECORDING_CONSOLE_SOURCE}/Libraries" "${RECORDING_EXTRA_INCLUDE}")
+  target_compile_definitions(recording_recognition_reader PRIVATE RDK_QT RDK_USE_GLOG RDK_LIB_CVS_REVISION=0)
+  target_link_libraries(recording_recognition_reader PRIVATE glog::glog Qt5::Core Qt5::Gui Qt5::Widgets Qt5::Network Qt5::Sql ZLIB::ZLIB)
+  add_test(NAME recording_recognition_reader COMMAND recording_recognition_reader)
+endif()

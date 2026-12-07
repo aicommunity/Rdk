@@ -76,6 +76,11 @@ void ChunkTraceWriter::Finish() {
     } catch(...) {failed=true;throw;}
 }
 ChunkTraceReader::ChunkTraceReader(std::istream& input,bool diagnostic):input(input),diagnostic(diagnostic) {}
+ChunkTraceReader::ChunkTraceReader(std::istream& input,TracePosition position):input(input),diagnostic(false) {
+    Require(position.offset>=8 && Read(8)==Magic,"invalid_recording_position");
+    input.seekg(std::streamoff(position.offset),std::ios::beg);
+    Require(bool(input),"recording_seek_failed");started=true;sequence=position.sequence;total=position.rawBytes;
+}
 QByteArray ChunkTraceReader::Read(std::size_t count) {
     Require(count<=MaximumChunkBytes,"recording_read_bound");
     QByteArray bytes(int(count),'\0');input.read(bytes.data(),std::streamsize(count));

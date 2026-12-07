@@ -1,11 +1,55 @@
 #include "../../Core/Utilities/Recording/ChunkTrace.h"
 #include "../../Core/Utilities/Recording/RecordingSession.h"
+#include "../../Core/Utilities/Recording/FileRecording.h"
+#include <QTemporaryDir>
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <cstring>
 using namespace RDK::Recording;
 void Check(bool value){if(!value)throw std::runtime_error("contract_failed");}
 int main(int argc,char** argv) try {
+    if(argc==2 && std::string(argv[1])=="files") {
+        QTemporaryDir directory;Check(directory.isValid());const auto path=directory.filePath(QString::fromUtf8("наблюдение.nmrec"));
+        FileRecording file(path,{{"run_id","unicode"}});TraceSchema schema;
+        schema.channels.append(QJsonObject{{"name","soma"},{"units","raw"},{"source","native"}});
+        auto& session=file.Session();const auto stream=session.RegisterStream(schema);
+        session.BeginTrial(stream,{{"trial_id","one"}});
+        session.AppendDoubleSource(stream,0.,1,[](std::size_t){return -0.;});
+        std::istringstream blob("snapshot");session.AppendSnapshotStream(stream,blob,8);
+        session.AppendSnapshot(stream,{});
+        session.EndObservation(stream,{{"complete",false},{"valid",false},{"reason","cancelled"}});
+        file.Close({{"execution","cancelled"}});
+        bool rejected=false;try{FileRecording duplicate(path,{});}catch(const TraceError&){rejected=true;}
+        Check(rejected);QFile input(path);Check(input.open(QIODevice::ReadOnly));Check(input.read(8)==QByteArray("NMRREC01"));
+        std::cout<<"exclusive Unicode recording passed\n";return 0;
+    }
+    if(argc==2 && std::string(argv[1])=="faults") {
+        std::ostringstream stream(std::ios::binary);ChunkTraceWriter writer(stream);Frame frame;frame.payload="sample";
+        writer.Append(frame);writer.Finish();const auto original=stream.str();
+        for(std::size_t i=0;i<original.size();++i) {
+            auto damaged=original;damaged[i]^=1;std::istringstream input(damaged,std::ios::binary);
+            bool rejected=false;try{ChunkTraceReader reader(input);while(reader.Next(frame)){};}catch(const TraceError&){rejected=true;}
+            Check(rejected);
+        }
+        std::ostringstream broken;ChunkTraceWriter failed(broken);broken.setstate(std::ios::badbit);
+        bool rejected=false;try{failed.Append(frame);}catch(const TraceError&){rejected=true;}
+        Check(rejected && failed.Failed());rejected=false;
+        try{failed.Finish();}catch(const TraceError&){rejected=true;}Check(rejected);
+        std::cout<<"corruption and poisoned writer passed\n";return 0;
+    }
+    if(argc==3 && std::string(argv[1])=="matrix") {
+        std::ofstream output(argv[2],std::ios::binary);RecordingSession session(output,nullptr,{{"synthetic_codec_fixture",true}});
+        TraceSchema schema;schema.channels.append(QJsonObject{{"name","matrix"},{"units","raw"},{"source","fixture"}});
+        schema.type=ValueType::Int32;schema.dimensions={1024,1024};const auto stream=session.RegisterStream(schema);Check(stream!=0);
+        session.BeginTrial(stream,{{"trial_id","wide"}});
+        session.AppendEventAt(stream,-0.,{{"kind","signed_zero_fixture"}});
+        std::uint64_t payload=0x7ff8000000000035ULL;double special;std::memcpy(&special,&payload,8);
+        session.AppendEventAt(stream,special,{{"kind","nan_payload_fixture"}});
+        session.AppendIntSource(stream,-0.,1024*1024,[](std::size_t n){return std::int32_t(n)-524288;});
+        session.EndObservation(stream,{{"complete",false},{"valid",false},{"reason","fixture"}});session.EndRun({{"execution","completed"}});
+        Check(session.Status().closed && !session.Status().invalid && session.Status().samples==1);return 0;
+    }
     if(argc==3 && std::string(argv[1])=="session") {
         std::ofstream output(argv[2],std::ios::binary);
         RecordingSession session(output,nullptr,{{"run_id","contract"}});

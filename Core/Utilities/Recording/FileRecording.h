@@ -2,6 +2,8 @@
 #include "RecordingSession.h"
 #include <QFile>
 #include <streambuf>
+#include <filesystem>
+#include <fstream>
 
 namespace RDK::Recording {
 class FileWriteBuffer: public std::streambuf {
@@ -34,12 +36,37 @@ public:
         session=std::make_unique<RecordingSession>(dataStream,&indexStream,identity,std::move(policy));
     }
     RecordingSession& Session(){return *session;}
+    void Flush() {
+        try {
+        dataStream.flush();indexStream.flush();
+        if(!dataStream || !indexStream)throw TraceError("recording_file_flush_failed");
+        }catch(const std::exception& e){session->Invalidate(e.what());throw;}
+    }
     void Close(const QJsonObject& terminal) {
+        try {
         session->EndRun(terminal);
         if(session->Status().invalid)throw TraceError(session->Status().reason);
         if(!data.flush() || !index.flush())throw TraceError("recording_file_flush_failed");
         data.close();index.close();
         if(data.error()!=QFile::NoError || index.error()!=QFile::NoError)throw TraceError("recording_file_close_failed");
+        std::ifstream input(std::filesystem::u8path(data.fileName().toUtf8().constData()),std::ios::binary);
+        std::ifstream lookup(std::filesystem::u8path(index.fileName().toUtf8().constData()),std::ios::binary);
+        if(!input || !lookup)throw TraceError("recording_readback_open_failed");
+        ChunkTraceReader reader(input);Frame frame;std::uint64_t sequence=0;
+        // The index includes the terminal frame. Check each offset before
+        // publication, without retaining an in-memory frame dictionary.
+        while(true) {
+            const auto offset=sequence?std::uint64_t(input.tellg()):8;
+            const bool more=reader.Next(frame);unsigned char raw[16];
+            lookup.read(reinterpret_cast<char*>(raw),16);
+            if(lookup.gcount()!=16)throw TraceError("recording_index_readback_failed");
+            std::uint64_t actualSequence=0,actualOffset=0;
+            for(int i=0;i<8;++i){actualSequence|=std::uint64_t(raw[i])<<(8*i);actualOffset|=std::uint64_t(raw[i+8])<<(8*i);}
+            if(actualSequence!=sequence++ || actualOffset!=offset)throw TraceError("recording_index_readback_failed");
+            if(!more)break;
+        }
+        if(!reader.Complete() || lookup.peek()!=std::char_traits<char>::eof())throw TraceError("recording_readback_incomplete");
+        }catch(const std::exception& e){session->Invalidate(e.what());throw;}
     }
 };
 }

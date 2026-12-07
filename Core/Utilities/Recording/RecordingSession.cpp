@@ -3,6 +3,7 @@
 #include <set>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace RDK::Recording {
 namespace {
@@ -20,7 +21,7 @@ void Put(QByteArray& out,std::uint64_t value,int bytes) {
     for(int i=0;i<bytes;++i)out.append(char((value>>(8*i))&255));
 }
 void PutDouble(QByteArray& out,double number) {
-    static_assert(sizeof(double)==8);std::uint64_t bits;std::memcpy(&bits,&number,8);Put(out,bits,8);
+    static_assert(sizeof(double)==8 && std::numeric_limits<double>::is_iec559);std::uint64_t bits;std::memcpy(&bits,&number,8);Put(out,bits,8);
 }
 }
 RecordingPolicy RecordingPolicy::Decode(const QJsonObject& v) {
@@ -35,10 +36,13 @@ RecordingPolicy RecordingPolicy::Decode(const QJsonObject& v) {
     Require(p.chunkBytes>=4096 && p.bufferBytes>=4*p.chunkBytes,"recording_buffer_limit");
     Require(v["diagnostics"].isObject(),"recording_diagnostics_required");const auto d=v["diagnostics"].toObject();
     Keys(d,{"components","maximum_bytes","maximum_model_seconds"});
-    Require(d["components"].isArray(),"recording_components_required");std::set<QString> seen;
+    Require(d["components"].isArray() && d["components"].toArray().size()<=256,"recording_components_required");
+    std::set<QString> seen;std::size_t componentBytes=0;
     for(const auto& item:d["components"].toArray()) {
         Require(item.isString(),"recording_component_required");const auto path=item.toString();
         Require(!path.trimmed().isEmpty() && seen.insert(path).second,"recording_duplicate_or_empty_component");
+        const auto bytes=path.toUtf8().size();componentBytes+=std::size_t(bytes);
+        Require(bytes<=4096 && componentBytes<=65536,"recording_component_metadata_budget");
         for(const auto c:path)Require(c.unicode()>=32,"recording_component_control_character");
         p.diagnosticComponents.push_back(path);
     }
@@ -58,6 +62,14 @@ QJsonObject RecordingPolicy::Encode() const {
         {"diagnostics",QJsonObject{{"components",components},{"maximum_bytes",double(diagnosticBytes)},
                                    {"maximum_model_seconds",diagnosticModelSeconds}}}};
 }
+std::uint64_t TraceSchema::ElementCount() const {
+    if(dimensions.empty())return std::uint64_t(channels.size());
+    Require(channels.size()==1 && dimensions.size()<=8,"recording_matrix_schema");
+    std::uint64_t total=1;for(auto n:dimensions) {
+        Require(n>0 && n<=9007199254740991ULL/total,"recording_matrix_dimension_bound");total*=n;
+    }
+    return total;
+}
 QJsonObject TraceSchema::Encode() const {
     Require(!channels.empty(),"empty_recording_channels");std::set<QString> names;
     for(const auto& c:channels) {
@@ -67,8 +79,12 @@ QJsonObject TraceSchema::Encode() const {
         Require(names.insert(channel["name"].toString()).second,"duplicate_recording_channel");
     }
     Require(type==ValueType::Float64 || type==ValueType::Int32,"unsupported_recording_scalar");
-    return {{"channels",channels},{"value_type",type==ValueType::Float64?"float64":"int32"},
+    auto result=QJsonObject{{"channels",channels},{"value_type",type==ValueType::Float64?"float64":"int32"},
             {"rest_convention",restConvention}};
+    ElementCount();
+    if(!dimensions.empty()) {QJsonArray shape;for(auto n:dimensions)shape.append(double(n));
+        result["dimensions"]=shape;result["layout"]="row-major";}
+    return result;
 }
 RecordingSession::RecordingSession(std::ostream& out,std::ostream* index,const QJsonObject& run,RecordingPolicy p)
     :policy(RecordingPolicy::Decode(p.Encode())),writer(out,index,policy.chunkBytes) {
@@ -89,6 +105,10 @@ std::uint64_t RecordingSession::RegisterStream(const TraceSchema& schema) {
     try {
         Require(!status.closed && !status.invalid,"recording_session_not_writable");
         const auto definition=schema.Encode();const auto id=std::uint64_t(streams.size()+1);
+        const auto charge=std::size_t(QJsonDocument(definition).toJson(QJsonDocument::Compact).size())+128;
+        const auto budget=std::min<std::size_t>(128*1024,policy.bufferBytes/8);
+        Require(streams.size()<256 && charge<=budget && schemaBytes<=budget-charge,"recording_schema_memory_budget");
+        schemaBytes+=charge;
         streams.emplace(id,Stream{schema});Json(RecordType::Schema,id,definition);return id;
     } catch(const std::exception& e){Fail(e);return 0;}
 }
@@ -97,19 +117,26 @@ void RecordingSession::BeginTrial(std::uint64_t id,const QJsonObject& identity,s
         Require(!status.closed && !status.invalid,"recording_session_not_writable");
         auto& stream=streams.at(id);Require(!stream.active,"recording_trial_already_active");
         stream.trial=++trials;stream.samples=0;stream.revision=revision;stream.active=true;
+        Flush();stream.position=writer.Position();
         Json(RecordType::Trial,id,identity);
     } catch(const std::exception& e){Fail(e);}
 }
 void RecordingSession::Sample(std::uint64_t id,double timestamp,const void* values,std::size_t count,ValueType type) {
-    auto& s=Active(id);Require(count==std::size_t(s.schema.channels.size()) && type==s.schema.type,"recording_sample_shape");
+    SampleSource(id,timestamp,count,type,[&](std::size_t i)->std::uint64_t {
+        if(type==ValueType::Int32)return std::uint32_t(static_cast<const std::int32_t*>(values)[i]);
+        std::uint64_t bits;std::memcpy(&bits,static_cast<const double*>(values)+i,8);return bits;
+    });
+}
+void RecordingSession::SampleSource(std::uint64_t id,double timestamp,std::size_t count,ValueType type,
+    const std::function<std::uint64_t(std::size_t)>& source) {
+    auto& s=Active(id);Require(count==s.schema.ElementCount() && type==s.schema.type,"recording_sample_shape");
     const std::size_t width=type==ValueType::Float64?8:4;
     const auto tile=std::size_t((policy.chunkBytes-40)/width);
     for(std::size_t offset=0;offset<count;) {
         const auto n=std::min(tile,count-offset);QByteArray part;
         Put(part,s.samples,8);PutDouble(part,timestamp);Put(part,offset,8);Put(part,count,8);Put(part,n,4);
         for(std::size_t i=offset;i<offset+n;++i) {
-            if(type==ValueType::Float64)PutDouble(part,static_cast<const double*>(values)[i]);
-            else Put(part,std::uint32_t(static_cast<const std::int32_t*>(values)[i]),4);
+            Put(part,source(i),int(width));
         }
         if(batch.stream!=id || batch.trial!=s.trial || batch.payload.size()+4+part.size()>int(policy.chunkBytes))Flush();
         batch.stream=id;batch.schema=id;batch.trial=s.trial;batch.revision=s.revision;
@@ -123,17 +150,54 @@ void RecordingSession::AppendSample(std::uint64_t id,double time,const std::vect
 void RecordingSession::AppendIntSample(std::uint64_t id,double time,const std::vector<std::int32_t>& values) {
     try{Sample(id,time,values.data(),values.size(),ValueType::Int32);}catch(const std::exception& e){Fail(e);}
 }
+void RecordingSession::AppendDoubleSource(std::uint64_t id,double time,std::size_t count,
+    const std::function<double(std::size_t)>& source) {
+    try {SampleSource(id,time,count,ValueType::Float64,[&](std::size_t i) {
+        const auto value=source(i);std::uint64_t bits;std::memcpy(&bits,&value,8);return bits;
+    });}catch(const std::exception& e){Fail(e);}
+}
+void RecordingSession::AppendIntSource(std::uint64_t id,double time,std::size_t count,
+    const std::function<std::int32_t(std::size_t)>& source) {
+    try {SampleSource(id,time,count,ValueType::Int32,[&](std::size_t i)->std::uint64_t {
+        return std::uint32_t(source(i));
+    });}catch(const std::exception& e){Fail(e);}
+}
 void RecordingSession::AppendEvent(std::uint64_t id,const QJsonObject& event) {
-    try{Active(id);Json(RecordType::Event,id,event);}catch(const std::exception& e){Fail(e);}
+    if(event["time"].isDouble()) {AppendEventAt(id,event["time"].toDouble(),event);return;}
+    try {Active(id);Json(RecordType::Event,id,event);}catch(const std::exception& e){Fail(e);}
+}
+void RecordingSession::AppendEventAt(std::uint64_t id,double timestamp,const QJsonObject& event) {
+    try {
+        Active(id);auto encoded=event;
+        QByteArray bits;PutDouble(bits,timestamp);
+        encoded["time"]=std::isfinite(timestamp)?QJsonValue(timestamp):QJsonValue(QJsonValue::Null);
+        encoded["time_binary64_le"]=QString::fromLatin1(bits.toHex());
+        Json(RecordType::Event,id,encoded);
+    }catch(const std::exception& e){Fail(e);}
 }
 void RecordingSession::AppendSnapshot(std::uint64_t id,const QByteArray& bytes) {
     try {
         auto& s=Active(id);Flush();
-        for(int offset=0;offset<bytes.size();) {
-            const auto n=std::min(int(policy.chunkBytes)-16,bytes.size()-offset);Frame frame;
+        bool first=true;
+        for(qint64 offset=0;first || offset<bytes.size();) {
+            first=false;
+            const auto n=int(std::min<qint64>(qint64(policy.chunkBytes)-16,qint64(bytes.size())-offset));Frame frame;
             frame.type=RecordType::Snapshot;frame.stream=id;frame.schema=id;frame.trial=s.trial;frame.revision=s.revision;
             Put(frame.payload,std::uint64_t(offset),8);Put(frame.payload,std::uint64_t(bytes.size()),8);
             frame.payload.append(bytes.constData()+offset,n);writer.Append(frame);offset+=n;
+        }
+    }catch(const std::exception& e){Fail(e);}
+}
+void RecordingSession::AppendSnapshotStream(std::uint64_t id,std::istream& source,std::uint64_t bytes) {
+    try {
+        auto& s=Active(id);Flush();std::uint64_t offset=0;bool first=true;
+        while(first || offset<bytes) {
+            first=false;const auto n=std::min<std::uint64_t>(policy.chunkBytes-16,bytes-offset);
+            QByteArray block(int(n),'\0');source.read(block.data(),std::streamsize(n));
+            Require(std::uint64_t(source.gcount())==n,"recording_snapshot_source_truncated");
+            Frame frame;frame.type=RecordType::Snapshot;frame.stream=id;frame.schema=id;frame.trial=s.trial;frame.revision=s.revision;
+            Put(frame.payload,offset,8);Put(frame.payload,bytes,8);frame.payload.append(block);
+            writer.Append(frame);offset+=n;
         }
     }catch(const std::exception& e){Fail(e);}
 }

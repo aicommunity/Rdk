@@ -18,6 +18,7 @@ struct Frame {
     std::uint64_t stream=0,trial=0,schema=0,revision=0;
     QByteArray payload;
 };
+struct TracePosition {std::uint64_t offset=8,sequence=0,rawBytes=0;};
 class TraceError: public std::runtime_error {
 public: using std::runtime_error::runtime_error;
 };
@@ -30,6 +31,7 @@ public:
     void Finish();
     bool Failed() const { return failed; }
     bool Closed() const { return closed; }
+    TracePosition Position() const { return {offset,sequence,total}; }
 private:
     std::ostream& output;
     std::ostream* index;
@@ -42,6 +44,7 @@ private:
 class ChunkTraceReader {
 public:
     explicit ChunkTraceReader(std::istream& input,bool diagnostic=false);
+    ChunkTraceReader(std::istream& input,TracePosition position);
     bool Next(Frame& frame);
     bool Complete() const { return complete; }
     const std::string& Error() const { return error; }
