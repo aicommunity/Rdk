@@ -1,5 +1,6 @@
 #pragma once
 #include "ChunkTrace.h"
+#include "DiskPathSet.h"
 #include <QJsonObject>
 #include <QJsonArray>
 #include <map>
@@ -24,7 +25,7 @@ struct RecordingPolicy {
 struct RecordingStatus {
     bool invalid=false,closed=false;
     std::string reason;
-    std::uint64_t samples=0,observations=0;
+    std::uint64_t samples=0,observations=0,artifacts=0;
 };
 enum class ValueType { Float64, Int32 };
 struct TraceSchema {
@@ -48,7 +49,7 @@ public:
 class RecordingSession: public ITraceSink {
 public:
     RecordingSession(std::ostream& output,std::ostream* index,const QJsonObject& run,
-                     RecordingPolicy policy={});
+                     RecordingPolicy policy={},QString temporaryDirectory={});
     std::uint64_t RegisterStream(const TraceSchema& schema);
     void BeginTrial(std::uint64_t stream,const QJsonObject& identity,std::uint64_t revision=0);
     void AppendSample(std::uint64_t stream,double timestamp,const std::vector<double>& values) override;
@@ -61,6 +62,8 @@ public:
     void AppendEventAt(std::uint64_t stream,double timestamp,const QJsonObject& event) override;
     void AppendSnapshot(std::uint64_t stream,const QByteArray& bytes);
     void AppendSnapshotStream(std::uint64_t stream,std::istream& source,std::uint64_t bytes);
+    TracePosition AppendArtifact(const QString& path,std::istream& source,std::uint64_t bytes,
+                                 const QString& sha256,const QString& sourceStatus="stored");
     void EndObservation(std::uint64_t stream,const QJsonObject& status) override;
     void EndRun(const QJsonObject& status);
     const RecordingStatus& Status() const { return status; }
@@ -81,6 +84,8 @@ private:
     std::map<std::uint64_t,Stream> streams;
     std::uint64_t trials=0;
     std::size_t schemaBytes=0;
+    QString artifactDirectory;
+    std::unique_ptr<DiskPathSet> artifactPaths;
     Frame batch;
     void Fail(const std::exception& error);
     void Flush();

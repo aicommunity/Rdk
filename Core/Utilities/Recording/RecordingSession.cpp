@@ -86,8 +86,8 @@ QJsonObject TraceSchema::Encode() const {
         result["dimensions"]=shape;result["layout"]="row-major";}
     return result;
 }
-RecordingSession::RecordingSession(std::ostream& out,std::ostream* index,const QJsonObject& run,RecordingPolicy p)
-    :policy(RecordingPolicy::Decode(p.Encode())),writer(out,index,policy.chunkBytes) {
+RecordingSession::RecordingSession(std::ostream& out,std::ostream* index,const QJsonObject& run,RecordingPolicy p,QString directory)
+    :policy(RecordingPolicy::Decode(p.Encode())),writer(out,index,policy.chunkBytes),artifactDirectory(std::move(directory)) {
     batch.type=RecordType::Sample;Json(RecordType::Run,0,{{"identity",run},{"recording",policy.Encode()}});
 }
 void RecordingSession::Fail(const std::exception& error){if(!status.invalid){status.invalid=true;status.reason=error.what();}}
@@ -208,12 +208,43 @@ void RecordingSession::EndObservation(std::uint64_t id,const QJsonObject& observ
         Json(RecordType::Observation,id,value);s.active=false;++status.observations;
     }catch(const std::exception& e){Fail(e);}
 }
+TracePosition RecordingSession::AppendArtifact(const QString& path,std::istream& source,std::uint64_t bytes,
+    const QString& sha256,const QString& sourceStatus) {
+    try {
+        Require(!status.closed && !status.invalid,"recording_session_not_writable");
+        CheckedMemberPath(path);
+        Require(bytes<=9007199254740991ULL && status.artifacts<9007199254740991ULL,"recording_member_size");
+        const auto text=sha256.toLatin1(),digest=QByteArray::fromHex(text);
+        Require(text.size()==64 && digest.size()==32 && digest.toHex()==text,"recording_member_digest");
+        Require(!sourceStatus.isEmpty() && sourceStatus.toUtf8().size()<=4096 &&
+                QString::fromUtf8(sourceStatus.toUtf8())==sourceStatus,"recording_member_status");
+        const auto metadata=QJsonDocument(QJsonObject{{"path",path},{"sha256",sha256},{"source_status",sourceStatus}}).toJson(QJsonDocument::Compact);
+        Require(std::uint64_t(metadata.size())+20+(bytes>0)<=policy.chunkBytes,"recording_member_metadata_budget");
+        if(!artifactPaths)artifactPaths=std::make_unique<DiskPathSet>(artifactDirectory);
+        artifactPaths->Add(path);Flush();const auto position=writer.Position();
+        QCryptographicHash actual(QCryptographicHash::Sha256);std::uint64_t offset=0;bool first=true;
+        while(first || offset<bytes) {
+            const auto header=first?metadata:QByteArray();
+            const auto n=std::min<std::uint64_t>(bytes-offset,policy.chunkBytes-20-std::uint64_t(header.size()));
+            QByteArray block(int(n),'\0');source.read(block.data(),std::streamsize(n));
+            Require(std::uint64_t(source.gcount())==n,"recording_member_source_truncated");actual.addData(block);
+            Frame frame;frame.type=RecordType::Artifact;frame.trial=status.artifacts+1;
+            Put(frame.payload,offset,8);Put(frame.payload,bytes,8);Put(frame.payload,std::uint64_t(header.size()),4);
+            frame.payload.append(header);frame.payload.append(block);writer.Append(frame);offset+=n;first=false;
+        }
+        Require(source.peek()==std::char_traits<char>::eof() && !source.bad() && actual.result()==digest,
+                "recording_member_source_changed");
+        ++status.artifacts;return position;
+    }catch(const std::exception& e){Fail(e);return {};}
+}
 void RecordingSession::EndRun(const QJsonObject& terminal) {
     try {
         Require(!status.closed && !status.invalid,"recording_session_not_writable");
         for(const auto& pair:streams)Require(!pair.second.active,"recording_observation_not_closed");
-        Json(RecordType::Run,0,{{"terminal",terminal},{"samples",double(status.samples)},{"observations",double(status.observations)}});
-        writer.Finish();status.closed=true;
+        QJsonObject value{{"terminal",terminal},{"samples",double(status.samples)},{"observations",double(status.observations)}};
+        if(status.artifacts)value["artifacts"]=double(status.artifacts);
+        Json(RecordType::Run,0,value);
+        writer.Finish();artifactPaths.reset();status.closed=true;
     }catch(const std::exception& e){Fail(e);}
 }
 }

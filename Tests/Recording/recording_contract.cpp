@@ -9,6 +9,43 @@
 using namespace RDK::Recording;
 void Check(bool value){if(!value)throw std::runtime_error("contract_failed");}
 int main(int argc,char** argv) try {
+    if((argc==2 || argc==3) && std::string(argv[1])=="artifacts") {
+        QTemporaryDir directory;Check(directory.isValid());
+        const auto path=argc==3?QString::fromUtf8(argv[2]):directory.filePath("members.nmrec");
+        RecordingPolicy policy;policy.chunkBytes=4096;
+        FileRecording file(path,{{"synthetic_codec_fixture",true}},policy);auto& session=file.Session();
+        const auto append=[&](const QString& name,const std::string& raw,const QString& status="stored") {
+            std::istringstream input(raw,std::ios::binary);
+            const auto sha=QString::fromLatin1(QCryptographicHash::hash(QByteArray(raw.data(),int(raw.size())),QCryptographicHash::Sha256).toHex());
+            session.AppendArtifact(name,input,raw.size(),sha,status);Check(!session.Status().invalid);
+        };
+        Check(QString::fromUtf8("каталог/packet.json").toUtf8()==QByteArray::fromHex("d0bad0b0d182d0b0d0bbd0bed0b32f7061636b65742e6a736f6e"));
+        append(QString::fromUtf8("каталог/packet.json"),"{\"exact\":1.00}\r\n","censored");append("empty",{});
+        std::string large;for(int i=0;i<1200000;++i)large.push_back(char(i%256));append("large",large);
+        for(int i=0;i<2000;++i)append("tiny/"+QString::number(i),{});
+        file.Close({{"execution","completed"}});Check(session.Status().artifacts==2003);
+        if(argc==2)Check(QDir(directory.path()).entryList(QDir::Files|QDir::Hidden).size()==2);
+        std::ifstream input(std::filesystem::u8path(path.toUtf8().constData()),std::ios::binary);
+        ChunkTraceReader reader(input);ArtifactMemberReader members(directory.path());Frame frame;std::uint64_t total=0;
+        while(reader.Next(frame))if(members.Feed(frame))total+=members.data.size();
+        members.CheckComplete();Check(reader.Complete() && members.Count()==2003 && total==large.size()+16);
+        {
+            FileRecording duplicate(directory.filePath("duplicate.nmrec"),{});std::istringstream one(""),two("");
+            const auto sha=QString::fromLatin1(QCryptographicHash::hash({},QCryptographicHash::Sha256).toHex());
+            duplicate.Session().AppendArtifact("same",one,0,sha);Check(!duplicate.Session().Status().invalid);
+            duplicate.Session().AppendArtifact("same",two,0,sha);Check(duplicate.Session().Status().invalid);
+            duplicate.Session().EndRun({});Check(!duplicate.Session().Status().closed);
+        }
+        std::cout<<"artifact member contract passed\n";return 0;
+    }
+    if(argc==3 && std::string(argv[1])=="read-artifacts") {
+        QTemporaryDir directory;Check(directory.isValid());
+        std::ifstream input(std::filesystem::u8path(argv[2]),std::ios::binary);
+        ChunkTraceReader reader(input);ArtifactMemberReader members(directory.path());Frame frame;
+        while(reader.Next(frame))members.Feed(frame);
+        members.CheckComplete();Check(reader.Complete() && members.Count()>0);
+        std::cout<<members.Count()<<" verified members\n";return 0;
+    }
     if(argc==2 && std::string(argv[1])=="files") {
         QTemporaryDir directory;Check(directory.isValid());const auto path=directory.filePath(QString::fromUtf8("наблюдение.nmrec"));
         FileRecording file(path,{{"run_id","unicode"}});TraceSchema schema;
