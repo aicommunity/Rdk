@@ -66,6 +66,21 @@ int main(int argc,char** argv) try {
         std::cout<<"python_history_fixture_verified\n";return 0;
     }
     QTemporaryDir directory;NmsdkWorker::Require(directory.isValid(),"temporary_directory_failed");
+    {
+        const auto root=directory.filePath("failure");QDir().mkdir(root);
+        NmsdkWorker::NativeJobRecording recording(root,{{"job",QJsonObject{{"sha256","fixture"}}},{"sha256","envelope"}},{});
+        bool physicalCallbackReturned=false;
+        recording.Boundary([]{throw TraceError("injected_recording_io_error");});
+        physicalCallbackReturned=true;
+        NmsdkWorker::Require(physicalCallbackReturned && recording.Session().Status().invalid,"recording_boundary_threw");
+        bool rejected=false;try {recording.Check();}catch(const std::exception&){rejected=true;}
+        NmsdkWorker::Require(rejected && QFileInfo::exists(root+"/recording-failure.json"),"recording_job_failure_missing");
+        QFile marker(root+"/recording-failure.json");NmsdkWorker::Require(marker.open(QIODevice::ReadOnly),"failure_marker_open");
+        const auto failure=QJsonDocument::fromJson(marker.readAll()).object();
+        // Independently calculated with Python canonical_model_sha256.
+        NmsdkWorker::Require(failure["sha256"]==QJsonValue("f8af66ecd45a9e69766c1679b98124d5ce3cce07c14b9382c095d66975549499") &&
+            failure["physical_result"].isNull(),"failure_signature_or_physical_result_changed");
+    }
     Segmented(directory.filePath("segmented.nmrec"));
     const auto path=directory.filePath(QString::fromUtf8("СЂР°СЃРїРѕР·РЅР°РІР°РЅРёРµ.nmrec"));
     FileRecording file(path,{{"synthetic_codec_fixture",true}});auto& session=file.Session();
