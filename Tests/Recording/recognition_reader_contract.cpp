@@ -53,23 +53,26 @@ static void LTReadouts(const QString& directory) {
         if(row!=2) {
             value.path="$.LTZone";value.componentClass="fixture";value.values={-0.,1.,.75};
             if(row==1)value.values[1].reset();
+            if(row==4)value.potentialExternal=true;
         }
         return value;
     });
     sink.Begin({{"physical_trial_id","fixture"}});
-    for(;row<4;++row)sink.Sample(row/2000.);
+    for(;row<5;++row)sink.Sample(row/2000.);
     sink.End(true,true,"window_closed");owner->Close("completed");
-    NmsdkWorker::Require(owner->Session().Status().samples==8 && owner->Session().Status().observations==6,
+    NmsdkWorker::Require(owner->Session().Status().samples==10 && owner->Session().Status().observations==8,
                         "lt_readout_missing_capture_or_shape_boundary");
     std::ifstream input(std::filesystem::u8path(owner->Path().toUtf8().constData()),std::ios::binary);
     RDK::Recording::ValidatedTraceReader reader(input);RDK::Recording::Frame frame;
-    std::map<std::uint64_t,bool> flags;std::vector<int> masks;std::size_t doubles=0;
+    std::map<std::uint64_t,bool> flags;std::vector<int> masks;std::size_t doubles=0,externalTrials=0;
     const auto get=[](const QByteArray& raw,int at,int n) {
         std::uint64_t result=0;for(int i=0;i<n;++i)result|=std::uint64_t(static_cast<unsigned char>(raw[at+i]))<<(i*8);return result;
     };
     while(reader.Next(frame)) {
         if(frame.type==RDK::Recording::RecordType::Schema)
             flags[frame.stream]=RDK::Recording::RecordingJson::Decode(frame.payload)["value_type"]==QJsonValue("int32");
+        if(frame.type==RDK::Recording::RecordType::Trial &&
+           RDK::Recording::RecordingJson::Decode(frame.payload)["potential_external"]==QJsonValue(true))++externalTrials;
         if(frame.type!=RDK::Recording::RecordType::Sample)continue;
         for(int at=0;at<frame.payload.size();) {
             const auto length=int(get(frame.payload,at,4));at+=4;
@@ -88,7 +91,7 @@ static void LTReadouts(const QString& directory) {
             at+=length;
         }
     }
-    NmsdkWorker::Require(reader.Complete() && doubles==4 && masks==std::vector<int>({7,5,0,7}),"lt_availability_changed");
+    NmsdkWorker::Require(reader.Complete() && doubles==5 && externalTrials==2 && masks==std::vector<int>({7,5,0,7,7}),"lt_availability_changed");
 }
 
 static std::vector<double> ExpectedHistory(int row) {
@@ -100,7 +103,7 @@ static std::vector<double> ExpectedHistory(int row) {
 }
 
 
-static QJsonObject Segmented(const QString& path) {
+static QJsonObject Segmented(const QString& path,bool borrowed=true) {
     using namespace RDK::Recording;
     FileRecording file(path,{{"synthetic_codec_fixture",true}});auto& session=file.Session();
     TraceSchema schema;
@@ -110,7 +113,14 @@ static QJsonObject Segmented(const QString& path) {
     const auto position=session.TrialPosition(stream);const auto trial=session.TrialId(stream);
     NmsdkWorker::EventHistoryEncoder histories;
     for(int row=0;row<5;++row) {
-        histories.Append(session,stream,row/2000.,ExpectedHistory(row),{});
+        if(borrowed) {
+            const auto count=row<3?std::size_t(140000+(row==2)):row==4?2u:0u;
+            histories.AppendSources(session,stream,row/2000.,count,[row](std::size_t i) {
+                if(row==4)return i==0?-0.:.5;
+                if(row==2 && i==140000)return .77;
+                return i==0 && row>0?-0.:double(i)/2000.;
+            },0,[](std::size_t){throw std::runtime_error("empty_history_getter_called");return 0.;});
+        }else histories.Append(session,stream,row/2000.,ExpectedHistory(row),{});
         session.AppendSample(stream,row/2000.,{double(row),-0.,1.});
     }
     const QJsonObject packet{{"trial_id","segmented"},{"sample_count",5},{"source_observation_schema",1}};
@@ -173,6 +183,12 @@ int main(int argc,char** argv) try {
             failure["physical_result"].isNull(),"failure_signature_or_physical_result_changed");
     }
     Segmented(directory.filePath("segmented.nmrec"));
+    Segmented(directory.filePath("segmented-vector.nmrec"),false);
+    {
+        QFile borrowed(directory.filePath("segmented.nmrec")),vector(directory.filePath("segmented-vector.nmrec"));
+        NmsdkWorker::Require(borrowed.open(QIODevice::ReadOnly) && vector.open(QIODevice::ReadOnly) &&
+            borrowed.readAll()==vector.readAll(),"borrowed_history_wire_changed");
+    }
     const auto path=directory.filePath(QString::fromUtf8("СЂР°СЃРїРѕР·РЅР°РІР°РЅРёРµ.nmrec"));
     FileRecording file(path,{{"synthetic_codec_fixture",true}});auto& session=file.Session();
     TraceSchema schema;
