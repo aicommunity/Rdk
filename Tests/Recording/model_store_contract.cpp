@@ -24,12 +24,25 @@ int main(int argc,char** argv) try {
     const auto envelope=store.Encode(object);if(store.Decode(envelope,Parse)!=object)throw TraceError("roundtrip");
     const auto objects=QDir(directory.filePath("model-objects")).entryList(QDir::Files);
     if(objects.size()!=2)throw TraceError("deduplication");
+    // Existing exact content may have been compressed by a different producer.
+    // Reuse its representation and bind the actual stored bytes, not a newly
+    // generated compressor output which need not be byte-identical.
+    QFile alternate(directory.filePath("model-objects/"+objects.front()));
+    if(!alternate.open(QIODevice::ReadWrite))throw TraceError("alternate_open");
+    const auto original=alternate.readAll();const auto different=qCompress(qUncompress(original),9);
+    if(original==different || !alternate.resize(0) || !alternate.seek(0) ||
+       alternate.write(different)!=different.size())throw TraceError("alternate_compression");
+    alternate.close();
+    const auto reused=store.Encode(object);
+    if(store.Decode(reused,Parse)!=object)throw TraceError("alternate_representation_roundtrip");
+    if(!alternate.open(QIODevice::ReadOnly) || alternate.readAll()!=different)throw TraceError("existing_object_rewritten");
+    alternate.close();
     auto tampered=envelope;tampered["payload_sha256"]="bad";
     bool rejected=false;try{store.Decode(tampered,Parse);}catch(const TraceError&){rejected=true;}
     if(!rejected)throw TraceError("metadata_tampering_accepted");
     QFile corrupted(directory.filePath("model-objects/"+objects.front()));if(!corrupted.open(QIODevice::ReadWrite))throw TraceError("open");
     corrupted.write("broken");corrupted.close();rejected=false;
-    try{store.Decode(envelope,Parse);}catch(const TraceError&){rejected=true;}
+    try{store.Decode(reused,Parse);}catch(const TraceError&){rejected=true;}
     if(!rejected)throw TraceError("corruption_accepted");
     std::cout<<"model_object_store_contract_ok\n";return 0;
 } catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

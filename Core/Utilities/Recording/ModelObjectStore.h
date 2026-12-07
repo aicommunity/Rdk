@@ -39,13 +39,26 @@ class ModelObjectStore {
         auto raw=QJsonDocument(QJsonObject{{"value",value}}).toJson(QJsonDocument::Compact);
         Check(raw.size()<=MaximumObject,"model_transport_object_budget");return raw;
     }
+    static QByteArray Inflate(const QByteArray& compressed,qint64 bytes) {
+        Check(compressed.size()>=4 && bytes>0 && bytes<=MaximumObject,"model_transport_uncompressed_size");
+        std::uint32_t declared=0;for(int i=0;i<4;++i)declared=(declared<<8)|std::uint8_t(compressed[i]);
+        Check(declared==std::uint64_t(bytes),"model_transport_uncompressed_size");
+        QByteArray decoded(int(bytes),char(0));uLongf out=uLongf(bytes);uLong in=uLong(compressed.size()-4);
+        Check(uncompress2(reinterpret_cast<Bytef*>(decoded.data()),&out,reinterpret_cast<const Bytef*>(compressed.constData()+4),&in)==Z_OK &&
+            out==uLongf(bytes) && in==uLong(compressed.size()-4),"model_transport_object_digest");
+        return decoded;
+    }
     QJsonObject Store(const QJsonValue& value) {
-        const auto raw=Serialize(value), compressed=qCompress(raw,1);const auto sha=Sha(raw);
+        const auto raw=Serialize(value);auto compressed=qCompress(raw,1);const auto sha=Sha(raw);
         const auto name="model-objects/"+sha+".qz";const auto path=ObjectPath(name);
         QFile file(path);
         if(file.exists()) {
-            Check(file.open(QIODevice::ReadOnly) && file.size()==compressed.size() && file.readAll()==compressed,
-                  "model_transport_object_collision");
+            Check(file.open(QIODevice::ReadOnly),"model_transport_object_open");const auto length=file.size();
+            Check(length>0 && length<=MaximumObject+1024*1024,"model_transport_object_budget");
+            auto existing=file.read(length+1);
+            Check(existing.size()==length && file.atEnd() && file.size()==length,"model_transport_object_changed");
+            Check(Inflate(existing,raw.size())==raw,"model_transport_object_collision");
+            compressed=std::move(existing);
         } else {
             Check(file.open(QIODevice::WriteOnly|QIODevice::NewOnly),"model_transport_object_create");
             Check(file.write(compressed)==compressed.size() && file.flush(),"model_transport_object_write");
@@ -115,14 +128,11 @@ public:
             const auto name=ref["path"].toString();Check(name=="model-objects/"+ref["sha256"].toString()+".qz","model_transport_object_name");
             const auto found=cache.find(name);if(found!=cache.end()){Check(found->second.first==ref,"model_transport_reference_changed");return found->second.second;}
             QFile file(ObjectPath(name));Check(file.open(QIODevice::ReadOnly) && file.size()==qint64(ref["stored_bytes"].toDouble()),"model_transport_stored_size");
-            const auto compressed=file.readAll();Check(compressed.size()==file.size() && ref["stored_sha256"]==QJsonValue(Sha(compressed)),"model_transport_stored_digest");
-            Check(compressed.size()>=4,"model_transport_uncompressed_size");
-            std::uint32_t declared=0;for(int i=0;i<4;++i)declared=(declared<<8)|std::uint8_t(compressed[i]);
-            Check(declared==std::uint64_t(bytes),"model_transport_uncompressed_size");
-            // uncompress2 reports consumption: reject concatenated/trailing streams.
-            QByteArray decoded(int(bytes),char(0));uLongf out=uLongf(bytes);uLong in=uLong(compressed.size()-4);
-            Check(uncompress2(reinterpret_cast<Bytef*>(decoded.data()),&out,reinterpret_cast<const Bytef*>(compressed.constData()+4),&in)==Z_OK &&
-                out==uLongf(bytes) && in==uLong(compressed.size()-4) && ref["sha256"]==QJsonValue(Sha(decoded)),"model_transport_object_digest");
+            const auto compressed=file.read(qint64(ref["stored_bytes"].toDouble())+1);
+            Check(compressed.size()==qint64(ref["stored_bytes"].toDouble()) && file.atEnd() &&
+                compressed.size()==file.size() && ref["stored_sha256"]==QJsonValue(Sha(compressed)),"model_transport_stored_digest");
+            const auto decoded=Inflate(compressed,bytes);
+            Check(ref["sha256"]==QJsonValue(Sha(decoded)),"model_transport_object_digest");
             const auto item=parse(decoded);Keys(item,{"value"});cache.emplace(name,std::make_pair(ref,item["value"]));return item["value"];
         };
         QJsonValue result=restore(metadata["root"].toObject());Check(result.isObject(),"model_transport_root");
