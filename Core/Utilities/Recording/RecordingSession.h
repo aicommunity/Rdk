@@ -64,6 +64,7 @@ public:
     void EndObservation(std::uint64_t stream,const QJsonObject& status) override;
     void EndRun(const QJsonObject& status);
     const RecordingStatus& Status() const { return status; }
+    std::uint32_t ChunkBytes() const {return policy.chunkBytes;}
     void Invalidate(const std::string& reason) {if(!status.invalid){status.invalid=true;status.reason=reason;}}
     TracePosition TrialPosition(std::uint64_t stream) const {return streams.at(stream).position;}
     std::uint64_t TrialId(std::uint64_t stream) const {return streams.at(stream).trial;}
