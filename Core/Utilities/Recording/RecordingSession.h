@@ -9,6 +9,18 @@
 #include <functional>
 
 namespace RDK::Recording {
+class RecordingSession;
+// Explicit, scoped ownership bridge. The job must keep the graph alive until
+// clients have been finished and detached from its shared session.
+class IRecordingSessionClient {
+public:
+    virtual ~IRecordingSessionClient()=default;
+    virtual bool RecordingRequested()=0;
+    virtual void ValidateRawRecording()=0;
+    virtual void SetRecordingSession(std::shared_ptr<RecordingSession>)=0;
+    virtual void FinishRecording()=0;
+    virtual void DetachRecordingSession() noexcept=0;
+};
 class IRecordingComponent {
 public:
     virtual ~IRecordingComponent()=default;
@@ -44,7 +56,7 @@ public:
     virtual void AppendEventAt(std::uint64_t stream,double timestamp,const QJsonObject& event)=0;
     virtual void EndObservation(std::uint64_t stream,const QJsonObject& status)=0;
 };
-// One bounded buffer for the entire job. No process-global registration.
+// One bounded buffer pool for the entire job. No process-global registration.
 // Callers observe Status and stop their own job at a safe native boundary.
 class RecordingSession: public ITraceSink {
 public:
@@ -52,6 +64,7 @@ public:
                      RecordingPolicy policy={},QString temporaryDirectory={});
     std::uint64_t RegisterStream(const TraceSchema& schema);
     void BeginTrial(std::uint64_t stream,const QJsonObject& identity,std::uint64_t revision=0);
+    void BeginTrialWithRevision(std::uint64_t stream,const QJsonObject& identity,const QString& semanticSha256);
     void AppendSample(std::uint64_t stream,double timestamp,const std::vector<double>& values) override;
     void AppendIntSample(std::uint64_t stream,double timestamp,const std::vector<std::int32_t>& values);
     void AppendDoubleSource(std::uint64_t stream,double timestamp,std::size_t count,
@@ -83,12 +96,16 @@ private:
     RecordingStatus status;
     std::map<std::uint64_t,Stream> streams;
     std::uint64_t trials=0;
+    std::size_t activeStreams=0;
     std::size_t schemaBytes=0;
     QString artifactDirectory;
     std::unique_ptr<DiskPathSet> artifactPaths;
-    Frame batch;
+    std::unique_ptr<DiskPathSet> modelRevisions;
+    std::map<std::uint64_t,Frame> batches;
     void Fail(const std::exception& error);
     void Flush();
+    void FlushBatch(Frame& batch);
+    std::uint32_t BatchBound() const;
     Stream& Active(std::uint64_t id);
     void Json(RecordType type,std::uint64_t id,const QJsonObject& value);
     void Sample(std::uint64_t id,double timestamp,const void* values,std::size_t count,ValueType type);

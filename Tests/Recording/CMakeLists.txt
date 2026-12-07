@@ -27,6 +27,8 @@ add_test(NAME recording_file_exclusivity COMMAND recording_contract files)
 add_test(NAME recording_faults COMMAND recording_contract faults)
 add_test(NAME recording_artifacts COMMAND recording_contract artifacts)
 add_test(NAME recording_semantic_reader COMMAND recording_contract semantics)
+add_test(NAME recording_interleaved_streams COMMAND recording_contract interleaved)
+add_test(NAME recording_model_revisions COMMAND recording_contract revisions)
 add_test(NAME recording_semantic_session COMMAND recording_contract session "${CMAKE_CURRENT_BINARY_DIR}/semantic-session.nmrec")
 add_test(NAME recording_tiled_matrix COMMAND recording_contract matrix "${CMAKE_CURRENT_BINARY_DIR}/matrix.nmrec")
 if(DEFINED RECORDING_BASIC_SOURCE)
@@ -79,4 +81,16 @@ if(DEFINED RECORDING_CONSOLE_SOURCE)
   target_compile_definitions(recording_recognition_reader PRIVATE RDK_QT RDK_USE_GLOG RDK_LIB_CVS_REVISION=0)
   target_link_libraries(recording_recognition_reader PRIVATE glog::glog Qt${RECORDING_QT_MAJOR}::Core Qt${RECORDING_QT_MAJOR}::Gui Qt${RECORDING_QT_MAJOR}::Widgets Qt${RECORDING_QT_MAJOR}::Network Qt${RECORDING_QT_MAJOR}::Sql ZLIB::ZLIB)
   add_test(NAME recording_recognition_reader COMMAND recording_recognition_reader)
+  if(DEFINED RECORDING_NATIVE_ARCHIVE_TEST)
+    find_package(GTest CONFIG REQUIRED)
+    add_library(recording_native_archive_syntax OBJECT "${RECORDING_NATIVE_ARCHIVE_TEST}")
+    target_include_directories(recording_native_archive_syntax PRIVATE
+      "${RECORDING_CONSOLE_SOURCE}/Rdk/Deploy/Include"
+      "${RECORDING_CONSOLE_SOURCE}/Libraries/Nmsdk-PulseLib/Core"
+      "${RECORDING_CONSOLE_SOURCE}/Libraries" "${RECORDING_EXTRA_INCLUDE}")
+    target_compile_definitions(recording_native_archive_syntax PRIVATE RDK_QT RDK_USE_GLOG RDK_LIB_CVS_REVISION=0)
+    target_link_libraries(recording_native_archive_syntax PRIVATE GTest::gtest glog::glog
+      Qt${RECORDING_QT_MAJOR}::Core Qt${RECORDING_QT_MAJOR}::Gui Qt${RECORDING_QT_MAJOR}::Widgets
+      Qt${RECORDING_QT_MAJOR}::Network Qt${RECORDING_QT_MAJOR}::Sql ZLIB::ZLIB)
+  endif()
 endif()

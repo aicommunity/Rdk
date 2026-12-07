@@ -88,10 +88,26 @@ QJsonObject TraceSchema::Encode() const {
 }
 RecordingSession::RecordingSession(std::ostream& out,std::ostream* index,const QJsonObject& run,RecordingPolicy p,QString directory)
     :policy(RecordingPolicy::Decode(p.Encode())),writer(out,index,policy.chunkBytes),artifactDirectory(std::move(directory)) {
-    batch.type=RecordType::Sample;Json(RecordType::Run,0,{{"identity",run},{"recording",policy.Encode()}});
+    Json(RecordType::Run,0,{{"identity",run},{"recording",policy.Encode()}});
 }
 void RecordingSession::Fail(const std::exception& error){if(!status.invalid){status.invalid=true;status.reason=error.what();}}
-void RecordingSession::Flush(){if(!batch.payload.isEmpty()){writer.Append(batch);batch.payload.clear();}}
+void RecordingSession::FlushBatch(Frame& batch) {
+    if(!batch.payload.isEmpty()){writer.Append(batch);batch.payload.clear();}
+}
+void RecordingSession::Flush() {
+    for(auto& item:batches)FlushBatch(item.second);
+    batches.clear(); // Release capacities before schemas/trial membership change.
+}
+std::uint32_t RecordingSession::BatchBound() const {
+    const auto schemaReserve=std::min<std::uint32_t>(128*1024,policy.bufferBytes/8);
+    const auto overhead=std::min<std::uint32_t>(256*1024,policy.bufferBytes/16);
+    // Reserve room for a tiled source part, compressed output and artifact
+    // assembly. Codec state is reserved separately by the owning job.
+    const auto reserve=3*policy.chunkBytes+schemaReserve+overhead;
+    Require(activeStreams>0 && policy.bufferBytes>reserve,"recording_buffer_pool_budget");
+    const auto bound=std::min<std::uint32_t>(policy.chunkBytes,std::uint32_t((policy.bufferBytes-reserve)/activeStreams));
+    Require(bound>=48,"recording_active_stream_budget");return bound;
+}
 RecordingSession::Stream& RecordingSession::Active(std::uint64_t id) {
     Require(!status.closed && !status.invalid,"recording_session_not_writable");
     auto it=streams.find(id);Require(it!=streams.end() && it->second.active,"recording_trial_not_active");return it->second;
@@ -116,10 +132,22 @@ void RecordingSession::BeginTrial(std::uint64_t id,const QJsonObject& identity,s
     try {
         Require(!status.closed && !status.invalid,"recording_session_not_writable");
         auto& stream=streams.at(id);Require(!stream.active,"recording_trial_already_active");
-        stream.trial=++trials;stream.samples=0;stream.revision=revision;stream.active=true;
+        stream.trial=++trials;stream.samples=0;stream.revision=revision;stream.active=true;++activeStreams;
         Flush();stream.position=writer.Position();
         Json(RecordType::Trial,id,identity);
     } catch(const std::exception& e){Fail(e);}
+}
+void RecordingSession::BeginTrialWithRevision(std::uint64_t id,const QJsonObject& identity,const QString& semanticSha256) {
+    try {
+        Require(!status.closed && !status.invalid,"recording_session_not_writable");
+        const auto text=semanticSha256.toLatin1(),bytes=QByteArray::fromHex(text);
+        Require(text.size()==64 && bytes.size()==32 && bytes.toHex()==text,"recording_model_revision_digest");
+        Require(!identity.contains("model_revision_sha256") || identity["model_revision_sha256"]==QJsonValue(semanticSha256),
+                "recording_model_revision_identity_changed");
+        if(!modelRevisions)modelRevisions=std::make_unique<DiskPathSet>(artifactDirectory);
+        const auto revision=modelRevisions->Intern(semanticSha256);auto value=identity;value["model_revision_sha256"]=semanticSha256;
+        BeginTrial(id,value,revision);
+    }catch(const std::exception& e){Fail(e);}
 }
 void RecordingSession::Sample(std::uint64_t id,double timestamp,const void* values,std::size_t count,ValueType type) {
     SampleSource(id,timestamp,count,type,[&](std::size_t i)->std::uint64_t {
@@ -131,15 +159,18 @@ void RecordingSession::SampleSource(std::uint64_t id,double timestamp,std::size_
     const std::function<std::uint64_t(std::size_t)>& source) {
     auto& s=Active(id);Require(count==s.schema.ElementCount() && type==s.schema.type,"recording_sample_shape");
     const std::size_t width=type==ValueType::Float64?8:4;
-    const auto tile=std::size_t((policy.chunkBytes-40)/width);
+    const auto bound=BatchBound();
+    const auto tile=std::size_t((bound-40)/width);
+    auto& batch=batches[id];batch.type=RecordType::Sample;
+    batch.stream=id;batch.schema=id;batch.trial=s.trial;batch.revision=s.revision;
+    batch.payload.reserve(int(bound));
     for(std::size_t offset=0;offset<count;) {
         const auto n=std::min(tile,count-offset);QByteArray part;
         Put(part,s.samples,8);PutDouble(part,timestamp);Put(part,offset,8);Put(part,count,8);Put(part,n,4);
         for(std::size_t i=offset;i<offset+n;++i) {
             Put(part,source(i),int(width));
         }
-        if(batch.stream!=id || batch.trial!=s.trial || batch.payload.size()+4+part.size()>int(policy.chunkBytes))Flush();
-        batch.stream=id;batch.schema=id;batch.trial=s.trial;batch.revision=s.revision;
+        if(batch.payload.size()+4+part.size()>int(bound))FlushBatch(batch);
         Put(batch.payload,std::uint64_t(part.size()),4);batch.payload.append(part);offset+=n;
     }
     ++s.samples;++status.samples;
@@ -205,7 +236,7 @@ void RecordingSession::EndObservation(std::uint64_t id,const QJsonObject& observ
     try {
         auto& s=Active(id);auto value=observation;value["sample_count"]=double(s.samples);
         Require(value["complete"].isBool() && value["valid"].isBool() && value["reason"].isString(),"recording_observation_status_required");
-        Json(RecordType::Observation,id,value);s.active=false;++status.observations;
+        Json(RecordType::Observation,id,value);s.active=false;--activeStreams;++status.observations;
     }catch(const std::exception& e){Fail(e);}
 }
 TracePosition RecordingSession::AppendArtifact(const QString& path,std::istream& source,std::uint64_t bytes,
@@ -244,7 +275,7 @@ void RecordingSession::EndRun(const QJsonObject& terminal) {
         QJsonObject value{{"terminal",terminal},{"samples",double(status.samples)},{"observations",double(status.observations)}};
         if(status.artifacts)value["artifacts"]=double(status.artifacts);
         Json(RecordType::Run,0,value);
-        writer.Finish();artifactPaths.reset();status.closed=true;
+        writer.Finish();artifactPaths.reset();modelRevisions.reset();status.closed=true;
     }catch(const std::exception& e){Fail(e);}
 }
 }

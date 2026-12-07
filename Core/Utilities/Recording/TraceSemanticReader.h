@@ -66,7 +66,9 @@ class TraceSemanticReader {
         QByteArray timestamp;
     };
     std::map<std::uint64_t,Stream> streams;
+    QString directory;
     ArtifactMemberReader members;
+    std::unique_ptr<DiskPathSet> revisions;
     bool run=false,ended=false;
     std::uint64_t lastTrial=0,samples=0,observations=0,schemaBytes=0,schemaBudget=0;
     std::uint32_t chunkBytes=MaximumChunkBytes;
@@ -84,7 +86,7 @@ class TraceSemanticReader {
         for(const auto name:names)Check(value.contains(name),"recording_field_missing");
     }
 public:
-    explicit TraceSemanticReader(QString temporaryDirectory={}):members(std::move(temporaryDirectory)){}
+    explicit TraceSemanticReader(QString temporaryDirectory={}):directory(std::move(temporaryDirectory)),members(directory){}
     std::uint64_t Samples() const{return samples;}
     std::uint64_t Observations() const{return observations;}
     std::uint64_t Artifacts() const{return members.Count();}
@@ -141,6 +143,13 @@ public:
         auto found=streams.find(frame.stream);Check(found!=streams.end(),"recording_unknown_stream");auto& s=found->second;
         if(frame.type==RecordType::Trial) {
             Check(!s.active && frame.trial==lastTrial+1,"recording_trial_sequence");lastTrial=frame.trial;
+            if(value.contains("model_revision_sha256")) {
+                Check(value["model_revision_sha256"].isString(),"recording_model_revision_digest");
+                const auto sha=value["model_revision_sha256"].toString().toLatin1(),bytes=QByteArray::fromHex(sha);
+                Check(sha.size()==64 && bytes.size()==32 && bytes.toHex()==sha,"recording_model_revision_digest");
+                if(!revisions)revisions=std::make_unique<DiskPathSet>(directory);
+                Check(revisions->Intern(QString::fromLatin1(sha))==frame.revision,"recording_model_revision_binding");
+            }
             s.active=true;s.trial=frame.trial;s.revision=frame.revision;s.rows=s.offset=s.snapshotOffset=s.snapshotTotal=0;
             s.snapshot=false;s.timestamp.clear();return;
         }
@@ -178,5 +187,29 @@ public:
                 Count(value["sample_count"])==s.rows,"recording_observation_closure");s.active=false;++observations;
         } else throw TraceError("recording_unknown_record_type");
     }
+};
+
+// Whole-container reader. Diagnostic mode returns only verified prefix frames,
+// retaining the actual failure; EOF never closes an observation or a run.
+class ValidatedTraceReader {
+    ChunkTraceReader wire;
+    TraceSemanticReader semantics;
+    bool diagnostic=false,stopped=false,complete=false;
+    std::string error;
+public:
+    explicit ValidatedTraceReader(std::istream& input,QString temporaryDirectory={},bool diagnostic=false)
+        :wire(input),semantics(std::move(temporaryDirectory)),diagnostic(diagnostic){}
+    bool Next(Frame& frame) {
+        if(stopped)return false;
+        try {
+            if(wire.Next(frame)){semantics.Feed(frame);return true;}
+            semantics.CheckComplete();
+            if(!wire.Complete())throw TraceError("recording_physical_incomplete");
+            stopped=complete=true;return false;
+        }catch(const std::exception& e){stopped=true;error=e.what();if(!diagnostic)throw;return false;}
+    }
+    bool Complete() const{return complete;}
+    bool Diagnostic() const{return diagnostic;}
+    const std::string& Error() const{return error;}
 };
 }

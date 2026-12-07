@@ -2,6 +2,95 @@
 #include <QTemporaryDir>
 #include <iostream>
 
+class RecordingClientFixture:public RDK::Recording::IRecordingSessionClient {
+    std::shared_ptr<RDK::Recording::RecordingSession> session;
+    std::uint64_t stream=0;
+    bool active=false;
+public:
+    bool finished=false,detached=false;
+    bool RecordingRequested() override{return true;}
+    void ValidateRawRecording() override{}
+    void SetRecordingSession(std::shared_ptr<RDK::Recording::RecordingSession> value) override {
+        session=std::move(value);RDK::Recording::TraceSchema schema;
+        schema.channels.append(QJsonObject{{"name","fixture"},{"units","raw"},{"source","client"}});
+        stream=session->RegisterStream(schema);session->BeginTrial(stream,{});active=true;
+        session->AppendSample(stream,-0.,{-0.});
+    }
+    void FinishRecording() override {
+        if(session && active && !session->Status().invalid)session->EndObservation(stream,
+            {{"complete",false},{"valid",false},{"reason","controlled_close_no_scientific_window"}});
+        active=false;finished=true;
+    }
+    void DetachRecordingSession() noexcept override {FinishRecording();session.reset();detached=true;}
+};
+
+static void RecordingClients(const QString& directory) {
+    for(bool failed:{false,true}) {
+        const auto root=QDir(directory).filePath(failed?"failed-client":"closed-client");QDir().mkdir(root);
+        auto owner=std::make_shared<NmsdkWorker::NativeJobRecording>(root,QJsonObject{},RDK::Recording::RecordingPolicy{});
+        std::weak_ptr<NmsdkWorker::NativeJobRecording> weak=owner;RecordingClientFixture client;
+        owner->AttachClient(client,owner);
+        if(failed) {
+            owner->Boundary([]{throw RDK::Recording::TraceError("injected_client_failure");});
+            bool rejected=false;try{owner->Check();}catch(const std::exception&){rejected=true;}
+            NmsdkWorker::Require(rejected && !owner->Session().Status().closed,"client_failure_closed_run");
+        } else {
+            owner->Close("completed");
+            NmsdkWorker::Require(client.finished && owner->Session().Status().observations==1 &&
+                owner->Session().Status().samples==1,"client_not_closed_before_run");
+        }
+        owner->DetachClient(client);owner.reset();
+        NmsdkWorker::Require(client.detached && weak.expired(),"client_owner_alias_leaked");
+    }
+}
+
+static void LTReadouts(const QString& directory) {
+    const auto root=QDir(directory).filePath("lt-readouts");QDir().mkdir(root);
+    auto owner=std::make_shared<NmsdkWorker::NativeJobRecording>(root,QJsonObject{},RDK::Recording::RecordingPolicy{});
+    int row=0;
+    NmsdkWorker::LTRecordingSink sink(owner,[&] {
+        NmsdkWorker::LTRecordingReadout value;
+        if(row!=2) {
+            value.path="$.LTZone";value.componentClass="fixture";value.values={-0.,1.,.75};
+            if(row==1)value.values[1].reset();
+        }
+        return value;
+    });
+    sink.Begin({{"physical_trial_id","fixture"}});
+    for(;row<4;++row)sink.Sample(row/2000.);
+    sink.End(true,true,"window_closed");owner->Close("completed");
+    NmsdkWorker::Require(owner->Session().Status().samples==8 && owner->Session().Status().observations==6,
+                        "lt_readout_missing_capture_or_shape_boundary");
+    std::ifstream input(std::filesystem::u8path(owner->Path().toUtf8().constData()),std::ios::binary);
+    RDK::Recording::ValidatedTraceReader reader(input);RDK::Recording::Frame frame;
+    std::map<std::uint64_t,bool> flags;std::vector<int> masks;std::size_t doubles=0;
+    const auto get=[](const QByteArray& raw,int at,int n) {
+        std::uint64_t result=0;for(int i=0;i<n;++i)result|=std::uint64_t(static_cast<unsigned char>(raw[at+i]))<<(i*8);return result;
+    };
+    while(reader.Next(frame)) {
+        if(frame.type==RDK::Recording::RecordType::Schema)
+            flags[frame.stream]=RDK::Recording::RecordingJson::Decode(frame.payload)["value_type"]==QJsonValue("int32");
+        if(frame.type!=RDK::Recording::RecordType::Sample)continue;
+        for(int at=0;at<frame.payload.size();) {
+            const auto length=int(get(frame.payload,at,4));at+=4;
+            if(flags.at(frame.stream))masks.push_back(int(get(frame.payload,at+36,4)));
+            else {
+                const auto bits=get(frame.payload,at+36,8),output=get(frame.payload,at+44,8),threshold=get(frame.payload,at+52,8);
+                if(doubles==2) {
+                    double missing;std::memcpy(&missing,&bits,8);NmsdkWorker::Require(std::isnan(missing),"lt_missing_ordinate_fabricated");
+                } else {
+                    double actual;std::memcpy(&actual,&threshold,8);
+                    NmsdkWorker::Require(bits==0x8000000000000000ULL && actual==.75,"lt_potential_or_threshold_bits_changed");
+                    if(doubles==1){std::memcpy(&actual,&output,8);NmsdkWorker::Require(std::isnan(actual),"lt_missing_output_fabricated");}
+                }
+                ++doubles;
+            }
+            at+=length;
+        }
+    }
+    NmsdkWorker::Require(reader.Complete() && doubles==4 && masks==std::vector<int>({7,5,0,7}),"lt_availability_changed");
+}
+
 static std::vector<double> ExpectedHistory(int row) {
         std::vector<double> values;
         if(row<3) {for(int i=0;i<140000;++i)values.push_back(double(i)/2000.);
@@ -66,6 +155,8 @@ int main(int argc,char** argv) try {
         std::cout<<"python_history_fixture_verified\n";return 0;
     }
     QTemporaryDir directory;NmsdkWorker::Require(directory.isValid(),"temporary_directory_failed");
+    RecordingClients(directory.path());
+    LTReadouts(directory.path());
     {
         const auto root=directory.filePath("failure");QDir().mkdir(root);
         NmsdkWorker::NativeJobRecording recording(root,{{"job",QJsonObject{{"sha256","fixture"}}},{"sha256","envelope"}},{});

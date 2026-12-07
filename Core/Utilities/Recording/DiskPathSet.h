@@ -44,23 +44,25 @@ public:
         const QByteArray zeros(65536,'\0');
         for(qint64 offset=0;offset<HeaderBytes;offset+=zeros.size())Write(offset,zeros);
     }
-    void Add(const QString& path) {
+    std::uint64_t Intern(const QString& path,bool allowExisting=true) {
         const auto raw=CheckedMemberPath(path),sha=QCryptographicHash::hash(raw,QCryptographicHash::Sha256);
         const auto bucket=qint64(static_cast<unsigned char>(sha[0])+256u*static_cast<unsigned char>(sha[1]))*8;
         const auto head=Decode(Read(bucket,8),0,8);auto link=head;std::uint64_t steps=0;
         while(link) {
             if(++steps>count || link<std::uint64_t(HeaderBytes) || link>std::uint64_t(table.size()) ||
-               std::uint64_t(table.size())-link<44)throw TraceError("recording_member_dictionary_corrupt");
-            const auto header=Read(qint64(link),44);const auto length=Decode(header,40,4);
-            if(length>4096 || length>std::uint64_t(table.size())-link-44)
+               std::uint64_t(table.size())-link<52)throw TraceError("recording_member_dictionary_corrupt");
+            const auto header=Read(qint64(link),52);const auto ordinal=Decode(header,40,8),length=Decode(header,48,4);
+            if(!ordinal || ordinal>count || length>4096 || length>std::uint64_t(table.size())-link-52)
                 throw TraceError("recording_member_dictionary_corrupt");
-            if(header.mid(8,32)==sha && Read(qint64(link)+44,int(length))==raw)
-                throw TraceError("recording_member_duplicate_path");
+            if(header.mid(8,32)==sha && Read(qint64(link)+52,int(length))==raw) {
+                if(!allowExisting)throw TraceError("recording_member_duplicate_path");return ordinal;
+            }
             link=Decode(header,0,8);
         }
         const auto at=table.size();if(at<HeaderBytes)throw TraceError("recording_member_dictionary_corrupt");
-        Write(at,Encode(head,8)+sha+Encode(std::uint64_t(raw.size()),4)+raw);
-        Write(bucket,Encode(std::uint64_t(at),8));++count;
+        Write(at,Encode(head,8)+sha+Encode(count+1,8)+Encode(std::uint64_t(raw.size()),4)+raw);
+        Write(bucket,Encode(std::uint64_t(at),8));return ++count;
     }
+    void Add(const QString& path){Intern(path,false);}
 };
 }

@@ -9,11 +9,52 @@
 using namespace RDK::Recording;
 void Check(bool value){if(!value)throw std::runtime_error("contract_failed");}
 void ReadSemantics(std::istream& input,const QString& directory) {
-    ChunkTraceReader reader(input);TraceSemanticReader semantics(directory);Frame frame;
-    while(reader.Next(frame))semantics.Feed(frame);
-    semantics.CheckComplete();Check(reader.Complete());
+    ValidatedTraceReader reader(input,directory);Frame frame;
+    while(reader.Next(frame)){}
+    Check(reader.Complete() && reader.Error().empty());
 }
 int main(int argc,char** argv) try {
+    if((argc==2 || argc==3) && std::string(argv[1])=="revisions") {
+        QTemporaryDir directory;Check(directory.isValid());std::ostringstream bytes(std::ios::binary);
+        RecordingSession session(bytes,nullptr,{{"synthetic_codec_fixture",true}},{},directory.path());
+        TraceSchema schema;schema.channels.append(QJsonObject{{"name","fixture"},{"units","raw"},{"source","codec_fixture"}});
+        const auto stream=session.RegisterStream(schema);
+        for(const auto sha:{QString(64,'a'),QString(64,'b'),QString(64,'a')}) {
+            session.BeginTrialWithRevision(stream,{},sha);session.AppendSample(stream,-0.,{-0.});
+            session.EndObservation(stream,{{"complete",false},{"valid",false},{"reason","codec_fixture"}});
+        }
+        session.EndRun({});Check(!session.Status().invalid);
+        std::istringstream input(bytes.str(),std::ios::binary);ValidatedTraceReader reader(input,directory.path());Frame frame;
+        std::vector<std::uint64_t> revisions;while(reader.Next(frame))if(frame.type==RecordType::Trial)revisions.push_back(frame.revision);
+        Check(reader.Complete() && revisions==std::vector<std::uint64_t>({1,2,1}));
+        if(argc==3){std::ofstream file(std::filesystem::u8path(argv[2]),std::ios::binary);file<<bytes.str();Check(bool(file));}
+        std::istringstream original(bytes.str(),std::ios::binary);ChunkTraceReader raw(original);std::vector<Frame> frames;
+        while(raw.Next(frame))frames.push_back(frame);
+        // Change the full SHA on the final reused revision, then reseal the
+        // entire physical stream. The revision dictionary must detect it.
+        for(auto& part:frames)if(part.type==RecordType::Trial && part.trial==3)part.payload.replace(QByteArray(64,'a'),QByteArray(64,'c'));
+        std::ostringstream corrupt(std::ios::binary);ChunkTraceWriter writer(corrupt);for(const auto& part:frames)writer.Append(part);writer.Finish();
+        bool rejected=false;try{std::istringstream bad(corrupt.str(),std::ios::binary);ReadSemantics(bad,directory.path());}catch(const TraceError&){rejected=true;}
+        Check(rejected);std::cout<<"full model revisions remain bound to stable disk ordinals\n";return 0;
+    }
+    if(argc==2 && std::string(argv[1])=="interleaved") {
+        std::ostringstream bytes(std::ios::binary);RecordingSession session(bytes,nullptr,{});
+        TraceSchema schema;schema.channels.append(QJsonObject{{"name","fixture"},{"units","raw"},{"source","codec_fixture"}});
+        const auto first=session.RegisterStream(schema);schema.dimensions={17};const auto second=session.RegisterStream(schema);
+        schema.dimensions.clear();schema.type=ValueType::Int32;const auto third=session.RegisterStream(schema);
+        for(auto id:{first,second,third})session.BeginTrial(id,{});
+        for(int i=0;i<10000;++i) {
+            session.AppendSample(first,i/20000.,{double(i)});
+            session.AppendDoubleSource(second,i/20000.,17,[&](std::size_t n){return i+double(n);});
+            session.AppendIntSource(third,i/20000.,1,[](std::size_t){return std::int32_t(7);});
+        }
+        for(auto id:{first,second,third})session.EndObservation(id,{{"complete",true},{"valid",true},{"reason","fixture"}});
+        session.EndRun({});Check(!session.Status().invalid);
+        std::istringstream input(bytes.str(),std::ios::binary);ValidatedTraceReader reader(input);Frame frame;std::size_t samples=0;
+        while(reader.Next(frame))if(frame.type==RecordType::Sample)++samples;
+        Check(reader.Complete() && samples<20 && session.Status().samples==30000);
+        std::cout<<"30000 interleaved samples in "<<samples<<" bounded sample chunks\n";return 0;
+    }
     if(argc==3 && std::string(argv[1])=="read-semantic") {
         QTemporaryDir directory;Check(directory.isValid());
         std::ifstream input(std::filesystem::u8path(argv[2]),std::ios::binary);ReadSemantics(input,directory.path());
@@ -30,6 +71,20 @@ int main(int argc,char** argv) try {
         session.BeginTrial(stream,{{"unprepared",true}});
         session.EndObservation(stream,{{"complete",false},{"valid",false},{"reason","cancelled"}});session.EndRun({});
         Check(!session.Status().invalid);
+        std::istringstream closureInput(bytes.str(),std::ios::binary);ChunkTraceReader closureFrames(closureInput);Frame closureFrame;
+        std::size_t closedOffset=0;
+        while(closureFrames.Next(closureFrame))if(closureFrame.type==RecordType::Observation && !closedOffset)closedOffset=std::size_t(closureInput.tellg());
+        Check(closedOffset>8);
+        // Prefix ends after a genuinely closed observation, but before the
+        // run terminal. That observation can be inspected without claiming a
+        // complete run. An interrupted frame is never returned to the caller.
+        for(const auto cut:{std::size_t(0),std::size_t(8),closedOffset,bytes.str().size()-1}) {
+            std::istringstream prefix(bytes.str().substr(0,cut),std::ios::binary);
+            ValidatedTraceReader salvage(prefix,directory.path(),true);Frame part;std::size_t observed=0;
+            while(salvage.Next(part))if(part.type==RecordType::Observation)++observed;
+            Check(salvage.Diagnostic() && !salvage.Complete() && !salvage.Error().empty());
+            if(cut==closedOffset)Check(observed==1);
+        }
         std::istringstream original(bytes.str(),std::ios::binary);ReadSemantics(original,directory.path());
         std::istringstream framesInput(bytes.str(),std::ios::binary);ChunkTraceReader reader(framesInput);std::vector<Frame> frames;Frame frame;
         while(reader.Next(frame))frames.push_back(frame);
