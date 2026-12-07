@@ -1,6 +1,6 @@
 #pragma once
 #include "RecordingSession.h"
-#include "ArtifactMember.h"
+#include "TraceSemanticReader.h"
 #include <QFile>
 #include <QFileInfo>
 #include <streambuf>
@@ -55,7 +55,7 @@ public:
         std::ifstream lookup(std::filesystem::u8path(index.fileName().toUtf8().constData()),std::ios::binary);
         if(!input || !lookup)throw TraceError("recording_readback_open_failed");
         ChunkTraceReader reader(input);Frame frame;std::uint64_t sequence=0;
-        ArtifactMemberReader members(QFileInfo(data.fileName()).absolutePath());
+        TraceSemanticReader semantics(QFileInfo(data.fileName()).absolutePath());
         // The index includes the terminal frame. Check each offset before
         // publication, without retaining an in-memory frame dictionary.
         while(true) {
@@ -67,9 +67,9 @@ public:
             for(int i=0;i<8;++i){actualSequence|=std::uint64_t(raw[i])<<(8*i);actualOffset|=std::uint64_t(raw[i+8])<<(8*i);}
             if(actualSequence!=sequence++ || actualOffset!=offset)throw TraceError("recording_index_readback_failed");
             if(!more)break;
-            members.Feed(frame);
+            semantics.Feed(frame);
         }
-        members.CheckComplete();
+        semantics.CheckComplete();
         if(!reader.Complete() || lookup.peek()!=std::char_traits<char>::eof())throw TraceError("recording_readback_incomplete");
         }catch(const std::exception& e){session->Invalidate(e.what());throw;}
     }

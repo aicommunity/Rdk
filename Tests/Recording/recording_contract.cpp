@@ -8,7 +8,64 @@
 #include <cstring>
 using namespace RDK::Recording;
 void Check(bool value){if(!value)throw std::runtime_error("contract_failed");}
+void ReadSemantics(std::istream& input,const QString& directory) {
+    ChunkTraceReader reader(input);TraceSemanticReader semantics(directory);Frame frame;
+    while(reader.Next(frame))semantics.Feed(frame);
+    semantics.CheckComplete();Check(reader.Complete());
+}
 int main(int argc,char** argv) try {
+    if(argc==3 && std::string(argv[1])=="read-semantic") {
+        QTemporaryDir directory;Check(directory.isValid());
+        std::ifstream input(std::filesystem::u8path(argv[2]),std::ios::binary);ReadSemantics(input,directory.path());
+        std::cout<<"semantic container verified\n";return 0;
+    }
+    if(argc==2 && std::string(argv[1])=="semantics") {
+        QTemporaryDir directory;Check(directory.isValid());RecordingPolicy policy;policy.chunkBytes=4096;
+        std::ostringstream bytes(std::ios::binary);RecordingSession session(bytes,nullptr,{},policy);
+        TraceSchema schema;schema.channels.append(QJsonObject{{"name","matrix"},{"units","raw"},{"source","fixture"}});
+        schema.dimensions={17,100};const auto stream=session.RegisterStream(schema);session.BeginTrial(stream,{});
+        for(int i=0;i<2;++i)session.AppendDoubleSource(stream,i/2000.,1700,[](std::size_t n){return double(n);});
+        session.AppendSnapshot(stream,QByteArray(6000,'x'));session.AppendEventAt(stream,-0.,{{"kind","fixture"}});
+        session.EndObservation(stream,{{"complete",true},{"valid",true},{"reason","fixture"}});
+        session.BeginTrial(stream,{{"unprepared",true}});
+        session.EndObservation(stream,{{"complete",false},{"valid",false},{"reason","cancelled"}});session.EndRun({});
+        Check(!session.Status().invalid);
+        std::istringstream original(bytes.str(),std::ios::binary);ReadSemantics(original,directory.path());
+        std::istringstream framesInput(bytes.str(),std::ios::binary);ChunkTraceReader reader(framesInput);std::vector<Frame> frames;Frame frame;
+        while(reader.Next(frame))frames.push_back(frame);
+        const auto find=[&](RecordType type){for(std::size_t i=0;i<frames.size();++i)if(frames[i].type==type)return i;throw std::runtime_error("missing_fixture_frame");};
+        const auto sample=find(RecordType::Sample),snapshot=find(RecordType::Snapshot),event=find(RecordType::Event),observation=find(RecordType::Observation);
+        const auto reject=[&](std::vector<Frame> damaged) {
+            // Recompute every frame checksum and the physical footer. A
+            // successful physical reader cannot hide semantic corruption.
+            std::ostringstream out(std::ios::binary);ChunkTraceWriter writer(out);for(auto& part:damaged)writer.Append(part);writer.Finish();
+            std::istringstream input(out.str(),std::ios::binary);bool rejected=false;
+            try{ReadSemantics(input,directory.path());}catch(const TraceError&){rejected=true;}Check(rejected);
+        };
+        for(int mutation=0;mutation<16;++mutation) {
+            auto damaged=frames;
+            switch(mutation) {
+            case 0:damaged.erase(damaged.begin()+sample);break;
+            case 1:damaged.insert(damaged.begin()+sample,damaged[sample]);break;
+            case 2:damaged[sample].payload[4]=1;break; // wrong row ordinal
+            case 3:damaged[sample].payload[20]=1;break; // missing first elements
+            case 4:damaged[sample+1].payload[12]=1;break; // different timestamp bits in one row
+            case 5:damaged[sample].payload[28]=1;break; // wrong total
+            case 6:damaged[sample].revision=1;break;
+            case 7:damaged[snapshot+1].payload[0]=0;break;
+            case 8:damaged[snapshot+1].payload[8]=0;break;
+            case 9:damaged[observation].payload.replace("\"sample_count\":2","\"sample_count\":3");break;
+            case 10:damaged[1].payload.replace("float64","uint128");break;
+            case 11:damaged[0].payload.insert(1,"\"identity\":{},");break;
+            case 12:damaged[event].payload.replace("0000000000000080","000000000000f03f");break;
+            case 13:damaged.back().payload.replace("\"observations\":2","\"observations\":1");break;
+            case 14:damaged[2].trial=2;break;
+            case 15:damaged[event].type=RecordType::Schema;break;
+            }
+            reject(std::move(damaged));
+        }
+        std::cout<<"strict semantic reader and 16 rehashed corruptions passed\n";return 0;
+    }
     if((argc==2 || argc==3) && std::string(argv[1])=="artifacts") {
         QTemporaryDir directory;Check(directory.isValid());
         const auto path=argc==3?QString::fromUtf8(argv[2]):directory.filePath("members.nmrec");
