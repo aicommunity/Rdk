@@ -83,6 +83,11 @@ if(DEFINED RECORDING_CONSOLE_SOURCE)
     "${RECORDING_CONSOLE_SOURCE}/Libraries/Nmsdk-PulseLib/Core"
     "${RECORDING_CONSOLE_SOURCE}/Libraries" "${RECORDING_EXTRA_INCLUDE}")
   target_compile_definitions(recording_console_syntax PRIVATE RDK_QT RDK_USE_GLOG RDK_LIB_CVS_REVISION=0)
+  if(MSVC)
+    # Compile-only API coverage; these objects never form a runtime or a timing
+    # profile. Avoid optimizing the complete physical owner implementations.
+    target_compile_options(recording_console_syntax PRIVATE /Od)
+  endif()
   target_link_libraries(recording_console_syntax PRIVATE glog::glog Qt${RECORDING_QT_MAJOR}::Core Qt${RECORDING_QT_MAJOR}::Gui Qt${RECORDING_QT_MAJOR}::Widgets Qt${RECORDING_QT_MAJOR}::Network Qt${RECORDING_QT_MAJOR}::Sql)
   add_executable(recording_recognition_reader recognition_reader_contract.cpp
     ../../Core/Math/MMatrixBase.cpp
