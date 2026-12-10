@@ -8,6 +8,50 @@
 #include "../../../App/NeuroModelerConsole/RecordingRawContextStorage.h"
 #include "../../../App/NeuroModelerConsole/SessionRecognitionProofs.h"
 #include "../../../App/NeuroModelerConsole/RecordedRecognitionProofInput.h"
+#include "../../../App/NeuroModelerConsole/TimeLearnerRecordingProofContext.h"
+
+static void SourceJobWrappers(const QString& directory) {
+    using namespace NmsdkWorker;
+    const auto root=QDir(directory).filePath("source-job-wrapper");QDir().mkdir(root);
+    const auto job=Signed({{"kind","timelearner_native_evaluation_job"},{"schema_version",1}});
+    const QJsonObject source{{"container",QJsonObject{{"path","sources/fixture.nmrec"},{"bytes",1},{"sha256",QString(64,'a')}}},
+        {"index",QJsonObject{{"path","recording-objects/index.jsonl"},{"bytes",1},{"sha256",QString(64,'b')}}},
+        {"maximum_index_bytes",1048576},{"content_ids",QJsonArray{QString(64,'c')}}};
+    const auto wrap=[&](const QJsonObject& value) {
+        return Signed({{"kind","timelearner_recorded_source_job"},{"schema_version",1},{"job",value},
+            {"recording_sources",QJsonArray{source}}});
+    };
+    const auto document=wrap(job);Write(root,"valid.json",document);const auto path=QDir(root).filePath("valid.json");
+    NativeRecordingInputSpec input;Require(ReadNativeJobDocument(path,&input)==job && input.present && input.sources.size()==1 &&
+        input.envelopeSha256==document["sha256"].toString(),"source_wrapper_changed_signed_job");
+    bool rejected=false;try {ReadNativeJobDocument(path);}catch(const std::exception&){rejected=true;}
+    Require(rejected,"source_wrapper_accepted_without_capability");
+    rejected=false;try {ReadNativeJobDocument(path,&input);}catch(const std::exception&){rejected=true;}
+    Require(rejected,"source_context_reused_across_jobs");
+    const auto recorded=Signed({{"kind","timelearner_recorded_job"},{"schema_version",1},{"job",job},
+        {"recording",RDK::Recording::RecordingPolicy{}.Encode()}});
+    Write(root,"recorded.json",wrap(recorded));NativeRecordingInputSpec recordedInput;
+    std::optional<RDK::Recording::RecordingPolicy> policy;QJsonObject envelope;
+    Require(ReadRecordingDocument(QDir(root).filePath("recorded.json"),policy,envelope,&recordedInput)==job &&
+        policy && envelope==recorded && recordedInput.present,"source_wrapper_changed_recording_envelope");
+    for(int mutation=0;mutation<5;++mutation) {
+        auto changed=document;
+        if(mutation==0)changed["sha256"]=QString(64,'d');
+        else {
+            if(mutation==1)changed["recording_sources"]=QJsonArray{};
+            if(mutation==2) {
+                auto bad=source;auto container=bad["container"].toObject();container["path"]="../escape.nmrec";bad["container"]=container;
+                changed["recording_sources"]=QJsonArray{bad};
+            }
+            if(mutation==3) {auto bad=source;bad["maximum_index_bytes"]=true;changed["recording_sources"]=QJsonArray{bad};}
+            if(mutation==4)changed["job"]=document;
+            changed.remove("sha256");changed=Signed(changed);
+        }
+        const auto name="bad-"+QString::number(mutation)+".json";Write(root,name,changed);NativeRecordingInputSpec invalid;
+        rejected=false;try {ReadNativeJobDocument(QDir(root).filePath(name),&invalid);}catch(const std::exception&){rejected=true;}
+        Require(rejected,"invalid_source_wrapper_accepted");
+    }
+}
 
 static QJsonObject SessionProofs(const QString& directory) {
     using namespace NMSDK::TimeLearner;
@@ -59,6 +103,26 @@ static QJsonObject SessionProofs(const QString& directory) {
         NmsdkWorker::RecordedRecognitionProofInput limited(owner->Path(),sourceBytes,digest,index,scratch.path(),1);
     } catch(const std::exception&){rejected=true;}
     NmsdkWorker::Require(rejected,"source_index_disk_budget_ignored");
+    const QJsonObject declaration{{"container",QJsonObject{{"path","recording.nmrec"},{"bytes",double(sourceBytes)},{"sha256",digest}}},
+        {"index",index},{"maximum_index_bytes",1048576},{"content_ids",QJsonArray{reference["content_id"]}}};
+    NmsdkWorker::NativeRecordingInputSpec specification;specification.present=true;specification.root=root;
+    specification.sources=QJsonArray{declaration};
+    auto routed=std::make_shared<NmsdkWorker::RecordingProofContext>(specification);
+    auto routedBinding=routed->Bind(reference,o.request,packet);auto routedObservation=restored;
+    routedObservation.request.recording=routedBinding;routed->RestoreRawContext(routedObservation);
+    CheckNativeRecognitionContent(routedObservation,reference);routedObservation.request.recording.reset();
+    auto independentReader=routedBinding->openSamples();std::weak_ptr<NmsdkWorker::RecordingProofContext> lifetime=routed;
+    routedBinding.reset();routed.reset();NmsdkWorker::Require(!lifetime.expired(),"proof_reader_lost_scratch_owner");
+    NativeRecognitionTrialSample actual;
+    NmsdkWorker::Require(independentReader->Next(actual) && std::signbit(actual.time) && !independentReader->Next(actual),
+        "routed_source_sample_changed");independentReader.reset();
+    NmsdkWorker::Require(lifetime.expired(),"proof_context_lifetime_cycle");
+    auto ambiguous=std::make_shared<NmsdkWorker::RecordingProofContext>(specification);ambiguous->AttachOutput(context);
+    rejected=false;try {ambiguous->Bind(reference,o.request,packet);}catch(const std::exception&){rejected=true;}
+    NmsdkWorker::Require(rejected,"ambiguous_input_output_proof_source_accepted");
+    specification.sources.append(declaration);rejected=false;
+    try {std::make_shared<NmsdkWorker::RecordingProofContext>(specification);}catch(const std::exception&){rejected=true;}
+    NmsdkWorker::Require(rejected,"duplicate_declared_proof_route_accepted");
     rejected=false;try {context->FinishIndex();}catch(const std::exception&){rejected=true;}
     NmsdkWorker::Require(rejected,"session_proof_index_published_twice");
     return {{"kind","technical_session_proof_fixture"},{"schema_version",1},{"scientific_verdict",QJsonValue(QJsonValue::Null)},
@@ -446,6 +510,7 @@ int main(int argc,char** argv) try {
     StreamedJobMembers(directory.path());
     RawContextSnapshots(directory.path());
     SessionProofs(directory.path());
+    SourceJobWrappers(directory.path());
     ReadbackFailures(directory.path());
     StreamedCanonicalIdentity();
     RawRecognitionContentIdentity();
