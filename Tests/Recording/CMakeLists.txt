@@ -91,6 +91,28 @@ if(DEFINED RECORDING_CONSOLE_SOURCE)
   target_compile_definitions(recording_recognition_reader PRIVATE RDK_QT RDK_USE_GLOG RDK_LIB_CVS_REVISION=0)
   target_link_libraries(recording_recognition_reader PRIVATE glog::glog Qt${RECORDING_QT_MAJOR}::Core Qt${RECORDING_QT_MAJOR}::Gui Qt${RECORDING_QT_MAJOR}::Widgets Qt${RECORDING_QT_MAJOR}::Network Qt${RECORDING_QT_MAJOR}::Sql ZLIB::ZLIB)
   add_test(NAME recording_recognition_reader COMMAND recording_recognition_reader)
+  if(UNIX AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    # Link the actual pure matrix codec/validator. Unused physical-owner/import
+    # functions are discarded; this target does not stand in for the full SDK.
+    add_executable(recording_compact_matrix compact_matrix_contract.cpp
+      ../../Core/Math/MMatrixBase.cpp
+      "${RECORDING_CONSOLE_SOURCE}/Libraries/Nmsdk-PulseLib/Core/TimeLearner/CanonicalModelData.cpp"
+      "${RECORDING_CONSOLE_SOURCE}/Libraries/Nmsdk-PulseLib/Core/TimeLearner/StrictNativeJson.cpp"
+      "${RECORDING_CONSOLE_SOURCE}/Libraries/Nmsdk-PulseLib/Core/TimeLearner/NativeRecognitionTrial.cpp"
+      "${RECORDING_CONSOLE_SOURCE}/Libraries/Nmsdk-PulseLib/Core/TimeLearner/NativeRecognitionObservationValidation.cpp"
+      "${RECORDING_CONSOLE_SOURCE}/Libraries/Nmsdk-PulseLib/Core/TimeLearner/NativeCalibratedState.cpp")
+    target_include_directories(recording_compact_matrix PRIVATE
+      "${RECORDING_CONSOLE_SOURCE}/Rdk/Deploy/Include"
+      "${RECORDING_CONSOLE_SOURCE}/Libraries/Nmsdk-PulseLib/Core"
+      "${RECORDING_CONSOLE_SOURCE}/Libraries")
+    target_compile_definitions(recording_compact_matrix PRIVATE RDK_QT RDK_USE_GLOG RDK_LIB_CVS_REVISION=0)
+    target_compile_options(recording_compact_matrix PRIVATE -ffunction-sections -fdata-sections)
+    target_link_options(recording_compact_matrix PRIVATE -Wl,--gc-sections)
+    target_link_libraries(recording_compact_matrix PRIVATE glog::glog Qt${RECORDING_QT_MAJOR}::Core
+      Qt${RECORDING_QT_MAJOR}::Gui Qt${RECORDING_QT_MAJOR}::Widgets
+      Qt${RECORDING_QT_MAJOR}::Network Qt${RECORDING_QT_MAJOR}::Sql)
+    add_test(NAME recording_compact_matrix COMMAND recording_compact_matrix)
+  endif()
   if(DEFINED RECORDING_NATIVE_ARCHIVE_TEST)
     find_package(GTest CONFIG REQUIRED)
     add_library(recording_native_archive_syntax OBJECT "${RECORDING_NATIVE_ARCHIVE_TEST}")
