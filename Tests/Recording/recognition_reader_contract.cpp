@@ -5,6 +5,74 @@
 #include "../../../Libraries/Nmsdk-PulseLib/Core/TimeLearner/NativeRecognitionProofResolver.h"
 #include "../../../Libraries/Nmsdk-PulseLib/Core/TimeLearner/NativeRecognitionRawContext.h"
 #include <sstream>
+#include "../../../App/NeuroModelerConsole/RecordingRawContextStorage.h"
+#include "../../../App/NeuroModelerConsole/SessionRecognitionProofs.h"
+
+static void SessionProofs(const QString& directory) {
+    using namespace NMSDK::TimeLearner;
+    const auto root=QDir(directory).filePath("session-proof-context");QDir().mkdir(root);
+    auto owner=std::make_shared<NmsdkWorker::NativeJobRecording>(root,QJsonObject{},RDK::Recording::RecordingPolicy{});
+    auto context=std::make_shared<NmsdkWorker::SessionRecognitionProofs>(owner);
+    NativeRecognitionTrialObservation o;o.request.runId="fixture";o.request.trialId="proof";
+    o.request.maximumSamples=1;o.request.duration=.5;o.request.pattern.Resize(1,1);o.request.pattern(0,0)=-0.;
+    o.request.recording=context->MakeRecording(o.request,1);
+    o.modelBefore=o.modelAfter=std::string(64,'a');o.frequencyHz=2.;o.begin=-0.;o.end=o.closedAt=.5;
+    o.reason="technical_codec_fixture";o.recordedSampleCount=1;o.stimulusTimes={-0.};
+    auto hooks=o.request.recording;hooks->onPrepared(o.modelBefore);
+    NativeRecognitionTrialSample sample;sample.time=-0.;sample.stimulus=-0.;sample.somaPotentials={-0.};
+    hooks->onSample(sample);hooks->onObservation(o);
+    const auto reference=context->Store(o),packet=NativeRecognitionTrialJsonWithReference(o,reference);
+    NmsdkWorker::Require(context->Store(o)==reference,"session_proof_duplicate_changed_reference");
+    auto restored=o;restored.begin=0.;restored.stimulusTimes.front()=0.;restored.request.pattern(0,0)=0.;
+    restored.request.recording=context->Bind(reference,o.request,packet);
+    NmsdkWorker::Require(!restored.request.recording->onPrepared && !restored.request.recording->onSample &&
+        !restored.request.recording->onSampleHistoryView && !restored.request.recording->onObservation &&
+        restored.request.recording->sinkIdentity.expired(),"session_input_binding_writable");
+    context->RestoreRawContext(restored);CheckNativeRecognitionContent(restored,reference);
+    NmsdkWorker::Require(NativeRecognitionTrialJson(restored)==packet,"session_proof_metadata_changed");
+    bool rejected=false;try {context->Store(restored);}catch(const std::exception&){rejected=true;}
+    NmsdkWorker::Require(rejected,"session_input_accepted_as_owned_output");
+    auto missing=reference;missing["content_id"]=QString(64,'b');rejected=false;
+    try {context->Bind(missing,o.request,packet);}catch(const std::exception&){rejected=true;}
+    NmsdkWorker::Require(rejected,"missing_session_proof_accepted");
+    const auto index=context->FinishIndex();
+    NmsdkWorker::Require(index["bytes"].toDouble()>0 && index["sha256"].toString().size()==64 &&
+        owner->Session().Status().artifacts==1,"session_proof_index_not_stored");
+    owner->Close("completed");CheckNativeRecognitionContent(restored,reference);
+    rejected=false;try {context->FinishIndex();}catch(const std::exception&){rejected=true;}
+    NmsdkWorker::Require(rejected,"session_proof_index_published_twice");
+}
+
+static void RawContextSnapshots(const QString& directory) {
+    using namespace NMSDK::TimeLearner;
+    const auto root=QDir(directory).filePath("raw-context-snapshot");QDir().mkdir(root);
+    auto owner=std::make_shared<NmsdkWorker::NativeJobRecording>(root,QJsonObject{},RDK::Recording::RecordingPolicy{});
+    NativeRecognitionTrialObservation o;o.request.runId="context-fixture";o.request.trialId="trial";
+    o.request.maximumSamples=2;o.request.pattern.Resize(1,1);o.request.pattern(0,0)=-0.;o.request.duration=20.;
+    o.modelBefore=o.modelAfter=std::string(64,'a');o.begin=-0.;o.end=o.closedAt=20.;o.frequencyHz=20000.;
+    o.reason="technical_codec_fixture";o.stimulusTimes.resize(2*RDK::Recording::MaximumChunkBytes/8+17);
+    for(std::size_t i=0;i<o.stimulusTimes.size();++i)o.stimulusTimes[i]=i?double(i)/20000.:-0.;
+    o.spikeTimes={-0.,.125};NativeRecognitionTrialSample sample;sample.somaPotentials={-0.};o.samples={sample};
+    const auto id=NativeRecognitionContentId(o);
+    const auto reference=NmsdkWorker::WriteRecognitionRawContextSnapshot(owner,o,id);
+    const auto restore=[&] {
+        auto value=o;value.begin=0.;value.request.pattern(0,0)=0.;value.stimulusTimes.front()=0.;
+        NmsdkWorker::RestoreRecognitionRawContextSnapshot(owner->Path(),reference,id,value);
+        NmsdkWorker::Require(NativeRecognitionContentId(value)==id,"snapshot_context_bits_changed");
+    };
+    restore();owner->Close("completed");restore();
+    for(int mutation=0;mutation<3;++mutation) {
+        auto changed=reference;auto value=o;bool rejected=false;
+        if(mutation==0)changed["bytes"]=changed["bytes"].toDouble()-8.;
+        else if(mutation==1)changed["trial"]=changed["trial"].toDouble()+1.;
+        else changed["unexpected"]=true;
+        try {NmsdkWorker::RestoreRecognitionRawContextSnapshot(owner->Path(),changed,id,value);}
+        catch(const std::exception&){rejected=true;}
+        NmsdkWorker::Require(rejected,"bad_snapshot_context_reference_accepted");
+    }
+    NmsdkWorker::Require(QDir(root).entryList(QStringList{".nmrec-raw-context-*"},QDir::Files|QDir::Hidden).isEmpty(),
+        "raw_context_spool_not_released");
+}
 
 static void RawRecognitionContentIdentity() {
     using namespace NMSDK::TimeLearner;
@@ -190,7 +258,7 @@ static void ExplicitLegacy(const QString& directory) {
 static void LTReadouts(const QString& directory) {
     const auto root=QDir(directory).filePath("lt-readouts");QDir().mkdir(root);
     auto owner=std::make_shared<NmsdkWorker::NativeJobRecording>(root,QJsonObject{},RDK::Recording::RecordingPolicy{});
-    int row=0;
+    int row=0;std::vector<QJsonObject> segments;
     NmsdkWorker::LTRecordingSink sink(owner,[&] {
         NmsdkWorker::LTRecordingReadout value;
         if(row!=2) {
@@ -199,10 +267,25 @@ static void LTReadouts(const QString& directory) {
             if(row==4)value.potentialExternal=true;
         }
         return value;
-    });
-    sink.Begin({{"physical_trial_id","fixture"}});
+    },[&](const QJsonObject& segment){segments.push_back(segment);});
+    sink.Begin({{"physical_trial_id","fixture"},{"physical_stream",17},{"physical_trial",23}});
     for(;row<5;++row)sink.Sample(row/2000.);
     sink.End(true,true,"window_closed");owner->Close("completed");
+    NmsdkWorker::Require(segments.size()==4,"lt_segment_callback_missing_source_boundary");
+    const int counts[]={2,1,1,1};std::set<quint64> valueTrials,availabilityTrials;
+    for(std::size_t i=0;i<segments.size();++i) {
+        const auto& segment=segments[i];const auto identity=segment["identity"].toObject();
+        const auto values=segment["values"].toObject(),flags=segment["availability"].toObject();
+        const auto status=segment["status"].toObject();
+        NmsdkWorker::Require(segment["sample_count"]==QJsonValue(counts[i]) &&
+            identity["physical_stream"]==QJsonValue(17) && identity["physical_trial"]==QJsonValue(23) &&
+            values["stream"]!=flags["stream"] && values["offset"].toDouble()>0 && flags["offset"].toDouble()>0 &&
+            values["trial"].toDouble()>0 && flags["trial"].toDouble()>0 &&
+            status["complete"]==QJsonValue(i==3) && status["valid"]==QJsonValue(i==3) &&
+            status["reason"]==QJsonValue(i==3?"window_closed":"lt_source_changed"),"lt_segment_reference_or_status_changed");
+        valueTrials.insert(quint64(values["trial"].toDouble()));availabilityTrials.insert(quint64(flags["trial"].toDouble()));
+    }
+    NmsdkWorker::Require(valueTrials.size()==4 && availabilityTrials.size()==4,"lt_segment_trial_identity_reused");
     NmsdkWorker::Require(owner->Session().Status().samples==10 && owner->Session().Status().observations==8,
                         "lt_readout_missing_capture_or_shape_boundary");
     std::ifstream input(std::filesystem::u8path(owner->Path().toUtf8().constData()),std::ios::binary);
@@ -333,6 +416,8 @@ int main(int argc,char** argv) try {
     QTemporaryDir directory;NmsdkWorker::Require(directory.isValid(),"temporary_directory_failed");
     RecordingClients(directory.path());
     StreamedJobMembers(directory.path());
+    RawContextSnapshots(directory.path());
+    SessionProofs(directory.path());
     ReadbackFailures(directory.path());
     StreamedCanonicalIdentity();
     RawRecognitionContentIdentity();
