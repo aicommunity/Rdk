@@ -4,11 +4,61 @@
 #include <sstream>
 #include "../../Core/Utilities/Recording/FileRecording.h"
 #include "../../Core/Utilities/Recording/DiskRecordMap.h"
+#include "../../Core/Utilities/Recording/SnapshotObjectInput.h"
 
 using namespace RDK::Recording;
 static QJsonObject Parse(const QByteArray& raw) {
     QJsonParseError error;const auto value=QJsonDocument::fromJson(raw,&error);
     if(error.error!=QJsonParseError::NoError || !value.isObject())throw TraceError("fixture_json");return value.object();
+}
+static void SnapshotObjects(const QString& directory) {
+    std::string data(3073,'\0');for(std::size_t i=0;i<data.size();++i)data[i]=char(i%251);
+    std::ostringstream wire(std::ios::binary);RecordingPolicy policy;policy.chunkBytes=1024;
+    RecordingSession session(wire,nullptr,{},policy,directory);TraceSchema schema;
+    schema.channels.append(QJsonObject{{"name","raw_context"},{"units","bytes"},{"source","codec_fixture"}});
+    const auto stream=session.RegisterStream(schema),other=session.RegisterStream(schema);
+    const QJsonObject identity{{"content_id","snapshot-fixture"}};session.BeginTrial(stream,identity,17);
+    const auto position=session.TrialPosition(stream);const auto trial=session.TrialId(stream);
+    std::istringstream source(data);session.AppendSnapshotStream(stream,source,data.size());
+    session.BeginTrial(other,{{"trial_id","interleaved"}});session.AppendSample(other,0.,{1.});
+    session.EndObservation(other,{{"complete",true},{"valid",true},{"reason","fixture"}});
+    session.EndObservation(stream,{{"complete",true},{"valid",true},{"reason","raw_context_stored"}});
+    session.EndRun({{"execution","completed"}});if(session.Status().invalid)throw TraceError("snapshot_fixture_write");
+    const auto read=[&](const std::string& bytes,const QJsonObject& expected,std::uint64_t maximum) {
+        std::istringstream input(bytes,std::ios::binary);SnapshotObjectInput buffer(input,position,stream,trial,expected,maximum);
+        std::istream raw(&buffer);const std::string result((std::istreambuf_iterator<char>(raw)),std::istreambuf_iterator<char>());
+        buffer.CheckComplete();if(!buffer.Closed() || result!=data)throw std::runtime_error("snapshot_object_bytes_changed");
+    };
+    read(wire.str(),identity,data.size());
+    const auto reject=[&](const std::string& bytes,const QJsonObject& expected,std::uint64_t maximum) {
+        bool rejected=false;try {read(bytes,expected,maximum);}catch(const TraceError&){rejected=true;}
+        if(!rejected)throw TraceError("invalid_snapshot_object_accepted");
+    };
+    reject(wire.str(),{{"content_id","changed"}},data.size());reject(wire.str(),identity,data.size()-1);
+    std::istringstream framesInput(wire.str(),std::ios::binary);ChunkTraceReader reader(framesInput);
+    std::vector<Frame> frames;Frame frame;std::uint64_t closure=0;
+    for(;;) {
+        const auto before=framesInput.tellg();if(!reader.Next(frame))break;
+        if(frame.type==RecordType::Observation && frame.stream==stream)closure=std::uint64_t(std::streamoff(before));
+        frames.push_back(frame);
+    }
+    if(!closure)throw TraceError("snapshot_fixture_missing_closure");
+    reject(wire.str().substr(0,std::size_t(closure)),identity,data.size());
+    for(int mutation=0;mutation<5;++mutation) {
+        auto damaged=frames;std::size_t first=damaged.size(),last=damaged.size();
+        for(std::size_t i=0;i<damaged.size();++i)if(damaged[i].type==RecordType::Snapshot && damaged[i].stream==stream) {
+            if(first==damaged.size())first=i;last=i;
+        }
+        if(first==damaged.size() || first==last)throw TraceError("snapshot_fixture_not_tiled");
+        if(mutation==0)damaged[first].payload[0]=1;
+        else if(mutation==1)damaged[first+1].payload[8]=char(static_cast<unsigned char>(damaged[first+1].payload[8])^1);
+        else if(mutation==2)damaged.erase(damaged.begin()+last);
+        else if(mutation==3)damaged.insert(damaged.begin()+first+1,damaged[first]);
+        else ++damaged[first].revision;
+        std::ostringstream changed(std::ios::binary);ChunkTraceWriter writer(changed);
+        for(const auto& item:damaged)writer.Append(item);writer.Finish();
+        reject(changed.str(),identity,data.size());
+    }
 }
 static void DiskObjectMetadata(const QString& directory) {
     DiskRecordMap index(directory,128);const QString unicode=QString::fromUtf8("objects/\xCE\xBB");
@@ -76,7 +126,7 @@ int main(int argc,char** argv) try {
         QFile output(QString::fromUtf8(argv[3]));if(!output.open(QIODevice::WriteOnly|QIODevice::NewOnly))throw TraceError("output");
         const auto raw=QJsonDocument(value).toJson(QJsonDocument::Compact);if(output.write(raw)!=raw.size() || !output.flush())throw TraceError("write");return 0;
     }
-    QTemporaryDir directory;DiskObjectMetadata(directory.path());StreamedArtifactCopy(directory.path());ModelObjectStore store(directory.path());
+    QTemporaryDir directory;SnapshotObjects(directory.path());DiskObjectMetadata(directory.path());StreamedArtifactCopy(directory.path());ModelObjectStore store(directory.path());
     const QJsonObject object{{"sha256","fixture_not_native_proof"},{"before",QJsonObject{{"identity",QString(9000,QChar(0x03b1))}}},
         {"after",QJsonObject{{"identity",QString(9000,QChar(0x03b1))}}},{"graph",QJsonArray{1.,-0.,QString::fromUtf8("модель 😀")}}};
     const auto envelope=store.Encode(object);if(store.Decode(envelope,Parse)!=object)throw TraceError("roundtrip");
