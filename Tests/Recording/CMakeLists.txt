@@ -116,7 +116,7 @@ if(DEFINED RECORDING_CONSOLE_SOURCE)
     target_include_directories(recording_compact_matrix PRIVATE
       "${RECORDING_CONSOLE_SOURCE}/Rdk/Deploy/Include"
       "${RECORDING_CONSOLE_SOURCE}/Libraries/Nmsdk-PulseLib/Core"
-      "${RECORDING_CONSOLE_SOURCE}/Libraries")
+      "${RECORDING_CONSOLE_SOURCE}/Libraries" "${RECORDING_EXTRA_INCLUDE}")
     target_compile_definitions(recording_compact_matrix PRIVATE RDK_QT RDK_USE_GLOG RDK_LIB_CVS_REVISION=0)
     target_compile_options(recording_compact_matrix PRIVATE -ffunction-sections -fdata-sections)
     target_link_options(recording_compact_matrix PRIVATE -Wl,--gc-sections)
