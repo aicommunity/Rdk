@@ -510,6 +510,28 @@ int main(int argc,char** argv) try {
     StreamedJobMembers(directory.path());
     RawContextSnapshots(directory.path());
     SessionProofs(directory.path());
+    for(const bool contentProofs:{false,true}) {
+        const auto root=directory.filePath(contentProofs?"proof-callback-failure":"sample-callback-failure");QDir().mkdir(root);
+        auto owner=std::make_shared<NmsdkWorker::NativeJobRecording>(root,QJsonObject{},RDK::Recording::RecordingPolicy{});
+        NativeRecognitionTrialRequest request;request.runId="io-boundary";request.trialId="trial";
+        request.pattern.Resize(2,1);request.pattern(0,0)=0.;request.pattern(1,0)=.0005;
+        request.duration=.001;request.maximumSamples=4;
+        auto store=contentProofs?std::make_shared<NmsdkWorker::SessionRecognitionProofs>(owner):nullptr;
+        auto hooks=store?store->MakeRecording(request,2):NmsdkWorker::RecordRecognitionTrial(request,2,owner);
+        owner->Session().Invalidate("injected_mandatory_recording_failure");
+        NativeRecognitionTrialObservation physical;physical.request=request;physical.request.recording=hooks;
+        physical.armed=physical.complete=physical.valid=true;physical.reason="physical_fixture_unchanged";
+        NativeRecognitionTrialSample sample;sample.time=-0.;sample.somaPotentials={0.,0.};
+        hooks->onPrepared(std::string(64,'a'));hooks->onSample(sample);hooks->onObservation(physical);
+        NmsdkWorker::Require(physical.armed && physical.complete && physical.valid &&
+            physical.reason=="physical_fixture_unchanged" && owner->Session().Status().invalid,
+            "recording_failure_changed_physical_callback_status");
+        bool stopped=false;try {owner->Check();}catch(const std::exception&){stopped=true;}
+        NmsdkWorker::Require(stopped && QFileInfo::exists(root+"/recording-failure.json"),
+            "outer_job_did_not_observe_recording_failure");
+        // Storage/callback fixture only; no native execution or scientific
+        // validity is inferred from this deliberately unrecorded observation.
+    }
     SourceJobWrappers(directory.path());
     ReadbackFailures(directory.path());
     StreamedCanonicalIdentity();
