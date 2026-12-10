@@ -74,6 +74,29 @@ public:
     void DetachRecordingSession() noexcept override {FinishRecording();session.reset();detached=true;}
 };
 
+static void StreamedJobMembers(const QString& directory) {
+    const auto path=QDir(directory).filePath("streamed-job-members");QDir().mkdir(path);
+    const QByteArray data(3*RDK::Recording::MaximumChunkBytes+17,'x');
+    const auto sha=QString::fromLatin1(QCryptographicHash::hash(data,QCryptographicHash::Sha256).toHex());
+    auto owner=std::make_shared<NmsdkWorker::NativeJobRecording>(path,QJsonObject{},RDK::Recording::RecordingPolicy{});
+    NmsdkWorker::RecordingArrayInput buffer(data);std::istream input(&buffer);
+    const auto member=owner->WriteMemberStream("recording-objects/streamed",input,data.size(),sha,"proof_capsule");
+    NmsdkWorker::Require(member["bytes"]==QJsonValue(double(data.size())) && member["sha256"]==QJsonValue(sha),"streamed_job_member_metadata_changed");
+    owner->Close("completed");
+    RDK::Recording::ArtifactContainer container(owner->Path(),path);
+    NmsdkWorker::Require(container.ReadMember("recording-objects/streamed",data.size(),sha,data.size())==data,
+                        "streamed_job_member_bytes_changed");
+    const auto failed=QDir(directory).filePath("failed-streamed-job-member");QDir().mkdir(failed);
+    auto broken=std::make_shared<NmsdkWorker::NativeJobRecording>(failed,QJsonObject{},RDK::Recording::RecordingPolicy{});
+    std::istringstream shortSource("short");bool rejected=false;
+    try {broken->WriteMemberStream("recording-objects/truncated",shortSource,data.size(),sha);}
+    catch(const std::exception&){rejected=true;}
+    NmsdkWorker::Require(rejected && broken->Session().Status().invalid && !broken->Session().Status().closed,
+                        "streamed_member_failure_did_not_poison_recording");
+    rejected=false;try {broken->Close("completed");}catch(const std::exception&){rejected=true;}
+    NmsdkWorker::Require(rejected,"truncated_job_member_published_success");
+}
+
 static void RecordingClients(const QString& directory) {
     for(bool failed:{false,true}) {
         const auto root=QDir(directory).filePath(failed?"failed-client":"closed-client");QDir().mkdir(root);
@@ -309,6 +332,7 @@ int main(int argc,char** argv) try {
     }
     QTemporaryDir directory;NmsdkWorker::Require(directory.isValid(),"temporary_directory_failed");
     RecordingClients(directory.path());
+    StreamedJobMembers(directory.path());
     ReadbackFailures(directory.path());
     StreamedCanonicalIdentity();
     RawRecognitionContentIdentity();
