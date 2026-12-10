@@ -7,6 +7,7 @@
 #include <sstream>
 #include "../../../App/NeuroModelerConsole/RecordingRawContextStorage.h"
 #include "../../../App/NeuroModelerConsole/SessionRecognitionProofs.h"
+#include "../../../App/NeuroModelerConsole/RecordedRecognitionProofInput.h"
 
 static void SessionProofs(const QString& directory) {
     using namespace NMSDK::TimeLearner;
@@ -39,6 +40,25 @@ static void SessionProofs(const QString& directory) {
     NmsdkWorker::Require(index["bytes"].toDouble()>0 && index["sha256"].toString().size()==64 &&
         owner->Session().Status().artifacts==1,"session_proof_index_not_stored");
     owner->Close("completed");CheckNativeRecognitionContent(restored,reference);
+    QFile closed(owner->Path());NmsdkWorker::Require(closed.open(QIODevice::ReadOnly),"source_fixture_open");
+    const auto sourceBytes=std::uint64_t(closed.size());QCryptographicHash sha(QCryptographicHash::Sha256);
+    NmsdkWorker::Require(sha.addData(&closed),"source_fixture_hash");closed.close();
+    const auto digest=QString::fromLatin1(sha.result().toHex());QTemporaryDir scratch;
+    NmsdkWorker::Require(scratch.isValid(),"source_fixture_scratch");
+    NmsdkWorker::RecordedRecognitionProofInput input(owner->Path(),sourceBytes,digest,index,scratch.path(),1048576);
+    auto imported=restored;imported.begin=0.;imported.stimulusTimes.front()=0.;imported.request.pattern(0,0)=0.;
+    imported.request.recording=input.Bind(reference,o.request,packet);input.RestoreRawContext(imported);
+    CheckNativeRecognitionContent(imported,reference);
+    NmsdkWorker::Require(!imported.request.recording->onObservation && imported.request.recording->sinkIdentity.expired(),
+        "foreign_proof_binding_writable");
+    rejected=false;try {
+        NmsdkWorker::RecordedRecognitionProofInput changed(owner->Path(),sourceBytes,QString(64,'b'),index,scratch.path(),1048576);
+    } catch(const std::exception&){rejected=true;}
+    NmsdkWorker::Require(rejected,"wrong_source_container_sha_accepted");
+    rejected=false;try {
+        NmsdkWorker::RecordedRecognitionProofInput limited(owner->Path(),sourceBytes,digest,index,scratch.path(),1);
+    } catch(const std::exception&){rejected=true;}
+    NmsdkWorker::Require(rejected,"source_index_disk_budget_ignored");
     rejected=false;try {context->FinishIndex();}catch(const std::exception&){rejected=true;}
     NmsdkWorker::Require(rejected,"session_proof_index_published_twice");
 }

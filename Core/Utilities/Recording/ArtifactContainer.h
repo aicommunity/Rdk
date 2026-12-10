@@ -66,6 +66,16 @@ public:
         Check(source.seek(0),"artifact_container_seek");sha.reset();Check(sha.addData(&source) && sha.result()==before,
             "artifact_container_changed_during_verification");Unchanged();
     }
+    // Bind observation readers to the exact frames admitted during the whole
+    // container/SHA check. Re-signing a changed frame must not create a new
+    // accepted input under an existing source context. The growing checksum
+    // ledger remains on disk; callers supply frames from ChunkTraceReader.
+    void VerifyFrame(const Frame& frame) {
+        Unchanged();
+        Check(frame.sequence<std::uint64_t(pins.size()/32) && frame.checksum.size()==32,
+              "artifact_container_frame_not_admitted");
+        Check(Read(pins,qint64(frame.sequence)*32,32)==frame.checksum,"artifact_container_frame_changed");
+    }
 private:
     void VisitMember(const QString& name,std::uint64_t bytes,const QString& sha256,std::uint64_t maximum,
         const QJsonObject& reference,const std::function<void(const QByteArray&)>& consume) {

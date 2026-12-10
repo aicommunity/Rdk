@@ -1,6 +1,7 @@
 #pragma once
 #include "TraceSemanticReader.h"
 #include <streambuf>
+#include <functional>
 
 namespace RDK::Recording {
 // Borrowed, seekable input for one dedicated snapshot-only observation. The
@@ -13,6 +14,7 @@ class SnapshotObjectInput:public std::streambuf {
     std::uint64_t stream,trial,revision=0,maximum,total=0,offset=0;
     bool seen=false,finished=false,closed=false;
     QByteArray block;
+    std::function<void(const Frame&)> verifyFrame;
     static void Check(bool value,const char* why){if(!value)throw TraceError(why);}
     static std::istream& Rewind(std::istream& input) {
         Check(!input.bad(),"snapshot_object_source_io_error");input.clear();input.seekg(0);
@@ -28,6 +30,7 @@ protected:
         setg(nullptr,nullptr,nullptr);block.clear();
         for(;;) {
             Frame frame;Check(reader.Next(frame),"snapshot_object_observation_not_closed");
+            if(verifyFrame)verifyFrame(frame);
             if(frame.stream!=stream || frame.trial!=trial)continue;
             Check(frame.schema==stream && frame.revision==revision,"snapshot_object_schema_or_revision_changed");
             if(frame.type==RecordType::Snapshot) {
@@ -53,10 +56,11 @@ protected:
     }
 public:
     SnapshotObjectInput(std::istream& input,TracePosition position,std::uint64_t stream,std::uint64_t trial,
-        const QJsonObject& expectedIdentity,std::uint64_t maximumBytes)
-        :reader(Rewind(input),position),stream(stream),trial(trial),maximum(maximumBytes) {
+        const QJsonObject& expectedIdentity,std::uint64_t maximumBytes,std::function<void(const Frame&)> verifyFrame={})
+        :reader(Rewind(input),position),stream(stream),trial(trial),maximum(maximumBytes),verifyFrame(std::move(verifyFrame)) {
         Check(stream>0 && trial>0 && !expectedIdentity.isEmpty(),"snapshot_object_identity_required");
-        Frame first;Check(reader.Next(first) && first.type==RecordType::Trial && first.stream==stream &&
+        Frame first;Check(reader.Next(first),"snapshot_object_trial_missing");if(this->verifyFrame)this->verifyFrame(first);
+        Check(first.type==RecordType::Trial && first.stream==stream &&
             first.schema==stream && first.trial==trial && RecordingJson::Decode(first.payload)==expectedIdentity,
             "snapshot_object_trial_identity_changed");revision=first.revision;
     }

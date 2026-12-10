@@ -57,6 +57,10 @@ if(DEFINED RECORDING_CONSOLE_SOURCE)
   find_package(Qt${RECORDING_QT_MAJOR} REQUIRED COMPONENTS Core Gui Widgets Network Sql)
   set(GFLAGS_USE_TARGET_NAMESPACE TRUE)
   find_package(gflags CONFIG REQUIRED)
+  if(NOT TARGET gflags AND TARGET gflags::gflags)
+    add_library(gflags INTERFACE IMPORTED)
+    set_property(TARGET gflags PROPERTY INTERFACE_LINK_LIBRARIES gflags::gflags)
+  endif()
   find_package(glog CONFIG REQUIRED)
   add_library(recording_console_syntax OBJECT
     "${RECORDING_CONSOLE_SOURCE}/App/NeuroModelerConsole/TimeLearnerTrainingJob.cpp"

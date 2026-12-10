@@ -94,6 +94,17 @@ static void StreamedArtifactCopy(const QString& directory) {
         file.Close({{"execution","completed"}});
     }
     ArtifactContainer container(path,directory);
+    {
+        std::ifstream original(std::filesystem::u8path(path.toUtf8().constData()),std::ios::binary);
+        ChunkTraceReader reader(original);Frame first;if(!reader.Next(first))throw TraceError("frame_pin_fixture_empty");
+        container.VerifyFrame(first);
+        first.payload=QJsonDocument(QJsonObject{{"different_source",true}}).toJson(QJsonDocument::Compact);
+        std::ostringstream wire(std::ios::binary);ChunkTraceWriter writer(wire);writer.Append(first);writer.Finish();
+        std::istringstream replacement(wire.str(),std::ios::binary);ChunkTraceReader signedReader(replacement);Frame changed;
+        if(!signedReader.Next(changed))throw TraceError("frame_pin_signed_replacement_missing");
+        bool rejected=false;try {container.VerifyFrame(changed);}catch(const TraceError&){rejected=true;}
+        if(!rejected)throw TraceError("resigned_frame_accepted_under_original_source");
+    }
     struct HashBuffer:std::streambuf {
         QCryptographicHash hash{QCryptographicHash::Sha256};std::uint64_t bytes=0;
         std::streamsize xsputn(const char* source,std::streamsize count) override {
