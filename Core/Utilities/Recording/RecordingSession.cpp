@@ -95,7 +95,9 @@ RecordingSession::RecordingSession(std::ostream& out,std::ostream* index,const Q
 }
 void RecordingSession::Fail(const std::exception& error){if(!status.invalid){status.invalid=true;status.reason=error.what();}}
 void RecordingSession::FlushBatch(Frame& batch) {
-    if(!batch.payload.isEmpty()){writer.Append(batch);batch.payload.clear();}
+    // Keep the explicitly bounded allocation across tiles. clear() releases it
+    // on Qt, so the next byte-wise append would grow geometrically instead.
+    if(!batch.payload.isEmpty()){writer.Append(batch);batch.payload.resize(0);}
 }
 void RecordingSession::Flush() {
     for(auto& item:batches)FlushBatch(item.second);
@@ -169,6 +171,7 @@ void RecordingSession::SampleSource(std::uint64_t id,double timestamp,std::size_
     batch.payload.reserve(int(bound));
     for(std::size_t offset=0;offset<count;) {
         const auto n=std::min(tile,count-offset);QByteArray part;
+        part.reserve(int(36+n*width));
         Put(part,s.samples,8);PutDouble(part,timestamp);Put(part,offset,8);Put(part,count,8);Put(part,n,4);
         for(std::size_t i=offset;i<offset+n;++i) {
             Put(part,source(i),int(width));
