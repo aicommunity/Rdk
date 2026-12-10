@@ -12,8 +12,8 @@ static QJsonObject Parse(const QByteArray& raw) {
     if(error.error!=QJsonParseError::NoError || !value.isObject())throw TraceError("fixture_json");return value.object();
 }
 static void SnapshotObjects(const QString& directory) {
-    std::string data(3073,'\0');for(std::size_t i=0;i<data.size();++i)data[i]=char(i%251);
-    std::ostringstream wire(std::ios::binary);RecordingPolicy policy;policy.chunkBytes=1024;
+    std::string data(3*4096+17,'\0');for(std::size_t i=0;i<data.size();++i)data[i]=char(i%251);
+    std::ostringstream wire(std::ios::binary);RecordingPolicy policy;policy.chunkBytes=4096;
     RecordingSession session(wire,nullptr,{},policy,directory);TraceSchema schema;
     schema.channels.append(QJsonObject{{"name","raw_context"},{"units","bytes"},{"source","codec_fixture"}});
     const auto stream=session.RegisterStream(schema),other=session.RegisterStream(schema);
