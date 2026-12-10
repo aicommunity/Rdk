@@ -27,13 +27,15 @@ void PutDouble(QByteArray& out,double number) {
 RecordingPolicy RecordingPolicy::Decode(const QJsonObject& v) {
     Keys(v,{"kind","schema_version","format","codec","chunk_bytes","buffer_bytes",
             "mandatory_trace","events","boundary_snapshots","diagnostics"});
+    const bool legacy=v["format"]==QJsonValue("legacy");
     Require(v["kind"]==QJsonValue("nmsdk_recording_policy") && v["schema_version"]==QJsonValue(1) &&
-            v["format"]==QJsonValue("nmrec-v1") && v["codec"]==QJsonValue("deflate-1"),"unsupported_recording_policy");
+            ((legacy && v["codec"]==QJsonValue("none")) ||
+             (v["format"]==QJsonValue("nmrec-v1") && v["codec"]==QJsonValue("deflate-1"))),"unsupported_recording_policy");
     for(auto key:{"mandatory_trace","events","boundary_snapshots"})
         Require(v[key]==QJsonValue(true),"required_recording_disabled");
-    RecordingPolicy p;p.chunkBytes=std::uint32_t(Count(v["chunk_bytes"],MaximumChunkBytes));
+    RecordingPolicy p;p.legacy=legacy;p.chunkBytes=std::uint32_t(Count(v["chunk_bytes"],MaximumChunkBytes));
     p.bufferBytes=std::uint32_t(Count(v["buffer_bytes"],8*MaximumChunkBytes));
-    Require(p.chunkBytes>=4096 && p.bufferBytes>=4*p.chunkBytes,"recording_buffer_limit");
+    Require(legacy?(!p.chunkBytes && !p.bufferBytes):(p.chunkBytes>=4096 && p.bufferBytes>=4*p.chunkBytes),"recording_buffer_limit");
     Require(v["diagnostics"].isObject(),"recording_diagnostics_required");const auto d=v["diagnostics"].toObject();
     Keys(d,{"components","maximum_bytes","maximum_model_seconds"});
     Require(d["components"].isArray() && d["components"].toArray().size()<=256,"recording_components_required");
@@ -52,11 +54,12 @@ RecordingPolicy RecordingPolicy::Decode(const QJsonObject& v) {
     Require(std::isfinite(p.diagnosticModelSeconds) && p.diagnosticModelSeconds>=0,"recording_diagnostic_duration");
     Require((p.diagnosticComponents.empty() && !p.diagnosticBytes && !p.diagnosticModelSeconds) ||
             (!p.diagnosticComponents.empty() && p.diagnosticBytes>0 && p.diagnosticModelSeconds>0),"recording_diagnostic_budget_required");
+    Require(!legacy || p.diagnosticComponents.empty(),"legacy_recording_diagnostics_not_supported");
     return p;
 }
 QJsonObject RecordingPolicy::Encode() const {
     QJsonArray components;for(const auto& p:diagnosticComponents)components.append(p);
-    return {{"kind","nmsdk_recording_policy"},{"schema_version",1},{"format","nmrec-v1"},{"codec","deflate-1"},
+    return {{"kind","nmsdk_recording_policy"},{"schema_version",1},{"format",legacy?"legacy":"nmrec-v1"},{"codec",legacy?"none":"deflate-1"},
         {"chunk_bytes",double(chunkBytes)},{"buffer_bytes",double(bufferBytes)},
         {"mandatory_trace",true},{"events",true},{"boundary_snapshots",true},
         {"diagnostics",QJsonObject{{"components",components},{"maximum_bytes",double(diagnosticBytes)},

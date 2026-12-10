@@ -33,6 +33,7 @@ public:
     FileRecording(const QString& path,const QJsonObject& identity,RecordingPolicy policy={})
         :data(path),index(path+".index"),dataBuffer(data),indexBuffer(index),
          dataStream(&dataBuffer),indexStream(&indexBuffer) {
+        if(policy.legacy)throw TraceError("binary_writer_requires_nmrec_policy");
         if(!data.open(QIODevice::WriteOnly|QIODevice::NewOnly))throw TraceError("recording_file_exists_or_unwritable");
         if(!index.open(QIODevice::WriteOnly|QIODevice::NewOnly))throw TraceError("recording_index_exists_or_unwritable");
         session=std::make_unique<RecordingSession>(dataStream,&indexStream,identity,std::move(policy),QFileInfo(path).absolutePath());

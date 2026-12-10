@@ -27,6 +27,7 @@ public:
     virtual bool IsRecordingParameter(const std::string& name) const=0;
 };
 struct RecordingPolicy {
+    bool legacy=false;
     std::uint32_t chunkBytes=MaximumChunkBytes,bufferBytes=8*MaximumChunkBytes;
     std::vector<QString> diagnosticComponents;
     std::uint64_t diagnosticBytes=0;

@@ -94,6 +94,24 @@ static void StreamedCanonicalIdentity() {
     NmsdkWorker::Require(rejected,"missing_streamed_identity_value_accepted");
 }
 
+static void ExplicitLegacy(const QString& directory) {
+    const auto root=QDir(directory).filePath("explicit-legacy");QDir().mkdir(root);
+    RDK::Recording::RecordingPolicy policy;policy.legacy=true;policy.chunkBytes=policy.bufferBytes=0;
+    const auto job=NmsdkWorker::Signed({{"kind","timelearner_native_probe_job"},{"schema_version",1}});
+    const auto envelope=NmsdkWorker::Signed({{"kind","timelearner_recorded_job"},{"schema_version",1},
+        {"job",job},{"recording",policy.Encode()}});
+    QJsonArray artifacts;const auto recording=NmsdkWorker::BeginJobRecording(root,policy,envelope,artifacts);
+    NmsdkWorker::Require(!recording && artifacts.size()==1 && QDir(root).entryList(QDir::Files|QDir::Hidden).size()==1,
+                        "legacy_rollback_created_binary_sink");
+    std::optional<RDK::Recording::RecordingPolicy> decoded;QJsonObject restored;
+    NmsdkWorker::Require(NmsdkWorker::ReadRecordingDocument(root+"/recording-envelope.json",decoded,restored)==job &&
+                        decoded && decoded->legacy && restored==envelope,"legacy_rollback_inner_job_changed");
+    bool rejected=false;
+    try {RDK::Recording::FileRecording file(root+"/forbidden.nmrec",{},policy);}
+    catch(const std::exception&){rejected=true;}
+    NmsdkWorker::Require(rejected && !QFileInfo(root+"/forbidden.nmrec").exists(),"legacy_policy_written_as_binary");
+}
+
 static void LTReadouts(const QString& directory) {
     const auto root=QDir(directory).filePath("lt-readouts");QDir().mkdir(root);
     auto owner=std::make_shared<NmsdkWorker::NativeJobRecording>(root,QJsonObject{},RDK::Recording::RecordingPolicy{});
@@ -241,6 +259,7 @@ int main(int argc,char** argv) try {
     RecordingClients(directory.path());
     ReadbackFailures(directory.path());
     StreamedCanonicalIdentity();
+    ExplicitLegacy(directory.path());
     LTReadouts(directory.path());
     {
         const auto root=directory.filePath("failure");QDir().mkdir(root);

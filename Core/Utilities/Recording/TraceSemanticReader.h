@@ -109,6 +109,7 @@ public:
             if(!run) {
                 Keys(value,{"identity","recording"});Check(value["identity"].isObject() && value["recording"].isObject(),"recording_run_header");
                 const auto policy=RecordingPolicy::Decode(value["recording"].toObject());
+                Check(!policy.legacy,"binary_reader_requires_nmrec_policy");
                 chunkBytes=policy.chunkBytes;schemaBudget=std::min<std::uint64_t>(128*1024,policy.bufferBytes/8);run=true;
                 Check(std::uint64_t(frame.payload.size())<=chunkBytes,"recording_policy_chunk_bound");
             } else {
