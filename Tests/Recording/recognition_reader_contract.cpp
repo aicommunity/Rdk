@@ -9,7 +9,7 @@
 #include "../../../App/NeuroModelerConsole/SessionRecognitionProofs.h"
 #include "../../../App/NeuroModelerConsole/RecordedRecognitionProofInput.h"
 
-static void SessionProofs(const QString& directory) {
+static QJsonObject SessionProofs(const QString& directory) {
     using namespace NMSDK::TimeLearner;
     const auto root=QDir(directory).filePath("session-proof-context");QDir().mkdir(root);
     auto owner=std::make_shared<NmsdkWorker::NativeJobRecording>(root,QJsonObject{},RDK::Recording::RecordingPolicy{});
@@ -61,6 +61,9 @@ static void SessionProofs(const QString& directory) {
     NmsdkWorker::Require(rejected,"source_index_disk_budget_ignored");
     rejected=false;try {context->FinishIndex();}catch(const std::exception&){rejected=true;}
     NmsdkWorker::Require(rejected,"session_proof_index_published_twice");
+    return {{"kind","technical_session_proof_fixture"},{"schema_version",1},{"scientific_verdict",QJsonValue(QJsonValue::Null)},
+        {"container",QJsonObject{{"path","session-proof-context/recording.nmrec"},{"bytes",double(sourceBytes)},{"sha256",digest}}},
+        {"index",index},{"packet",packet},{"request_duration",o.request.duration},{"content_reference",reference}};
 }
 
 static void RawContextSnapshots(const QString& directory) {
@@ -407,6 +410,11 @@ static QJsonObject PackedModels(const QString& root) {
 }
 
 int main(int argc,char** argv) try {
+    if(argc==3 && std::string(argv[1])=="session-proofs") {
+        const auto directory=QString::fromUtf8(argv[2]);
+        NmsdkWorker::Require(QDir().mkdir(directory),"session_fixture_output_exists_or_parent_missing");
+        std::cout<<QJsonDocument(SessionProofs(directory)).toJson(QJsonDocument::Compact).constData()<<'\n';return 0;
+    }
     using namespace RDK::Recording;
     if(argc==3 && std::string(argv[1])=="packed-models") {
         std::cout<<QJsonDocument(PackedModels(QString::fromUtf8(argv[2]))).toJson(QJsonDocument::Compact).constData();return 0;
