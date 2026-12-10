@@ -66,6 +66,9 @@ if(DEFINED RECORDING_CONSOLE_SOURCE)
     "${RECORDING_CONSOLE_SOURCE}/Libraries/Nmsdk-PulseLib/Core/TimeLearner/NativeRecognitionTrial.cpp"
     "${RECORDING_CONSOLE_SOURCE}/Libraries/Nmsdk-PulseLib/Core/TimeLearner/NativeRecognitionObservationValidation.cpp"
     "${RECORDING_CONSOLE_SOURCE}/Libraries/Nmsdk-PulseLib/Core/TimeLearner/NativeCalibratedState.cpp"
+    "${RECORDING_CONSOLE_SOURCE}/Libraries/Nmsdk-PulseLib/Core/TimeLearner/NativeRecognitionState.cpp"
+    "${RECORDING_CONSOLE_SOURCE}/Libraries/Nmsdk-PulseLib/Core/NNeuronTimeLearner.cpp"
+    "${RECORDING_CONSOLE_SOURCE}/Libraries/Nmsdk-PulseLib/Core/NNeuronTimeLearnerBranch.cpp"
     "${RECORDING_CONSOLE_SOURCE}/Libraries/Nmsdk-PulseLib/Core/TimeLearner/NativeCalibrationAssessment.cpp"
     "${RECORDING_CONSOLE_SOURCE}/Libraries/Nmsdk-PulseLib/Core/TimeLearner/ModelIdentity.cpp"
     "${RECORDING_CONSOLE_SOURCE}/Libraries/Nmsdk-PulseLib/Core/TimeLearner/NativeCalibrationProposal.cpp")
