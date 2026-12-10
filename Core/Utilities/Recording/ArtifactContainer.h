@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <functional>
 
 namespace RDK::Recording {
 // One verified, pinned source. All growing indexes are temporary disk files in
@@ -65,8 +66,10 @@ public:
         Check(source.seek(0),"artifact_container_seek");sha.reset();Check(sha.addData(&source) && sha.result()==before,
             "artifact_container_changed_during_verification");Unchanged();
     }
-    QByteArray ReadMember(const QString& name,std::uint64_t bytes,const QString& sha256,std::uint64_t maximum,const QJsonObject& reference={}) {
-        Check(bytes<=maximum && bytes<=std::uint64_t(std::numeric_limits<int>::max()),"artifact_read_budget");Unchanged();
+private:
+    void VisitMember(const QString& name,std::uint64_t bytes,const QString& sha256,std::uint64_t maximum,
+        const QJsonObject& reference,const std::function<void(const QByteArray&)>& consume) {
+        Check(bytes<=maximum,"artifact_read_budget");Unchanged();
         const auto id=names.Find(name);Check(id>0,"artifact_member_missing");
         const auto row=Read(positions,qint64(id-1)*32,32);Check(Get(row,24)==bytes,"artifact_member_size");
         const TracePosition position{Get(row,0),Get(row,8),Get(row,16)};
@@ -79,7 +82,7 @@ public:
         // One selected member cannot contain a duplicate logical path; its
         // complete source already passed global uniqueness above.
         ArtifactMemberReader member(QFileInfo(positions.fileName()).absolutePath(),id-1);
-        QByteArray result;result.reserve(int(bytes));Frame frame;
+        std::uint64_t consumed=0;Frame frame;
         while(reader.Next(frame)) {
             Check(Read(pins,qint64(frame.sequence)*32,32)==frame.checksum,"artifact_member_source_changed");
             Check(frame.type==RecordType::Artifact && member.Feed(frame) && member.member==id && member.bytes==bytes,
@@ -87,11 +90,28 @@ public:
             Check(member.metadata["path"]==QJsonValue(name) && member.metadata["sha256"]==QJsonValue(sha256),
                   "artifact_member_binding_changed");
             if(!reference.isEmpty())Check(member.metadata["source_status"]==reference["source_status"],"artifact_member_binding_changed");
-            result.append(member.data);
+            Check(consumed<=bytes && std::uint64_t(member.data.size())<=bytes-consumed,"artifact_member_incomplete");
+            consume(member.data);consumed+=std::uint64_t(member.data.size());
             if(!member.Active())break;
         }
-        member.CheckClosed();Check(member.Count()==id && std::uint64_t(result.size())==bytes,"artifact_member_incomplete");
-        Unchanged();return result;
+        member.CheckClosed();Check(member.Count()==id && consumed==bytes,"artifact_member_incomplete");
+        Unchanged();
+    }
+public:
+    QByteArray ReadMember(const QString& name,std::uint64_t bytes,const QString& sha256,std::uint64_t maximum,const QJsonObject& reference={}) {
+        Check(bytes<=maximum && bytes<=std::uint64_t(std::numeric_limits<int>::max()),"artifact_read_budget");
+        QByteArray result;result.reserve(int(bytes));
+        VisitMember(name,bytes,sha256,maximum,reference,[&](const QByteArray& data){result.append(data);});
+        return result;
+    }
+    // The destination is caller-owned staging output. A late source/destination
+    // failure leaves an incomplete staging file, never a published artifact.
+    // Close/flush and publication checks remain the caller's responsibility.
+    void CopyMember(const QString& name,std::uint64_t bytes,const QString& sha256,std::ostream& output,
+        std::uint64_t maximum,const QJsonObject& reference={}) {
+        VisitMember(name,bytes,sha256,maximum,reference,[&](const QByteArray& data){
+            output.write(data.constData(),data.size());Check(bool(output),"artifact_copy_write_failed");
+        });
     }
 };
 }

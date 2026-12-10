@@ -74,6 +74,7 @@ if(DEFINED RECORDING_CONSOLE_SOURCE)
     "${RECORDING_CONSOLE_SOURCE}/Libraries/Nmsdk-PulseLib/Core/TimeLearner/NativeCalibrationProposal.cpp")
   target_include_directories(recording_console_syntax PRIVATE
     "${RECORDING_CONSOLE_SOURCE}/Rdk/Deploy/Include"
+    "${RECORDING_CONSOLE_SOURCE}/Libraries/Nmsdk-PulseLib"
     "${RECORDING_CONSOLE_SOURCE}/Libraries/Nmsdk-PulseLib/Core"
     "${RECORDING_CONSOLE_SOURCE}/Libraries" "${RECORDING_EXTRA_INCLUDE}")
   target_compile_definitions(recording_console_syntax PRIVATE RDK_QT RDK_USE_GLOG RDK_LIB_CVS_REVISION=0)

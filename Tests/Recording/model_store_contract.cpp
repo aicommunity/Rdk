@@ -1,11 +1,46 @@
 #include "../../Core/Utilities/Recording/ModelObjectStore.h"
 #include <QTemporaryDir>
 #include <iostream>
+#include <sstream>
+#include "../../Core/Utilities/Recording/FileRecording.h"
 
 using namespace RDK::Recording;
 static QJsonObject Parse(const QByteArray& raw) {
     QJsonParseError error;const auto value=QJsonDocument::fromJson(raw,&error);
     if(error.error!=QJsonParseError::NoError || !value.isObject())throw TraceError("fixture_json");return value.object();
+}
+static void StreamedArtifactCopy(const QString& directory) {
+    std::string data(3*MaximumChunkBytes+17,'\0');
+    for(std::size_t i=0;i<data.size();++i)data[i]=char(i%251);
+    const auto sha=QString::fromLatin1(QCryptographicHash::hash(
+        QByteArray::fromRawData(data.data(),int(data.size())),QCryptographicHash::Sha256).toHex());
+    const auto path=QDir(directory).filePath("streamed-members.nmrec");
+    {
+        FileRecording file(path,{{"synthetic_artifact_fixture",true}});std::istringstream input(data);
+        file.Session().AppendArtifact("recording-objects/fixture",input,data.size(),sha);
+        file.Close({{"execution","completed"}});
+    }
+    ArtifactContainer container(path,directory);
+    struct HashBuffer:std::streambuf {
+        QCryptographicHash hash{QCryptographicHash::Sha256};std::uint64_t bytes=0;
+        std::streamsize xsputn(const char* source,std::streamsize count) override {
+            if(count<0 || count>MaximumChunkBytes)throw TraceError("unbounded_member_copy");
+            hash.addData(source,int(count));bytes+=std::uint64_t(count);return count;
+        }
+    } buffer;
+    std::ostream output(&buffer);container.CopyMember("recording-objects/fixture",data.size(),sha,output,data.size());
+    if(buffer.bytes!=data.size() || buffer.hash.result().toHex()!=sha.toLatin1())throw TraceError("streamed_member_copy_changed");
+    struct RefuseBuffer:std::streambuf {std::streamsize xsputn(const char*,std::streamsize) override{return 0;}} refused;
+    std::ostream failure(&refused);bool rejected=false;
+    try {container.CopyMember("recording-objects/fixture",data.size(),sha,failure,data.size());}
+    catch(const TraceError&){rejected=true;}
+    if(!rejected)throw TraceError("member_copy_ignored_destination_failure");
+    HashBuffer untouched;std::ostream limited(&untouched);rejected=false;
+    try {container.CopyMember("recording-objects/fixture",data.size(),sha,limited,data.size()-1);}
+    catch(const TraceError&){rejected=true;}
+    if(!rejected || untouched.bytes)throw TraceError("member_copy_ignored_admission_budget");
+    if(container.ReadMember("recording-objects/fixture",data.size(),sha,data.size())!=
+        QByteArray::fromRawData(data.data(),int(data.size())))throw TraceError("legacy_member_read_changed");
 }
 int main(int argc,char** argv) try {
     if(argc==4) {
@@ -18,7 +53,7 @@ int main(int argc,char** argv) try {
         QFile output(QString::fromUtf8(argv[3]));if(!output.open(QIODevice::WriteOnly|QIODevice::NewOnly))throw TraceError("output");
         const auto raw=QJsonDocument(value).toJson(QJsonDocument::Compact);if(output.write(raw)!=raw.size() || !output.flush())throw TraceError("write");return 0;
     }
-    QTemporaryDir directory;ModelObjectStore store(directory.path());
+    QTemporaryDir directory;StreamedArtifactCopy(directory.path());ModelObjectStore store(directory.path());
     const QJsonObject object{{"sha256","fixture_not_native_proof"},{"before",QJsonObject{{"identity",QString(9000,QChar(0x03b1))}}},
         {"after",QJsonObject{{"identity",QString(9000,QChar(0x03b1))}}},{"graph",QJsonArray{1.,-0.,QString::fromUtf8("модель 😀")}}};
     const auto envelope=store.Encode(object);if(store.Decode(envelope,Parse)!=object)throw TraceError("roundtrip");
