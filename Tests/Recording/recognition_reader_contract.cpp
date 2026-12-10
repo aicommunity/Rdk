@@ -138,9 +138,11 @@ static void ExplicitLegacy(const QString& directory) {
     const auto job=NmsdkWorker::Signed({{"kind","timelearner_native_probe_job"},{"schema_version",1}});
     const auto envelope=NmsdkWorker::Signed({{"kind","timelearner_recorded_job"},{"schema_version",1},
         {"job",job},{"recording",policy.Encode()}});
-    QJsonArray artifacts;const auto recording=NmsdkWorker::BeginJobRecording(root,policy,envelope,artifacts);
-    NmsdkWorker::Require(!recording && artifacts.size()==1 && QDir(root).entryList(QDir::Files|QDir::Hidden).size()==1,
+    QJsonArray artifacts;const auto recording=NmsdkWorker::BeginJobRecording(root,policy,envelope,artifacts,job);
+    NmsdkWorker::Require(!recording && artifacts.size()==2 && QDir(root).entryList(QDir::Files|QDir::Hidden).size()==2,
                         "legacy_rollback_created_binary_sink");
+    QFile input(root+"/job.json");NmsdkWorker::Require(input.open(QIODevice::ReadOnly) &&
+        QJsonDocument::fromJson(input.readAll()).object()==job,"legacy_rollback_job_document_changed");
     std::optional<RDK::Recording::RecordingPolicy> decoded;QJsonObject restored;
     NmsdkWorker::Require(NmsdkWorker::ReadRecordingDocument(root+"/recording-envelope.json",decoded,restored)==job &&
                         decoded && decoded->legacy && restored==envelope,"legacy_rollback_inner_job_changed");
