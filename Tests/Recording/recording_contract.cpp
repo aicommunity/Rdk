@@ -2,10 +2,14 @@
 #include "../../Core/Utilities/Recording/RecordingSession.h"
 #include "../../Core/Utilities/Recording/FileRecording.h"
 #include <QTemporaryDir>
+#include <QJsonDocument>
 #include <fstream>
 #include <iostream>
 #include <sstream>
 #include <cstring>
+#if defined(__linux__)
+#include <sys/resource.h>
+#endif
 using namespace RDK::Recording;
 void Check(bool value){if(!value)throw std::runtime_error("contract_failed");}
 void ReadSemantics(std::istream& input,const QString& directory) {
@@ -14,6 +18,52 @@ void ReadSemantics(std::istream& input,const QString& directory) {
     Check(reader.Complete() && reader.Error().empty());
 }
 int main(int argc,char** argv) try {
+#if defined(__linux__)
+    if(argc==4 && std::string(argv[1])=="memory") {
+        const std::string option=argv[2];Check(option=="1" || option=="4" || option=="256");
+        const unsigned streams=unsigned(std::stoul(option));
+        const auto rss=[] {
+            QFile status("/proc/self/status");Check(status.open(QIODevice::ReadOnly));
+            for(const auto& line:status.readAll().split('\n'))if(line.startsWith("VmRSS:")) {
+                const auto fields=line.simplified().split(' ');Check(fields.size()==3 && fields[2]=="kB");
+                bool ok=false;const auto value=fields[1].toULongLong(&ok);Check(ok);return value*1024;
+            }
+            throw std::runtime_error("rss_counter_missing");
+        };
+        rusage initial{},finished{};Check(getrusage(RUSAGE_SELF,&initial)==0);
+        const std::uint64_t baseline=rss();
+        FileRecording file(QString::fromUtf8(argv[3]),{{"synthetic_memory_fixture",true}});
+        auto& session=file.Session();std::vector<std::uint64_t> ids;
+        const bool wide=streams<=4;const std::size_t elements=wide?1024*1024:17;
+        for(unsigned n=0;n<streams;++n) {
+            TraceSchema schema;
+            if(wide) {
+                schema.dimensions={1024,1024};schema.channels.append(QJsonObject{{"name","matrix"},{"units","raw"},{"source",QString::number(n)}});
+            } else for(unsigned c=0;c<17;++c)schema.channels.append(QJsonObject{{"name",QString::number(c)},{"units","raw"},{"source",QString::number(n)}});
+            const auto id=session.RegisterStream(schema);Check(id!=0);ids.push_back(id);
+            session.BeginTrial(id,{{"trial_id",QString::number(n)}});
+        }
+        const unsigned rows=wide?1:128;
+        for(unsigned row=0;row<rows;++row)for(auto id:ids) {
+            session.AppendDoubleSource(id,double(row)/20000.,elements,[&](std::size_t i) {
+                auto bits=std::uint64_t(i)+id*0x9e3779b97f4a7c15ULL+row;
+                bits=(bits^(bits>>30))*0xbf58476d1ce4e5b9ULL;bits=(bits^(bits>>27))*0x94d049bb133111ebULL;
+                return double((bits^(bits>>31))>>11)*0x1.0p-53;
+            });Check(!session.Status().invalid);
+        }
+        for(auto id:ids)session.EndObservation(id,{{"complete",false},{"valid",false},{"reason","synthetic_memory_fixture"}});
+        file.Close({{"execution","completed"}});Check(session.Status().closed && !session.Status().invalid);
+        Check(getrusage(RUSAGE_SELF,&finished)==0);
+        const auto peak=std::uint64_t(finished.ru_maxrss)*1024,delta=peak>baseline?peak-baseline:0;
+        std::cout<<QJsonDocument(QJsonObject{{"kind","nmrec_writer_memory_measurement"},{"schema_version",1},
+            {"streams",int(streams)},{"wide_matrix",wide},{"samples",double(session.Status().samples)},
+            {"baseline_rss_bytes",double(baseline)},{"preexisting_peak_rss_bytes",double(std::uint64_t(initial.ru_maxrss)*1024)},
+            {"peak_rss_bytes",double(peak)},{"peak_rss_delta_bytes",double(delta)},
+            {"includes_codec_allocator_and_readback",true},{"synthetic_fixture",true},
+            {"scientific_verdict",QJsonValue(QJsonValue::Null)}}).toJson(QJsonDocument::Compact).constData()<<'\n';
+        return 0;
+    }
+#endif
     if((argc==2 || argc==3) && std::string(argv[1])=="revisions") {
         QTemporaryDir directory;Check(directory.isValid());std::ostringstream bytes(std::ios::binary);
         RecordingSession session(bytes,nullptr,{{"synthetic_codec_fixture",true}},{},directory.path());
