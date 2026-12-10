@@ -15,6 +15,9 @@ endif()
 find_package(Qt${RECORDING_QT_MAJOR} REQUIRED COMPONENTS Core)
 find_package(ZLIB REQUIRED)
 enable_testing()
+add_executable(recording_disk_full recording_disk_full.cpp
+    ../../Core/Utilities/Recording/ChunkTrace.cpp ../../Core/Utilities/Recording/RecordingSession.cpp)
+target_link_libraries(recording_disk_full PRIVATE Qt${RECORDING_QT_MAJOR}::Core ZLIB::ZLIB)
 add_executable(recording_model_store model_store_contract.cpp
     ../../Core/Utilities/Recording/ChunkTrace.cpp ../../Core/Utilities/Recording/RecordingSession.cpp)
 target_link_libraries(recording_model_store PRIVATE Qt${RECORDING_QT_MAJOR}::Core ZLIB::ZLIB)
