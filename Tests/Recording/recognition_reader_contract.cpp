@@ -511,6 +511,7 @@ int main(int argc,char** argv) try {
     RawContextSnapshots(directory.path());
     SessionProofs(directory.path());
     for(const bool contentProofs:{false,true}) {
+        using namespace NMSDK::TimeLearner;
         const auto root=directory.filePath(contentProofs?"proof-callback-failure":"sample-callback-failure");QDir().mkdir(root);
         auto owner=std::make_shared<NmsdkWorker::NativeJobRecording>(root,QJsonObject{},RDK::Recording::RecordingPolicy{});
         NativeRecognitionTrialRequest request;request.runId="io-boundary";request.trialId="trial";
