@@ -44,6 +44,56 @@ static void RecordingClients(const QString& directory) {
     }
 }
 
+static void ReadbackFailures(const QString& directory) {
+    struct FaultReader: NMSDK::TimeLearner::NativeRecognitionSampleReader {
+        int& calls;
+        explicit FaultReader(int& calls):calls(calls){}
+        bool Next(NMSDK::TimeLearner::NativeRecognitionTrialSample&) override {
+            ++calls;throw RDK::Recording::TraceError("injected_recording_readback_failure");
+        }
+    };
+    for(bool openFailure:{false,true}) {
+        const auto root=QDir(directory).filePath(openFailure?"failed-reader-open":"failed-reader-next");QDir().mkdir(root);
+        auto owner=std::make_shared<NmsdkWorker::NativeJobRecording>(root,QJsonObject{},RDK::Recording::RecordingPolicy{});
+        int calls=0;bool rejected=false;
+        try {
+            if(openFailure) {
+                NmsdkWorker::OpenRecordedRecognition(owner,{},1,1,1,false,{});
+            } else {
+                NmsdkWorker::CheckedRecognitionReader reader(owner,std::make_unique<FaultReader>(calls));
+                NMSDK::TimeLearner::NativeRecognitionTrialSample sample;reader.Next(sample);
+            }
+        } catch(const std::exception& error) {rejected=std::string(error.what()).find("recording_invalid:")==0;}
+        NmsdkWorker::Require(rejected && owner->Session().Status().invalid && calls==(openFailure?0:1),
+                            "recording_readback_failure_became_scientific_eof");
+        rejected=false;try{owner->Close("completed");}catch(const std::exception&){rejected=true;}
+        NmsdkWorker::Require(rejected && !owner->Session().Status().closed,"failed_readback_published_success");
+        QFile marker(root+"/recording-failure.json");NmsdkWorker::Require(marker.open(QIODevice::ReadOnly),"readback_failure_marker_missing");
+        const auto failure=QJsonDocument::fromJson(marker.readAll()).object();
+        NmsdkWorker::Require(failure["recording_invalid"]==QJsonValue(true) && failure["physical_result"].isNull() &&
+                            failure["scientific_verdict"].isNull(),"readback_failure_changed_physical_verdict");
+    }
+}
+
+static void StreamedCanonicalIdentity() {
+    QJsonArray rows;
+    for(int i=0;i<17;++i)rows.append(QJsonObject{{"time",i/20000.},{"soma",QJsonArray{-0.,double(i)}},
+        {"history",QJsonArray{.125,.25}},{"source",QString::fromUtf8("\xCE\xBB")}});
+    QJsonObject metadata{{"samples",QJsonArray{}},{"before",true},{"after",QJsonValue(QJsonValue::Null)}};
+    auto materialized=metadata;materialized["samples"]=rows;
+    int next=0;const auto hash=NmsdkTools::CanonicalModelDataArraySha256(metadata,"samples",17,[&]{return rows[next++];});
+    NmsdkWorker::Require(next==17 && hash==NmsdkTools::CanonicalModelDataSha256(materialized),"streamed_canonical_identity_changed");
+    NmsdkWorker::Require(NmsdkTools::CanonicalModelDataArraySha256(metadata,"samples",0,[]{return QJsonValue{};})==
+                        NmsdkTools::CanonicalModelDataSha256(metadata),"empty_streamed_canonical_identity_changed");
+    bool rejected=false;
+    try {NmsdkTools::CanonicalModelDataArraySha256(materialized,"samples",17,[&]{return rows[0];});}
+    catch(const std::exception&){rejected=true;}
+    NmsdkWorker::Require(rejected,"nonempty_streamed_identity_placeholder_accepted");
+    rejected=false;try {NmsdkTools::CanonicalModelDataArraySha256(metadata,"samples",1,[]{return QJsonValue(QJsonValue::Undefined);});}
+    catch(const std::exception&){rejected=true;}
+    NmsdkWorker::Require(rejected,"missing_streamed_identity_value_accepted");
+}
+
 static void LTReadouts(const QString& directory) {
     const auto root=QDir(directory).filePath("lt-readouts");QDir().mkdir(root);
     auto owner=std::make_shared<NmsdkWorker::NativeJobRecording>(root,QJsonObject{},RDK::Recording::RecordingPolicy{});
@@ -189,6 +239,8 @@ int main(int argc,char** argv) try {
     }
     QTemporaryDir directory;NmsdkWorker::Require(directory.isValid(),"temporary_directory_failed");
     RecordingClients(directory.path());
+    ReadbackFailures(directory.path());
+    StreamedCanonicalIdentity();
     LTReadouts(directory.path());
     {
         const auto root=directory.filePath("failure");QDir().mkdir(root);
