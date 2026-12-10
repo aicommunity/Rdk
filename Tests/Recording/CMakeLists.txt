@@ -76,6 +76,7 @@ if(DEFINED RECORDING_CONSOLE_SOURCE)
   target_compile_definitions(recording_console_syntax PRIVATE RDK_QT RDK_USE_GLOG RDK_LIB_CVS_REVISION=0)
   target_link_libraries(recording_console_syntax PRIVATE glog::glog Qt${RECORDING_QT_MAJOR}::Core Qt${RECORDING_QT_MAJOR}::Gui Qt${RECORDING_QT_MAJOR}::Widgets Qt${RECORDING_QT_MAJOR}::Network Qt${RECORDING_QT_MAJOR}::Sql)
   add_executable(recording_recognition_reader recognition_reader_contract.cpp
+    ../../Core/Math/MMatrixBase.cpp
     "${RECORDING_CONSOLE_SOURCE}/Libraries/Nmsdk-PulseLib/Core/TimeLearner/CanonicalModelData.cpp"
     "${RECORDING_CONSOLE_SOURCE}/Libraries/Nmsdk-PulseLib/Core/TimeLearner/StrictNativeJson.cpp"
     ../../Core/Utilities/Recording/ChunkTrace.cpp ../../Core/Utilities/Recording/RecordingSession.cpp)
