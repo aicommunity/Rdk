@@ -34,10 +34,12 @@ int main(int argc,char** argv) try {
         const std::uint64_t baseline=rss("VmRSS:"),preexistingPeak=rss("VmHWM:");
         FileRecording file(QString::fromUtf8(argv[3]),{{"synthetic_memory_fixture",true}});
         auto& session=file.Session();std::vector<std::uint64_t> ids;
-        const bool wide=streams<=4;const std::size_t elements=wide?1024*1024:17;
+        // Two exactly full wire tiles keep the four stream buffers resident;
+        // a tiny final tile would release/replace them and miss the peak case.
+        const bool wide=streams<=4;const std::size_t elements=wide?2*131067:17;
         for(unsigned n=0;n<streams;++n) {
             TraceSchema schema;
-            schema.dimensions=wide?std::vector<std::uint64_t>{1024,1024}:std::vector<std::uint64_t>{1,17};
+            schema.dimensions=wide?std::vector<std::uint64_t>{2,131067}:std::vector<std::uint64_t>{1,17};
             schema.channels.append(QJsonObject{{"name","matrix"},{"units","raw"},{"source",QString::number(n)}});
             const auto id=session.RegisterStream(schema);
             if(!id)throw std::runtime_error(session.Status().reason);
