@@ -64,6 +64,10 @@ public:
     RecordingSession(std::ostream& output,std::ostream* index,const QJsonObject& run,
                      RecordingPolicy policy={},QString temporaryDirectory={});
     std::uint64_t RegisterStream(const TraceSchema& schema);
+    // Admission for optional diagnostics must not poison mandatory recording.
+    bool CanRegisterStream(const TraceSchema& schema) const;
+    bool CanRegisterOptionalStream(const TraceSchema& schema) const;
+    bool CanBeginAdditionalStreams(std::size_t count) const;
     void BeginTrial(std::uint64_t stream,const QJsonObject& identity,std::uint64_t revision=0);
     void BeginTrialWithRevision(std::uint64_t stream,const QJsonObject& identity,const QString& semanticSha256);
     void AppendSample(std::uint64_t stream,double timestamp,const std::vector<double>& values) override;

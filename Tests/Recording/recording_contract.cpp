@@ -1,6 +1,7 @@
 #include "../../Core/Utilities/Recording/ChunkTrace.h"
 #include "../../Core/Utilities/Recording/RecordingSession.h"
 #include "../../Core/Utilities/Recording/FileRecording.h"
+#include "../../Core/Utilities/Recording/AddressedDiagnostics.h"
 #include <QTemporaryDir>
 #include <QJsonDocument>
 #include <fstream>
@@ -18,6 +19,80 @@ void ReadSemantics(std::istream& input,const QString& directory) {
     Check(reader.Complete() && reader.Error().empty());
 }
 int main(int argc,char** argv) try {
+    if(argc==2 && std::string(argv[1])=="diagnostics") {
+        const auto schema=[] {TraceSchema s;s.channels.append(QJsonObject{{"name","required"},{"units","raw"},{"source","native"}});return s;};
+        const auto scalar=[](QString path) {
+            DiagnosticNumericSource s;s.path=path;s.shape=[] {return std::optional<std::vector<std::uint64_t>>(std::vector<std::uint64_t>{});};
+            s.real=[](std::size_t){return -0.;};return s;
+        };
+        const auto close=[](RecordingSession& s,std::uint64_t id) {s.EndObservation(id,{{"complete",true},{"valid",true},{"reason","physical_window_closed"}});};
+        {
+            std::ostringstream data(std::ios::binary);RecordingPolicy p;p.diagnosticComponents={"$.node"};p.diagnosticBytes=40;p.diagnosticModelSeconds=10.;
+            RecordingSession s(data,nullptr,{},p);const auto required=s.RegisterStream(schema());s.BeginTrial(required,{});
+            int calls=0;auto real=scalar("$.node:real");real.real=[&](std::size_t){++calls;return -0.;};
+            DiagnosticNumericSource integer;integer.path="$.node:matrix";integer.type=ValueType::Int32;
+            integer.shape=[] {return std::optional<std::vector<std::uint64_t>>(std::vector<std::uint64_t>{2,2});};
+            integer.integer=[&](std::size_t i){++calls;return i%2?std::numeric_limits<std::int32_t>::max():std::numeric_limits<std::int32_t>::min();};
+            AddressedDiagnostics d(s,p,[&]{return std::vector<DiagnosticNumericSource>{real,integer};});d.Begin({},{});
+            for(int i=0;i<4;++i){s.AppendSample(required,i,{double(i)});d.Sample(i);}
+            const auto status=d.Status();Check(status["stopped"]==QJsonValue(true) && status["reason"]==QJsonValue("diagnostic_byte_budget_exhausted"));
+            Check(status["value_and_timestamp_bytes"]==QJsonValue(40) && status["samples"]==QJsonValue(2) && calls==5);
+            close(s,required);s.EndRun({});Check(!s.Status().invalid && s.Status().samples==6);
+            std::istringstream input(data.str(),std::ios::binary);ReadSemantics(input,{});
+        }
+        {
+            std::ostringstream data(std::ios::binary);RecordingPolicy p;p.diagnosticComponents={"$.node"};p.diagnosticBytes=100000;p.diagnosticModelSeconds=.015;
+            RecordingSession s(data,nullptr,{},p);const auto required=s.RegisterStream(schema());auto value=scalar("$.node:clock");
+            AddressedDiagnostics d(s,p,[&]{return std::vector<DiagnosticNumericSource>{value};});
+            for(int reset=0;reset<2;++reset) {
+                s.BeginTrial(required,{{"reset",reset}});d.Begin({{"reset",reset}},{});
+                for(double t:{0.,.01}){s.AppendSample(required,t,{t});d.Sample(t);}
+                d.End(true,true,"physical_window_closed");close(s,required);
+            }
+            const auto status=d.Status();Check(status["reason"]==QJsonValue("diagnostic_model_time_budget_exhausted") && status["samples"]==QJsonValue(3));
+            s.EndRun({});Check(!s.Status().invalid && s.Status().samples==7);
+            std::istringstream input(data.str(),std::ios::binary);ReadSemantics(input,{});
+        }
+        {
+            std::ostringstream data(std::ios::binary);RecordingPolicy p;p.diagnosticComponents={"$.node"};p.diagnosticBytes=8*MaximumChunkBytes;p.diagnosticModelSeconds=100.;
+            RecordingSession s(data,nullptr,{},p);const auto required=s.RegisterStream(schema());s.BeginTrial(required,{});
+            std::uint64_t elements=17;auto value=scalar("$.node:shape");
+            value.shape=[&] {return std::optional<std::vector<std::uint64_t>>(std::vector<std::uint64_t>{1,elements});};
+            AddressedDiagnostics d(s,p,[&]{return std::vector<DiagnosticNumericSource>{value};});d.Begin({},{});
+            s.AppendSample(required,0.,{0.});d.Sample(0.);elements=262145;
+            s.AppendSample(required,1.,{1.});d.Sample(1.);d.End(true,true,"physical_window_closed");close(s,required);s.EndRun({});
+            Check(!s.Status().invalid && d.Status()["samples"]==QJsonValue(2));
+            std::istringstream input(data.str(),std::ios::binary);ReadSemantics(input,{});
+        }
+        {
+            std::ostringstream data(std::ios::binary);RecordingPolicy p;p.diagnosticComponents={"$.node"};p.diagnosticBytes=100000;p.diagnosticModelSeconds=100.;
+            RecordingSession s(data,nullptr,{},p);const auto required=s.RegisterStream(schema());s.BeginTrial(required,{});
+            std::vector<DiagnosticNumericSource> values;
+            for(int i=0;i<256;++i)values.push_back(scalar("$.node:value"+QString::number(i)));
+            AddressedDiagnostics d(s,p,[&]{return values;});d.Begin({},{});
+            s.AppendSample(required,0.,{0.});d.Sample(0.);s.AppendSample(required,1.,{1.});
+            Check(d.Status()["reason"]==QJsonValue("diagnostic_schema_budget_exhausted"));
+            // Optional exhaustion leaves room for subsequent mandatory schemas.
+            for(int i=0;i<32;++i) {
+                auto next=schema();next.channels[0]=QJsonObject{{"name",QString::number(i)},{"units","raw"},{"source","mandatory_shape_revision"}};
+                const auto id=s.RegisterStream(next);Check(id!=0);s.BeginTrial(id,{});s.AppendSample(id,1.,{1.});close(s,id);
+            }
+            close(s,required);s.EndRun({});Check(!s.Status().invalid);
+            std::istringstream input(data.str(),std::ios::binary);ReadSemantics(input,{});
+        }
+        {
+            std::ostringstream data(std::ios::binary);RecordingPolicy p;p.diagnosticComponents={"$.node"};p.diagnosticBytes=10000;p.diagnosticModelSeconds=100.;
+            RecordingSession s(data,nullptr,{},p);const auto required=s.RegisterStream(schema());s.BeginTrial(required,{});
+            bool missing=false;auto value=scalar("$.node:missing");
+            value.shape=[&]()->std::optional<std::vector<std::uint64_t>>{if(missing)throw std::runtime_error("gone");return std::vector<std::uint64_t>{};};
+            AddressedDiagnostics d(s,p,[&]{return std::vector<DiagnosticNumericSource>{value};});d.Begin({},{});
+            s.AppendSample(required,0.,{0.});d.Sample(0.);missing=true;s.AppendSample(required,1.,{1.});d.Sample(1.);
+            Check(d.Status()["reason"]==QJsonValue("diagnostic_source_read_failed"));
+            close(s,required);s.EndRun({});Check(!s.Status().invalid);
+            std::istringstream input(data.str(),std::ios::binary);ReadSemantics(input,{});
+        }
+        std::cout<<"addressed diagnostics contracts passed\n";return 0;
+    }
 #if defined(__linux__)
     if(argc==4 && std::string(argv[1])=="memory") {
         const std::string option=argv[2];Check(option=="1" || option=="4" || option=="256");

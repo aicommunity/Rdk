@@ -26,6 +26,7 @@ target_link_libraries(recording_contract PRIVATE Qt${RECORDING_QT_MAJOR}::Core Z
 add_test(NAME recording_contract COMMAND recording_contract)
 add_test(NAME recording_file_exclusivity COMMAND recording_contract files)
 add_test(NAME recording_faults COMMAND recording_contract faults)
+add_test(NAME recording_addressed_diagnostics COMMAND recording_contract diagnostics)
 add_test(NAME recording_artifacts COMMAND recording_contract artifacts)
 add_test(NAME recording_semantic_reader COMMAND recording_contract semantics)
 add_test(NAME recording_interleaved_streams COMMAND recording_contract interleaved)

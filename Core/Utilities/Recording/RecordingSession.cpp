@@ -122,6 +122,24 @@ void RecordingSession::Json(RecordType type,std::uint64_t id,const QJsonObject& 
     if(id){const auto& s=streams.at(id);frame.schema=id;frame.trial=s.trial;frame.revision=s.revision;}
     frame.payload=QJsonDocument(value).toJson(QJsonDocument::Compact);writer.Append(frame);
 }
+bool RecordingSession::CanRegisterStream(const TraceSchema& schema) const {
+    const auto charge=std::size_t(QJsonDocument(schema.Encode()).toJson(QJsonDocument::Compact).size())+128;
+    const auto budget=std::min<std::size_t>(128*1024,policy.bufferBytes/8);
+    return !status.closed && !status.invalid && streams.size()<256 && charge<=budget && schemaBytes<=budget-charge;
+}
+bool RecordingSession::CanBeginAdditionalStreams(std::size_t count) const {
+    const auto reserve=3*policy.chunkBytes+std::min<std::uint32_t>(128*1024,policy.bufferBytes/8)+
+        std::min<std::uint32_t>(256*1024,policy.bufferBytes/16);
+    return !status.closed && !status.invalid && policy.bufferBytes>reserve &&
+        count<=256 && activeStreams+count<=(policy.bufferBytes-reserve)/48;
+}
+bool RecordingSession::CanRegisterOptionalStream(const TraceSchema& schema) const {
+    const auto charge=std::size_t(QJsonDocument(schema.Encode()).toJson(QJsonDocument::Compact).size())+128;
+    const auto optionalBudget=std::min<std::size_t>(128*1024,policy.bufferBytes/8)/2;
+    // Keep 64 schema IDs and half the metadata budget available to later
+    // mandatory shape/source revisions, even after diagnostics have stopped.
+    return CanRegisterStream(schema) && streams.size()<192 && charge<=optionalBudget && schemaBytes<=optionalBudget-charge;
+}
 std::uint64_t RecordingSession::RegisterStream(const TraceSchema& schema) {
     try {
         Require(!status.closed && !status.invalid,"recording_session_not_writable");
