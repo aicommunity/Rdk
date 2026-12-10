@@ -1,6 +1,44 @@
 #include "../../../App/NeuroModelerConsole/TimeLearnerRecognitionRecording.h"
 #include <QTemporaryDir>
 #include <iostream>
+#include "../../../Libraries/Nmsdk-PulseLib/Core/TimeLearner/NativeRecognitionContentIdentity.h"
+#include "../../../Libraries/Nmsdk-PulseLib/Core/TimeLearner/NativeRecognitionProofResolver.h"
+
+static void RawRecognitionContentIdentity() {
+    using namespace NMSDK::TimeLearner;
+    NativeRecognitionTrialObservation o;
+    auto& q=o.request;q.runId="r";q.trialId="t";q.sampleId="sample";q.label="target";q.patternHash="pattern";
+    q.pattern.Resize(1,1);q.pattern(0,0)=.125;q.duration=.5;q.maximumSamples=8;
+    o.modelBefore="before";o.modelAfter="after";o.reason="fixture";o.begin=-0.;o.end=.5;o.closedAt=.5;o.frequencyHz=2.;
+    o.armed=true;o.complete=true;o.valid=false;o.stimulusTimes={-0.};
+    NativeRecognitionTrialSample s;s.time=-0.;s.stimulus=-0.;s.ltOutput=1.;
+    s.somaPotentials={-0.,std::numeric_limits<double>::infinity()};s.stimulusHistory={-0.};o.samples={s};
+    const auto identity=NativeRecognitionContentId(o);
+    NmsdkWorker::Require(identity=="42330fc92a19c9f159b9bbcdbedf6965d75c84aae4ce576ed7e200abd8b29b60","raw_recognition_content_golden_mismatch");
+    const QJsonObject reference{{"kind","nmsdk_recorded_recognition_samples"},{"schema_version",2},{"content_id",identity}};
+    CheckNativeRecognitionContent(o,reference);
+    auto invalidReference=reference;invalidReference["offset"]=8;
+    bool badReference=false;try{NativeRecognitionReferenceContentId(invalidReference);}catch(const std::exception&){badReference=true;}
+    NmsdkWorker::Require(badReference,"portable_content_reference_accepted_file_position");
+    auto changed=o;changed.samples[0].somaPotentials[0]=0.;
+    NmsdkWorker::Require(NativeRecognitionContentId(changed)!=identity,"raw_content_signed_zero_lost");
+    changed=o;changed.reason="other";
+    NmsdkWorker::Require(NativeRecognitionContentId(changed)!=identity,"raw_content_closure_not_bound");
+    struct Reader:NativeRecognitionSampleReader {
+        std::vector<NativeRecognitionTrialSample> rows;std::size_t next=0;
+        explicit Reader(std::vector<NativeRecognitionTrialSample> rows):rows(std::move(rows)){}
+        bool Next(NativeRecognitionTrialSample& value) override {
+            if(next==rows.size())return false;value=rows[next++];return true;
+        }
+    };
+    auto rows=o.samples;o.samples.clear();o.recordedSampleCount=1;
+    q.recording=std::make_shared<NativeRecognitionRecording>();q.recording->reference={{"container","different-file"},{"stream",999}};
+    q.recording->openSamples=[rows]{return std::make_unique<Reader>(rows);};
+    NmsdkWorker::Require(NativeRecognitionContentId(o)==identity,"raw_content_depends_on_container_or_vector");
+    o.recordedSampleCount=2;bool rejected=false;
+    try {NativeRecognitionContentId(o);}catch(const std::exception&){rejected=true;}
+    NmsdkWorker::Require(rejected,"raw_content_accepted_truncated_source");
+}
 
 class RecordingClientFixture:public RDK::Recording::IRecordingSessionClient {
     std::shared_ptr<RDK::Recording::RecordingSession> session;
@@ -259,6 +297,7 @@ int main(int argc,char** argv) try {
     RecordingClients(directory.path());
     ReadbackFailures(directory.path());
     StreamedCanonicalIdentity();
+    RawRecognitionContentIdentity();
     ExplicitLegacy(directory.path());
     LTReadouts(directory.path());
     {
