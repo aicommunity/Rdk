@@ -3,6 +3,8 @@
 #include <iostream>
 #include "../../../Libraries/Nmsdk-PulseLib/Core/TimeLearner/NativeRecognitionContentIdentity.h"
 #include "../../../Libraries/Nmsdk-PulseLib/Core/TimeLearner/NativeRecognitionProofResolver.h"
+#include "../../../Libraries/Nmsdk-PulseLib/Core/TimeLearner/NativeRecognitionRawContext.h"
+#include <sstream>
 
 static void RawRecognitionContentIdentity() {
     using namespace NMSDK::TimeLearner;
@@ -22,6 +24,16 @@ static void RawRecognitionContentIdentity() {
     NmsdkWorker::Require(badReference,"portable_content_reference_accepted_file_position");
     auto changed=o;changed.samples[0].somaPotentials[0]=0.;
     NmsdkWorker::Require(NativeRecognitionContentId(changed)!=identity,"raw_content_signed_zero_lost");
+    std::ostringstream context;WriteNativeRecognitionRawContext(o,context);
+    auto normalized=o;normalized.begin=0.;normalized.stimulusTimes={0.};
+    std::istringstream restore(context.str());RestoreNativeRecognitionRawContext(normalized,restore);
+    NmsdkWorker::Require(NativeRecognitionContentId(normalized)==identity,"raw_context_binary64_roundtrip_changed");
+    for(int fault=0;fault<3;++fault) {
+        auto bytes=context.str();if(fault==0)bytes.pop_back();else if(fault==1)bytes.push_back('x');else bytes[8]=char(255);
+        std::istringstream invalid(bytes);bool rejected=false;
+        try {RestoreNativeRecognitionRawContext(normalized,invalid);}catch(const std::exception&){rejected=true;}
+        NmsdkWorker::Require(rejected && normalized.request.pattern.GetRows()==1,"invalid_raw_context_accepted_or_resized");
+    }
     changed=o;changed.reason="other";
     NmsdkWorker::Require(NativeRecognitionContentId(changed)!=identity,"raw_content_closure_not_bound");
     struct Reader:NativeRecognitionSampleReader {
