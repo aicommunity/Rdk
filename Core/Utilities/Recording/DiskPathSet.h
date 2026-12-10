@@ -44,7 +44,7 @@ public:
         const QByteArray zeros(65536,'\0');
         for(qint64 offset=0;offset<HeaderBytes;offset+=zeros.size())Write(offset,zeros);
     }
-    std::uint64_t Intern(const QString& path,bool allowExisting=true) {
+    std::uint64_t Intern(const QString& path,bool allowExisting=true,bool insert=true) {
         const auto raw=CheckedMemberPath(path),sha=QCryptographicHash::hash(raw,QCryptographicHash::Sha256);
         const auto bucket=qint64(static_cast<unsigned char>(sha[0])+256u*static_cast<unsigned char>(sha[1]))*8;
         const auto head=Decode(Read(bucket,8),0,8);auto link=head;std::uint64_t steps=0;
@@ -59,10 +59,12 @@ public:
             }
             link=Decode(header,0,8);
         }
+        if(!insert)return 0;
         const auto at=table.size();if(at<HeaderBytes)throw TraceError("recording_member_dictionary_corrupt");
         Write(at,Encode(head,8)+sha+Encode(count+1,8)+Encode(std::uint64_t(raw.size()),4)+raw);
         Write(bucket,Encode(std::uint64_t(at),8));return ++count;
     }
     void Add(const QString& path){Intern(path,false);}
+    std::uint64_t Find(const QString& path){return Intern(path,true,false);}
 };
 }

@@ -12,7 +12,7 @@ int main(int argc,char** argv) try {
         QFile input(QString::fromUtf8(argv[2]));if(!input.open(QIODevice::ReadOnly))throw TraceError("input");
         ModelObjectStore store(QFileInfo(input).absolutePath());
         auto value=Parse(input.readAll());
-        if(std::string(argv[1])=="decode")value=store.Decode(value,Parse);
+        if(std::string(argv[1])=="decode")value=store.Decode(value,Parse,QFileInfo(QString::fromUtf8(argv[3])).absolutePath());
         else if(std::string(argv[1])=="encode") {ModelObjectStore output(QFileInfo(QString::fromUtf8(argv[3])).absolutePath());value=output.Encode(value);}
         else throw TraceError("mode");
         QFile output(QString::fromUtf8(argv[3]));if(!output.open(QIODevice::WriteOnly|QIODevice::NewOnly))throw TraceError("output");

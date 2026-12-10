@@ -1,5 +1,6 @@
 #pragma once
 #include "ChunkTrace.h"
+#include "ArtifactContainer.h"
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -20,6 +21,8 @@ namespace RDK::Recording {
 // use, or increase, the trace writer's bounded per-tick buffer.
 class ModelObjectStore {
     QString directory;
+    using ObjectSink=std::function<QJsonObject(const QString&,const QByteArray&)>;
+    ObjectSink sink;
     static constexpr qint64 MaximumObject=256ll*1024*1024, MaximumTotal=1024ll*1024*1024;
     using Parser=std::function<QJsonObject(const QByteArray&)>;
     static void Check(bool value,const char* why){if(!value)throw TraceError(why);}
@@ -51,6 +54,11 @@ class ModelObjectStore {
     QJsonObject Store(const QJsonValue& value) {
         const auto raw=Serialize(value);auto compressed=qCompress(raw,1);const auto sha=Sha(raw);
         const auto name="model-objects/"+sha+".qz";const auto path=ObjectPath(name);
+        if(sink) {
+            const auto artifact=sink(name,compressed);
+            return {{"path",name},{"bytes",double(raw.size())},{"sha256",sha},
+                    {"stored_bytes",double(compressed.size())},{"stored_sha256",Sha(compressed)},{"artifact",artifact}};
+        }
         QFile file(path);
         if(file.exists()) {
             Check(file.open(QIODevice::ReadOnly),"model_transport_object_open");const auto length=file.size();
@@ -80,10 +88,10 @@ class ModelObjectStore {
         array[int(n)]=Set(array[int(n)],path,at+1,replacement);return array;
     }
 public:
-    explicit ModelObjectStore(QString directory):directory(std::move(directory)){}
+    explicit ModelObjectStore(QString directory,ObjectSink sink={}):directory(std::move(directory)),sink(std::move(sink)){}
     QJsonObject Encode(const QJsonObject& value) {
         Check(!QFileInfo(directory).isSymLink(),"model_transport_symlink");
-        Check(!QFileInfo(QDir(directory).filePath("model-objects")).isSymLink() && QDir(directory).mkpath("model-objects"),"model_transport_objects_directory");
+        if(!sink)Check(!QFileInfo(QDir(directory).filePath("model-objects")).isSymLink() && QDir(directory).mkpath("model-objects"),"model_transport_objects_directory");
         QJsonArray refs;const std::set<QString> boundaries={"native_xml","identity","class_definitions","storage_images","primary_blobs","graph"};
         std::function<QJsonValue(const QJsonValue&,QJsonArray)> visit=[&](const QJsonValue& item,QJsonArray path)->QJsonValue {
             Check(path.size()<=128,"model_transport_depth_budget");
@@ -105,20 +113,23 @@ public:
         const auto payload=QJsonDocument(QJsonObject{{"root",Store(skeleton)},{"references",refs},
             {"source_sha256",value.contains("sha256")?value.value("sha256"):QJsonValue(QJsonValue::Null)}}).toJson(QJsonDocument::Compact);
         Check(payload.size()<=12*1024*1024,"model_transport_metadata_budget");
-        return {{"kind","nmsdk_model_transport"},{"schema_version",1},{"payload_base64",QString::fromLatin1(payload.toBase64())},
+        return {{"kind","nmsdk_model_transport"},{"schema_version",sink?2:1},{"payload_base64",QString::fromLatin1(payload.toBase64())},
                 {"payload_sha256",Sha(payload)}};
     }
-    QJsonObject Decode(const QJsonObject& envelope,const Parser& parse) const {
+    QJsonObject Decode(const QJsonObject& envelope,const Parser& parse,const QString& scratch={}) const {
         Keys(envelope,{"kind","schema_version","payload_base64","payload_sha256"});
-        Check(envelope["kind"]==QJsonValue("nmsdk_model_transport") && envelope["schema_version"]==QJsonValue(1),"model_transport_schema");
+        const bool packed=envelope["schema_version"]==QJsonValue(2);
+        Check(envelope["kind"]==QJsonValue("nmsdk_model_transport") && (packed || envelope["schema_version"]==QJsonValue(1)),"model_transport_schema");
         Check(envelope["payload_base64"].isString() && envelope["payload_base64"].toString().size()<=16*1024*1024,"model_transport_metadata_budget");
         const auto encoded=envelope["payload_base64"].toString().toLatin1(), raw=QByteArray::fromBase64(encoded);
         Check(raw.toBase64()==encoded && envelope["payload_sha256"]==QJsonValue(Sha(raw)),"model_transport_metadata_changed");
         const auto metadata=parse(raw);Keys(metadata,{"root","references","source_sha256"});
         Check(metadata["references"].isArray() && metadata["references"].toArray().size()<=4096,"model_transport_metadata");
         qint64 total=0;std::map<QString,std::pair<QJsonObject,QJsonValue>> cache;
+        std::unique_ptr<ArtifactContainer> container;
         const auto restore=[&](const QJsonObject& ref)->QJsonValue {
-            Keys(ref,{"path","bytes","sha256","stored_bytes","stored_sha256"});
+            if(packed)Keys(ref,{"path","bytes","sha256","stored_bytes","stored_sha256","artifact"});
+            else Keys(ref,{"path","bytes","sha256","stored_bytes","stored_sha256"});
             for(const auto key:{"sha256","stored_sha256"})Check(ref[key].isString() &&
                 QRegularExpression("^[0-9a-f]{64}$").match(ref[key].toString()).hasMatch(),"model_transport_digest");
             for(const auto key:{"bytes","stored_bytes"}) {const auto n=ref[key].toDouble(-1);Check(ref[key].isDouble() &&
@@ -126,11 +137,27 @@ public:
             const auto bytes=qint64(ref["bytes"].toDouble());total+=bytes;
             Check(bytes<=MaximumObject && total<=MaximumTotal,"model_transport_total_budget");
             const auto name=ref["path"].toString();Check(name=="model-objects/"+ref["sha256"].toString()+".qz","model_transport_object_name");
+            ObjectPath(name); // Validate the same root/path/symlink contract for packed objects.
             const auto found=cache.find(name);if(found!=cache.end()){Check(found->second.first==ref,"model_transport_reference_changed");return found->second.second;}
-            QFile file(ObjectPath(name));Check(file.open(QIODevice::ReadOnly) && file.size()==qint64(ref["stored_bytes"].toDouble()),"model_transport_stored_size");
-            const auto compressed=file.read(qint64(ref["stored_bytes"].toDouble())+1);
-            Check(compressed.size()==qint64(ref["stored_bytes"].toDouble()) && file.atEnd() &&
-                compressed.size()==file.size() && ref["stored_sha256"]==QJsonValue(Sha(compressed)),"model_transport_stored_digest");
+            QByteArray compressed;
+            if(packed) {
+                Check(ref["artifact"].isObject(),"model_transport_artifact");const auto a=ref["artifact"].toObject();
+                Keys(a,{"kind","schema_version","storage","path","bytes","sha256","container","member","offset","sequence","preceding_raw_bytes","source_status"});
+                Check(a["kind"]==QJsonValue("nmsdk_artifact_ref") && a["schema_version"]==QJsonValue(1) &&
+                    a["storage"]==QJsonValue("nmrec-member") && a["container"]==QJsonValue("recording.nmrec") &&
+                    a["path"]==ref["path"] && a["bytes"]==ref["stored_bytes"] && a["sha256"]==ref["stored_sha256"] &&
+                    a["source_status"]==QJsonValue("model_object"),"model_transport_artifact");
+                if(!container) {
+                    Check(!scratch.isEmpty() && QDir(scratch).exists(),"model_transport_scratch_required");
+                    container=std::make_unique<ArtifactContainer>(QDir(directory).filePath("recording.nmrec"),scratch);
+                }
+                compressed=container->ReadMember(name,std::uint64_t(ref["stored_bytes"].toDouble()),ref["stored_sha256"].toString(),MaximumObject+1024*1024,a);
+            } else {
+                QFile file(ObjectPath(name));Check(file.open(QIODevice::ReadOnly) && file.size()==qint64(ref["stored_bytes"].toDouble()),"model_transport_stored_size");
+                compressed=file.read(qint64(ref["stored_bytes"].toDouble())+1);
+                Check(file.atEnd() && compressed.size()==file.size(),"model_transport_stored_digest");
+            }
+            Check(compressed.size()==qint64(ref["stored_bytes"].toDouble()) && ref["stored_sha256"]==QJsonValue(Sha(compressed)),"model_transport_stored_digest");
             const auto decoded=Inflate(compressed,bytes);
             Check(ref["sha256"]==QJsonValue(Sha(decoded)),"model_transport_object_digest");
             const auto item=parse(decoded);Keys(item,{"value"});cache.emplace(name,std::make_pair(ref,item["value"]));return item["value"];

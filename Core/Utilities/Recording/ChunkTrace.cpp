@@ -113,6 +113,7 @@ bool ChunkTraceReader::NextInternal(Frame& frame) {
         expanded.resize(int(raw));payload=std::move(expanded);
     }
     Require(Digest(header,payload)==digest,"recording_checksum");
+    next.checksum=digest;
     if(next.type==RecordType::Terminal) {
         Require(!next.stream && !next.trial && !next.schema && !next.revision && payload.size()==16,
                 "recording_terminal_counts");

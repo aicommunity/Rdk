@@ -17,6 +17,9 @@ struct Frame {
     RecordType type=RecordType::Sample;
     std::uint64_t stream=0,trial=0,schema=0,revision=0;
     QByteArray payload;
+    // Verified wire digest, for pinned random-access readers; never serialized
+    // from this structure and ignored by writers.
+    QByteArray checksum;
 };
 struct TracePosition {std::uint64_t offset=8,sequence=0,rawBytes=0;};
 class TraceError: public std::runtime_error {

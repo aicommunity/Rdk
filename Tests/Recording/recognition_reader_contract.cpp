@@ -140,8 +140,31 @@ static QJsonObject Segmented(const QString& path,bool borrowed=true) {
         {"preceding_raw_bytes",double(position.rawBytes)}}},{"packet",packet},{"schema",schema.Encode()}};
 }
 
+static QJsonObject PackedModels(const QString& root) {
+    NmsdkWorker::Require(QDir().mkpath(root),"packed_fixture_directory");
+    auto owner=std::make_shared<NmsdkWorker::NativeJobRecording>(root,QJsonObject{},RDK::Recording::RecordingPolicy{});
+    const QJsonObject object{{"sha256","codec_fixture_not_native_proof"},
+        {"before",QJsonObject{{"identity",QString(900000,QChar(0x03b1))}}},
+        {"after",QJsonObject{{"identity",QString(900000,QChar(0x03b1))}}}};
+    owner->WriteModel("before.json",object);owner->WriteModel("after.json",object);
+    owner->Close("completed");
+    NmsdkWorker::Require(owner->Session().Status().artifacts==2 && !QFileInfo(root+"/model-objects").exists(),
+                        "packed_model_objects_duplicated");
+    NmsdkWorker::Require(QDir(root).entryList(QDir::Files|QDir::Dirs|QDir::NoDotAndDotDot).size()==5,
+                        "packed_model_physical_file_count");
+    QFile file(root+"/before.json");NmsdkWorker::Require(file.open(QIODevice::ReadOnly),"packed_model_metadata");
+    const auto parse=[](const QByteArray& bytes){return NMSDK::TimeLearner::ParseStrictNativeJsonObject(bytes.toStdString(),256*1024*1024);};
+    const auto envelope=parse(file.readAll());file.close();
+    NmsdkWorker::Require(envelope["schema_version"]==QJsonValue(2) &&
+        RDK::Recording::ModelObjectStore(root).Decode(envelope,parse,root)==object,"packed_model_roundtrip_changed");
+    return object;
+}
+
 int main(int argc,char** argv) try {
     using namespace RDK::Recording;
+    if(argc==3 && std::string(argv[1])=="packed-models") {
+        std::cout<<QJsonDocument(PackedModels(QString::fromUtf8(argv[2]))).toJson(QJsonDocument::Compact).constData();return 0;
+    }
     if(argc==3 && std::string(argv[1])=="histories") {
         std::cout<<QJsonDocument(Segmented(QString::fromUtf8(argv[2]))).toJson(QJsonDocument::Compact).constData()<<'\n';return 0;
     }
@@ -182,6 +205,7 @@ int main(int argc,char** argv) try {
         NmsdkWorker::Require(failure["sha256"]==QJsonValue("f8af66ecd45a9e69766c1679b98124d5ce3cce07c14b9382c095d66975549499") &&
             failure["physical_result"].isNull(),"failure_signature_or_physical_result_changed");
     }
+    PackedModels(directory.filePath("packed-models"));
     Segmented(directory.filePath("segmented.nmrec"));
     Segmented(directory.filePath("segmented-vector.nmrec"),false);
     {
