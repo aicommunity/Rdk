@@ -3,11 +3,34 @@
 #include <iostream>
 #include <sstream>
 #include "../../Core/Utilities/Recording/FileRecording.h"
+#include "../../Core/Utilities/Recording/DiskRecordMap.h"
 
 using namespace RDK::Recording;
 static QJsonObject Parse(const QByteArray& raw) {
     QJsonParseError error;const auto value=QJsonDocument::fromJson(raw,&error);
     if(error.error!=QJsonParseError::NoError || !value.isObject())throw TraceError("fixture_json");return value.object();
+}
+static void DiskObjectMetadata(const QString& directory) {
+    DiskRecordMap index(directory,128);const QString unicode=QString::fromUtf8("objects/\xCE\xBB");
+    const QByteArray binary("a\0b",3);index.Put(unicode,binary);index.Put(unicode,binary);
+    if(index.Count()!=1 || index.Get(unicode)!=binary)throw TraceError("disk_object_metadata_identity");
+    bool rejected=false;try {index.Put(unicode,"changed");}catch(const TraceError&){rejected=true;}
+    if(!rejected || index.Get(unicode)!=binary)throw TraceError("disk_object_metadata_conflict_accepted");
+    for(int i=0;i<512;++i)index.Put("objects/"+QString::number(i),QByteArray::number(i));
+    std::uint64_t visited=0;
+    index.ForEach([&](const QString& name,const QByteArray& value){
+        if(index.Get(name)!=value)throw TraceError("disk_object_metadata_iteration_changed");++visited;
+    });
+    if(visited!=513 || index.Count()!=513)throw TraceError("disk_object_metadata_iteration_count");
+    rejected=false;try {index.Put("too-large",QByteArray(129,'x'));}catch(const TraceError&){rejected=true;}
+    if(!rejected || index.Contains("too-large"))throw TraceError("disk_object_metadata_budget_admission");
+    rejected=false;try {index.ForEach([&](const QString&,const QByteArray&){index.Put("forbidden","value");});}
+    catch(const TraceError&){rejected=true;}
+    if(!rejected || index.Contains("forbidden"))throw TraceError("disk_object_metadata_iteration_mutation");
+    index.Put("after-aborted-iteration","value");
+    if(index.Count()!=514)throw TraceError("disk_object_metadata_iteration_guard_not_released");
+    rejected=false;try {index.Get("missing");}catch(const TraceError&){rejected=true;}
+    if(!rejected)throw TraceError("disk_object_metadata_missing_accepted");
 }
 static void StreamedArtifactCopy(const QString& directory) {
     std::string data(3*MaximumChunkBytes+17,'\0');
@@ -53,7 +76,7 @@ int main(int argc,char** argv) try {
         QFile output(QString::fromUtf8(argv[3]));if(!output.open(QIODevice::WriteOnly|QIODevice::NewOnly))throw TraceError("output");
         const auto raw=QJsonDocument(value).toJson(QJsonDocument::Compact);if(output.write(raw)!=raw.size() || !output.flush())throw TraceError("write");return 0;
     }
-    QTemporaryDir directory;StreamedArtifactCopy(directory.path());ModelObjectStore store(directory.path());
+    QTemporaryDir directory;DiskObjectMetadata(directory.path());StreamedArtifactCopy(directory.path());ModelObjectStore store(directory.path());
     const QJsonObject object{{"sha256","fixture_not_native_proof"},{"before",QJsonObject{{"identity",QString(9000,QChar(0x03b1))}}},
         {"after",QJsonObject{{"identity",QString(9000,QChar(0x03b1))}}},{"graph",QJsonArray{1.,-0.,QString::fromUtf8("модель 😀")}}};
     const auto envelope=store.Encode(object);if(store.Decode(envelope,Parse)!=object)throw TraceError("roundtrip");
