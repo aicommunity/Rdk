@@ -53,6 +53,14 @@ USerStorageXML& operator << (USerStorageXML& storage, const MVector<T,Rows> &dat
 template<typename T, unsigned Rows>
 USerStorageXML& operator >> (USerStorageXML& storage, MVector<T,Rows> &data)
 {
+ if constexpr (std::is_arithmetic_v<T> && !std::is_same_v<T,char> && !std::is_same_v<T,unsigned char> && !std::is_same_v<T,signed char>)
+ {
+  std::vector<T> values;
+  if(!ReadXmlNumbers(storage,Rows,values)) return storage;
+  for(unsigned i=0;i<Rows;++i) data.Data[i][0]=values[i];
+ }
+ else
+ {
  std::string text=storage.GetNodeText();
  if constexpr (std::is_floating_point_v<T>)
   NormalizeDecimalSeparatorsInPlace(text);
@@ -62,6 +70,8 @@ USerStorageXML& operator >> (USerStorageXML& storage, MVector<T,Rows> &data)
  for(unsigned i=0;i<Rows;i++)
   stream>>data.Data[i][0];
 
+ return storage;
+ }
  return storage;
 }
 
@@ -92,6 +102,15 @@ USerStorageXML& operator << (USerStorageXML& storage, const MMatrix<T,Rows,Cols>
 template<typename T, unsigned Rows, unsigned Cols>
 USerStorageXML& operator >> (USerStorageXML& storage, MMatrix<T,Rows,Cols> &data)
 {
+ if constexpr (std::is_arithmetic_v<T> && !std::is_same_v<T,char> && !std::is_same_v<T,unsigned char> && !std::is_same_v<T,signed char>)
+ {
+  std::vector<T> values;
+  if(!ReadXmlNumbers(storage,Rows*Cols,values)) return storage;
+  for(unsigned i=0;i<Rows;++i)
+   for(unsigned j=0;j<Cols;++j) data.Data[i][j]=values[i*Cols+j];
+ }
+ else
+ {
  std::string text=storage.GetNodeText();
  MatrixNodeTextTrimInPlace(text);
  if constexpr (std::is_floating_point_v<T>)
@@ -107,6 +126,8 @@ USerStorageXML& operator >> (USerStorageXML& storage, MMatrix<T,Rows,Cols> &data
   }
  }
 
+ return storage;
+ }
  return storage;
 }
 
@@ -138,6 +159,17 @@ USerStorageXML& operator << (USerStorageXML& storage, const MDVector<T> &data)
 template<typename T>
 USerStorageXML& operator >> (USerStorageXML& storage, MDVector<T> &data)
 {
+ if constexpr (std::is_arithmetic_v<T> && !std::is_same_v<T,char> && !std::is_same_v<T,unsigned char> && !std::is_same_v<T,signed char>)
+ {
+  std::vector<T> values;
+  int count=0;
+  if(!ParseXmlNumber(storage.GetNodeAttribute("Size"),count) ||
+     !ReadXmlNumbers(storage,count,values)) return storage;
+  data.Resize(count);
+  for(int i=0;i<count;++i) data.Data[i]=values[i];
+ }
+ else
+ {
  if(storage.GetNodeAttribute("Type") == "std::vector")
  {
   int size=0;
@@ -178,6 +210,8 @@ USerStorageXML& operator >> (USerStorageXML& storage, MDVector<T> &data)
   }
  }
  return storage;
+ }
+ return storage;
 }
 
 // MDMatrix
@@ -210,6 +244,19 @@ USerStorageXML& operator << (USerStorageXML& storage, const MDMatrix<T> &data)
 template<typename T>
 USerStorageXML& operator >> (USerStorageXML& storage, MDMatrix<T> &data)
 {
+ if constexpr (std::is_arithmetic_v<T> && !std::is_same_v<T,char> && !std::is_same_v<T,unsigned char> && !std::is_same_v<T,signed char>)
+ {
+  std::vector<T> values;
+  int rows=0,cols=0;
+  if(!ParseXmlNumber(storage.GetNodeAttribute("Rows"),rows) ||
+     !ParseXmlNumber(storage.GetNodeAttribute("Cols"),cols) ||
+     rows<0 || cols<0 || (cols && rows>std::numeric_limits<int>::max()/cols) ||
+     !ReadXmlNumbers(storage,rows*cols,values)) return storage;
+  data.Resize(rows,cols);
+  for(int i=0;i<rows*cols;++i) data.Data[i]=values[i];
+ }
+ else
+ {
  int rows=0;
  rows=RDK::atoi(storage.GetNodeAttribute("Rows"));
  int cols=0;
@@ -232,6 +279,8 @@ USerStorageXML& operator >> (USerStorageXML& storage, MDMatrix<T> &data)
   }
  }
 
+ return storage;
+ }
  return storage;
 }
 			/*

@@ -27,6 +27,40 @@ See file license.txt for more information
 
 namespace RDK {
 
+// Stage the whole array before modifying the destination or its dimensions.
+// Never allocate on the strength of an unchecked Size/Rows attribute.
+template<class T>
+bool ReadXmlNumbers(USerStorageXML &storage, int count, std::vector<T> &values)
+{
+ if(count < 0) return false;
+ if(storage.GetNodeAttribute("Type") == "std::vector")
+ {
+  for(int i=0;i<count;++i)
+  {
+   if(!storage.SelectNode("elem",i)) return false;
+   T value{};
+   bool ok = ParseXmlNumber(storage.GetNodeText(),value);
+   storage.SelectUp();
+   if(!ok) return false;
+   values.push_back(value);
+  }
+  return true;
+ }
+ std::string text=storage.GetNodeText();
+ if(static_cast<size_t>(count)>text.size()) return false;
+ if constexpr (std::is_floating_point_v<T>) NormalizeDecimalSeparatorsInPlace(text);
+ const char *p=text.data(), *end=p+text.size();
+ for(int i=0;i<count;++i)
+ {
+  T value{};
+  if(!ParseXmlNumberToken(p,end,value)) return false;
+  values.push_back(value);
+ }
+ while(p!=end && std::isspace(static_cast<unsigned char>(*p))) ++p;
+ return p==end;
+}
+
+
 // Вспомогательный trait для проверки, является ли тип вектором
 template<typename T>
 struct is_vector : std::false_type {};
@@ -111,7 +145,7 @@ USerStorageXML& USimpleToStorage (USerStorageXML& storage, const T data)
 inline USerStorageXML& USimpleFromStorage(USerStorageXML& storage, double &data)
 {
  std::string text = storage.GetNodeText();
- data = RDK::atof(text);
+ ParseXmlNumber(text,data);
  return storage;
 }
 
@@ -119,7 +153,7 @@ inline USerStorageXML& USimpleFromStorage(USerStorageXML& storage, double &data)
 inline USerStorageXML& USimpleFromStorage(USerStorageXML& storage, float &data)
 {
  std::string text = storage.GetNodeText();
- data = (float)RDK::atof(text);
+ ParseXmlNumber(text,data);
  return storage;
 }
 
@@ -127,7 +161,7 @@ inline USerStorageXML& USimpleFromStorage(USerStorageXML& storage, float &data)
 inline USerStorageXML& USimpleFromStorage(USerStorageXML& storage, long double &data)
 {
  std::string text = storage.GetNodeText();
- data = (long double)RDK::atof(text);
+ ParseXmlNumber(text,data);
  return storage;
 }
 
@@ -139,7 +173,7 @@ USerStorageXML& USimpleFromStorage (USerStorageXML& storage, T &data)
  // Для целых чисел используем оптимизированную функцию
  if constexpr (std::is_integral_v<T>)
  {
-  data = (T)RDK::atoi(text);
+  ParseXmlNumber(text,data);
  }
  else
  {
@@ -166,7 +200,7 @@ template<typename T>
 USerStorageXML& USimpleFromStorageF(USerStorageXML& storage, T &data)
 {
  std::string text = storage.GetNodeText();
- data = (T)RDK::atof(text);
+ ParseXmlNumber(text,data);
  return storage;
 }
 
@@ -614,60 +648,11 @@ USerStorageXML& operator << (USerStorageXML& storage, bool const (&data)[Size])
 template<int Size>
 USerStorageXML& operator >> (USerStorageXML& storage, bool (&data)[Size])
 {
- if(storage.GetNodeAttribute("Type") == "C-array")
- {
-  int size=storage.GetNumNodes();
-
-  if(size>Size)
-   size=Size;
-
-  if(size == 0)
-   return storage;
-
-  for(size_t i=0;i<size;i++)
-  {
-   if(!storage.SelectNode("elem",i))
-	return storage;
-   bool element;
-   operator >>(storage,element);
-   data[i]=element;
-   storage.SelectUp();
-  }
- }
- else
- {
-  unsigned int size=RDK::atoi(storage.GetNodeAttribute("Size"));
-
-  if(size>Size)
-   size=Size;
-
-  if(size>0)
-  {
-   // Оптимизированная десериализация - прямой парсинг строки
-   std::string text = storage.GetNodeText();
-   const char* start = text.c_str();
-   const char* end = start + text.length();
-   
-   for(unsigned i=0;i<size && start < end;i++)
-   {
-    // Пропускаем пробелы
-    while(start < end && (*start == ' ' || *start == '\t' || *start == '\n' || *start == '\r'))
-     start++;
-    
-    if(start >= end)
-     break;
-    
-    // Парсим как int, затем преобразуем в bool
-    char* next;
-    int temp = (int)std::strtol(start, &next, 10);
-    data[i] = (temp != 0);
-    if(next == start)
-     break; // Ошибка парсинга
-    start = next;
-   }
-  }
- }
-
+ int count=0;
+ std::vector<bool> values;
+ if(ParseXmlNumber(storage.GetNodeAttribute("Size"),count) &&
+    count<=Size && ReadXmlNumbers(storage,count,values))
+  std::copy(values.begin(),values.end(),data);
  return storage;
 }
 
@@ -716,59 +701,11 @@ USerStorageXML& operator << (USerStorageXML& storage, double const (&data)[Size]
 template<int Size>
 USerStorageXML& operator >> (USerStorageXML& storage, double (&data)[Size])
 {
- if(storage.GetNodeAttribute("Type") == "C-array")
- {
-  unsigned int size=0;
-  size=RDK::atoi(storage.GetNodeAttribute("Size"));
-
-  if(size>Size)
-   size=Size;
-
-  if(size == 0)
-   return storage;
-
-  for(size_t i=0;i<size;i++)
-  {
-   if(!storage.SelectNode("elem",i))
-	return storage;
-   double element;
-   operator >>(storage,element);
-   data[i]=element;
-   storage.SelectUp();
-  }
- }
- else
- {
-  unsigned int size=RDK::atoi(storage.GetNodeAttribute("Size"));
-  if(size>Size)
-   size=Size;
-
-  if(size>0)
-  {
-   // Оптимизированная десериализация с сохранением полной точности
-   std::string text = storage.GetNodeText();
-   for(char &ch : text)
-   {
-    if(ch == ',')
-     ch = '.';
-   }
-   const char* start = text.c_str();
-   const char* end = start + text.length();
-   
-   for(unsigned i=0;i<size && start < end;i++)
-   {
-    // Пропускаем пробелы
-    while(start < end && (*start == ' ' || *start == '\t' || *start == '\n' || *start == '\r'))
-     start++;
-    
-    if(start >= end)
-     break;
-    
-    if(!ParseFloatToken(start, end, data[i]))
-     break;
-   }
-  }
- }
+ int count=0;
+ std::vector<double> values;
+ if(ParseXmlNumber(storage.GetNodeAttribute("Size"),count) &&
+    count<=Size && ReadXmlNumbers(storage,count,values))
+  std::copy(values.begin(),values.end(),data);
  return storage;
 }
 
@@ -814,58 +751,11 @@ USerStorageXML& operator << (USerStorageXML& storage, const int (&data)[Size])
 template<int Size>
 USerStorageXML& operator >> (USerStorageXML& storage, int (&data)[Size])
 {
- if(storage.GetNodeAttribute("Type") == "C-array")
- {
-  unsigned int size=0;
-  size=RDK::atoi(storage.GetNodeAttribute("Size"));
-
-  if(size>Size)
-   size=Size;
-
-  if(size == 0)
-   return storage;
-
-  for(size_t i=0;i<size;i++)
-  {
-   if(!storage.SelectNode("elem",i))
-	return storage;
-   int element;
-   operator >>(storage,element);
-   data[i]=element;
-   storage.SelectUp();
-  }
- }
- else
- {
-  unsigned int size=RDK::atoi(storage.GetNodeAttribute("Size"));
-  if(size>Size)
-   size=Size;
-
-  if(size>0)
-  {
-   // Оптимизированная десериализация - прямой парсинг строки
-   std::string text = storage.GetNodeText();
-   const char* start = text.c_str();
-   const char* end = start + text.length();
-   
-   for(unsigned i=0;i<size && start < end;i++)
-   {
-    // Пропускаем пробелы
-    while(start < end && (*start == ' ' || *start == '\t' || *start == '\n' || *start == '\r'))
-     start++;
-    
-    if(start >= end)
-     break;
-    
-    // Используем strtol для быстрого парсинга
-    char* next;
-    data[i] = (int)std::strtol(start, &next, 10);
-    if(next == start)
-     break; // Ошибка парсинга
-    start = next;
-   }
-  }
- }
+ int count=0;
+ std::vector<int> values;
+ if(ParseXmlNumber(storage.GetNodeAttribute("Size"),count) &&
+    count<=Size && ReadXmlNumbers(storage,count,values))
+  std::copy(values.begin(),values.end(),data);
  return storage;
 }
 

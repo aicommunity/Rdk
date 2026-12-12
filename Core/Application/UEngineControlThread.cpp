@@ -13,19 +13,6 @@
 
 namespace RDK {
 
-namespace {
-// A finished channel requests pause from inside its own calculation.
-// External callers must still wait for the real completion event.
-thread_local const UEngineControlThread *finishingChannel = nullptr;
-struct FinishScope
-{
- const UEngineControlThread *previous = finishingChannel;
- explicit FinishScope(const UEngineControlThread *channel) { finishingChannel = channel; }
- ~FinishScope() { finishingChannel = previous; }
-};
-}
-
-
 /// Возвращает версию boost
 const char* BoostVersion(void)
 {
@@ -229,10 +216,9 @@ void UEngineControlThread::AfterCalculate(void)
  GetEngineControl()->AddMetadata(EngineIndex, GetEngineControl()->GetEngineThread(EngineIndex)->GetLastCalculationServerTimeStamp());
  AAfterCalculate();
  if(GetEnvironmentLock(EngineIndex)->IsCalcFinished())
- {
-  FinishScope scope(this);
-  GetEngineControl()->PauseChannel(EngineIndex);
- }
+  // Calculate() publishes CalculationNotInProgress only after this callback.
+  // Stop this channel locally. External callers still wait for the real event.
+  Pause();
 }
 
 void UEngineControlThread::AAfterCalculate(void)
@@ -361,7 +347,6 @@ UEngineControlThread::UCalcState UEngineControlThread::CheckCalcState(void) cons
 /// Если timeout == -1 То ждет с таймаутом по умолчанию
 bool UEngineControlThread::WaitForCalculationComplete(int timeout) const
 {
- if(finishingChannel == this) return true;
  if(timeout >= 0)
   return CalculationNotInProgress->wait(timeout);
  return CalculationNotInProgress->wait(ThreadTimeout);

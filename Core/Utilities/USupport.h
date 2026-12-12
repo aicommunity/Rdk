@@ -25,6 +25,8 @@ See file license.txt for more information
 #include <cstdlib>
 #include <clocale>
 #include <charconv>
+#include <cmath>
+#include <type_traits>
 #include <cctype>
 #include <cwchar>
 #include "UPtr.h"
@@ -187,6 +189,43 @@ inline double ParseFloatLocaleIndependent(const Char *text, double fallback = 0.
  if(!ParseFloatToken(first, last, value)) return fallback;
  while(first != last && std::isspace(static_cast<unsigned char>(*first))) ++first;
  return first == last ? value : fallback;
+}
+
+// Parse the exact destination type. Commit the result only after the last
+// token has been validated. Avoid changing the process-wide locale.
+template<class T>
+inline bool ParseXmlNumberToken(const char *&p, const char *end, T &value)
+{
+ while(p != end && std::isspace(static_cast<unsigned char>(*p))) ++p;
+ if(p == end) return false;
+ if(*p == '+')
+ {
+  ++p;
+  if(p == end || *p == '-' || *p == '+') return false;
+ }
+ std::conditional_t<std::is_same_v<T,bool>, int, T> temp{};
+ auto result = std::from_chars(p, end, temp);
+ if(result.ec != std::errc() ||
+    (result.ptr != end && !std::isspace(static_cast<unsigned char>(*result.ptr))))
+  return false;
+ if constexpr (std::is_floating_point_v<T>)
+    if(!std::isfinite(temp)) return false;
+  value = static_cast<T>(temp);
+ p = result.ptr;
+ return true;
+}
+
+template<class T>
+inline bool ParseXmlNumber(std::string text, T &value)
+{
+ if constexpr (std::is_floating_point_v<T>) NormalizeDecimalSeparatorsInPlace(text);
+ const char *p = text.data(), *end = p + text.size();
+ T parsed{};
+ if(!ParseXmlNumberToken(p,end,parsed)) return false;
+ while(p != end && std::isspace(static_cast<unsigned char>(*p))) ++p;
+ if(p != end) return false;
+ value = parsed;
+ return true;
 }
 
 /// Trim legacy matrix node text (leading/trailing whitespace) before parse.

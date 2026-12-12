@@ -172,3 +172,59 @@ TEST(NumericXml, ReloadSameName)
     ASSERT_TRUE(xml.Load("<Value>1e-9</Value>", "Value"));
     EXPECT_EQ(xml.GetNodeText(), "1e-9");
 }
+
+TEST(NumericXml, ExactIntegersAndAttributes)
+{
+    USerStorageXML xml;
+    ASSERT_TRUE(xml.Load("\xef\xbb\xbf<?xml version=\"1.0\"?><r><v a=\"1\" b=\"3\">4294967295</v><v a=\"2\">-2147483648</v></r>", "r"));
+    EXPECT_EQ(xml.ReadUnsigned("v", 0u), 4294967295u);
+    EXPECT_EQ(xml.ReadInteger("v", 1, 0), std::numeric_limits<int>::min());
+    ASSERT_TRUE(xml.SelectNode("v",0));
+    EXPECT_EQ(xml.GetNodeAttribute("a"), "1");
+    xml.SetNodeAttribute("b","4");
+    EXPECT_EQ(xml.GetNodeAttribute("b"), "4");
+    xml.DelNodeAttribute("a");
+    EXPECT_TRUE(xml.GetNodeAttribute("a").empty());
+    xml.SetNodeAttribute("a","5");
+    EXPECT_EQ(xml.GetNodeAttribute("a"), "5");
+    xml.SelectUp();
+    ASSERT_TRUE(xml.SelectNode("v",1));
+    EXPECT_EQ(xml.GetNodeAttribute("a"), "2");
+    xml.SetNodeText("18446744073709551615");
+    unsigned long long value = 0;
+    USimpleFromStorage(xml,value);
+    EXPECT_EQ(value, std::numeric_limits<unsigned long long>::max());
+    for (auto bad : {"-1","18446744073709551616","1x","+-2"}) {
+        xml.SetNodeText(bad);
+        USimpleFromStorage(xml,value);
+        EXPECT_EQ(value, std::numeric_limits<unsigned long long>::max());
+    }
+}
+
+TEST(NumericXml, RejectPartialArrays)
+{
+    USerStorageXML xml;
+    ASSERT_TRUE(xml.Create("m"));
+    xml.SetNodeAttribute("Size","3");
+    xml.SetNodeAttribute("Rows","1");
+    xml.SetNodeAttribute("Cols","3");
+    for (auto bad : {"1 2","1 2 3x","1 2 3 4","1 2 1e500","1 2 1e-500","1 2 nan","1 2 -inf"}) {
+        xml.SetNodeText(bad);
+        std::vector<double> v{19};
+        xml >> v;
+        EXPECT_EQ(v,std::vector<double>({19}));
+        double a[3]={5,6,7};
+        xml >> a;
+        EXPECT_EQ(a[0],5);
+        MDMatrix<double> m;
+        m.Assign(1,1,7.);
+        xml >> m;
+        ASSERT_EQ(m.GetCols(),1);
+        EXPECT_EQ(m(0,0),7.);
+    }
+    xml.SetNodeText("1 2 3");
+    xml.SetNodeAttribute("Size","-1");
+    std::vector<int> v{9};
+    xml >> v;
+    EXPECT_EQ(v,std::vector<int>({9}));
+}

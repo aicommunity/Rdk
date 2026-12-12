@@ -316,7 +316,7 @@ void UEngineControl::StartChannel(int channel_index)
 /// Останавливает аналитику выбранного канала, или всех, если channel_index == -1
 void UEngineControl::PauseChannel(int channel_index)
 {
- if(channel_index>=GetNumChannels())
+ if(channel_index < -1 || channel_index>=GetNumChannels())
   return;
 
 // if(Timer->Enabled == false)
@@ -358,10 +358,9 @@ void UEngineControl::PauseChannel(int channel_index)
   }
   else
   {
-	if(EngineControlThreads[channel_index])
-	{
-	 EngineControlThreads[channel_index]->Pause();
-	}
+	if(!EngineControlThreads[channel_index])
+	 return;
+	EngineControlThreads[channel_index]->Pause();
 
 	if(!EngineControlThreads[channel_index]->WaitForCalculationComplete())
 	{
