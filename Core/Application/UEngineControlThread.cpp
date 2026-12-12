@@ -240,24 +240,25 @@ void UEngineControlThread::Calculate(void)
    return;
   }
   CalculationNotInProgress->reset();
-
+  // Restore the event on early returns and when a callback throws. On the
+  // normal path keep the publication point after the last controller sample.
+  struct Completion {
+   UGenericEvent *event;
+   void signal() {
+    event->set();
+    event=nullptr;
+   }
+   ~Completion() { if(event) event->set(); }
+  } completion{CalculationNotInProgress};
 
   double diff=(RDK::GetVariantLocalTime()-RealLastCalculationTime)*86400*1000.0;
   int wait_diff=(MinInterstepsInterval>1)?MinInterstepsInterval:1;
   if(diff<wait_diff)
   {
-   CalculationNotInProgress->set();
+   completion.signal();
    Sleep(int(static_cast<int>(wait_diff)-diff));
    return;
   }
-/*
-  if(CalculateMode == 3 && MinInterstepsInterval == UTime(0) && diff<1)
-  {
-   CalculationNotInProgress->set();
-   Sleep(1);
-   return;
-  }*/
-
   // Взяли блокировку канала т.к. дальше будет много обращений в ядро
   UELockPtr<UContainer> model=GetModelLock(EngineIndex);
 
@@ -297,7 +298,7 @@ void UEngineControlThread::Calculate(void)
 //  ServerLastCalculationTime=current_time;
   if(use_controllers_mode == 1)
    RDK::UIControllerStorage::AfterCalculate(EngineIndex);
-  CalculationNotInProgress->set();
+  completion.signal();
   Profiler->CalculateCore();
   LastFullStepDuration=int(MModel_GetFullStepDuration(EngineIndex,0));
 }
