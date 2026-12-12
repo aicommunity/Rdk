@@ -5,6 +5,11 @@ project(rdk_static_qt LANGUAGES CXX)
 set(TARGET_NAME rdk.static.qt)
 
 add_library(${TARGET_NAME} STATIC)
+find_package(ZLIB REQUIRED)
+target_sources(${TARGET_NAME} PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/Core/Utilities/Recording/ChunkTrace.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/Core/Utilities/Recording/RecordingSession.cpp)
+target_link_libraries(${TARGET_NAME} PUBLIC ZLIB::ZLIB)
 
 target_include_directories(${TARGET_NAME}
   PUBLIC
