@@ -1,4 +1,5 @@
 #include "UModernDiagramLinkItem.h"
+#include "UModernDiagramLinkPath.h"
 #include "UModernDiagramWidget.h" // Для доступа к Port, PortCategory и UModernDiagramWidget
 #include "UModernDiagramNodeItem.h"
 #include "UModernDiagramTooltipGenerator.h"
@@ -129,11 +130,11 @@ void UModernDiagramLinkItem::updateGeometry(const QPointF& cursorOverride)
         end = cursorOverride.isNull() ? m_tempEnd : cursorOverride;
     }
 
-    QPainterPath path(start);
-    QPointF c1 = start + QPointF((end.x() - start.x()) * 0.4, 0);
-    QPointF c2 = end   - QPointF((end.x() - start.x()) * 0.4, 0);
-    path.cubicTo(c1, c2, end);
-    setPath(path);
+    // Internal links of a collapsed component share its own ports.
+    const bool connected=m_dst && m_dst!=m_src && !m_isTemp && end.x()<=start.x();
+    setPath(ModernDiagram::linkPath(start,end,
+        connected ? m_src->sceneBoundingRect() : QRectF(),
+        connected ? m_dst->sceneBoundingRect() : QRectF()));
 }
 
 QRectF UModernDiagramLinkItem::boundingRect() const
