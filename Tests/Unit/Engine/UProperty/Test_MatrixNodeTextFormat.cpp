@@ -228,3 +228,27 @@ TEST(NumericXml, RejectPartialArrays)
     xml >> v;
     EXPECT_EQ(v,std::vector<int>({9}));
 }
+
+TEST(MatrixNodeTextFormat, ReshapeCableGridInPlace)
+{
+    MDMatrix<double> grid;
+    grid.Assign(160,27,0.);
+    for(int i=0;i<160;i++)
+        for(int j=0;j<27;j++) grid(i,j)=100*i+j;
+    const auto *allocation=grid.Data;
+    grid.Resize(637,4,-1.);
+    ASSERT_EQ(allocation,grid.Data);
+    for(int i=0;i<637;i++)
+        for(int j=0;j<4;j++) ASSERT_EQ(grid(i,j), i<160 ? 100*i+j : -1.);
+    grid.Resize(160,27,0.5);
+    for(int i=0;i<160;i++)
+        for(int j=0;j<27;j++) ASSERT_EQ(grid(i,j), j<4 ? 100*i+j : 0.5);
+    grid.Resize(0,27);
+    grid.Resize(2,3,7.);
+    EXPECT_EQ(grid(0,0),7.);
+    EXPECT_EQ(grid(1,2),7.);
+    grid.Resize(2,0);
+    grid.Resize(2,3,9.);
+    EXPECT_EQ(grid(0,0),9.);
+    EXPECT_EQ(grid(1,2),9.);
+}
