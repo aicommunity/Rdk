@@ -29,24 +29,7 @@ namespace {
 /// Parse float from XML wire format: accept '.' and legacy locale ',' decimals.
 double ParseXmlFloat(const char *text, double default_value)
 {
- if(!text || !*text)
-  return default_value;
-
- std::string normalized(text);
- for(char &ch : normalized)
- {
-  if(ch == ',')
-   ch = '.';
- }
- const char *previous = std::setlocale(LC_NUMERIC, nullptr);
- const std::string previousLocale = previous ? previous : "C";
- std::setlocale(LC_NUMERIC, "C");
- char *end = nullptr;
- const double value = std::strtod(normalized.c_str(), &end);
- std::setlocale(LC_NUMERIC, previousLocale.c_str());
- if(end == normalized.c_str())
-  return default_value;
- return value;
+ return ParseFloatLocaleIndependent(text, default_value);
 }
 
 } // namespace
@@ -81,6 +64,7 @@ USerStorageXML::~USerStorageXML(void)
 // Создает новый xml в корневом узле уничтожая старые данные
 bool USerStorageXML::Create(const std::string &rootname)
 {
+ NodeTextCached = NodeNameCached = AttributesCached = PathCached = false;
  CurrentNode.deleteNodeContent();
  RootNode.deleteNodeContent();
 #ifdef RDK_UNICODE_RUN
@@ -106,6 +90,7 @@ bool USerStorageXML::Destroy(void)
 // Загружает xml из строки
 bool USerStorageXML::Load(const std::string &str, const std::string &root)
 {
+ NodeTextCached = NodeNameCached = AttributesCached = PathCached = false;
  CurrentNode.deleteNodeContent();
  RootNode.deleteNodeContent();
 #ifdef RDK_UNICODE_RUN
@@ -654,6 +639,7 @@ void USerStorageXML::DelNodeAttribute(const std::string &name)
 // Устанавливает текст узла
 bool USerStorageXML::SetNodeText(const std::string &text)
 {
+ NodeTextCached = false;
 #ifdef RDK_UNICODE_RUN
  CurrentNode.updateText(widen(text,Locale,WBuffer).c_str());
 #else

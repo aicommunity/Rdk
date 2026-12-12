@@ -267,12 +267,14 @@ USerStorageXML& operator << (USerStorageXML& storage, const std::vector<double> 
   {
    if(i > 0)
     result += " ";
+   ForceCDecimalPointInPlace(buffer, len);
    result.append(buffer, len);
   }
   else
   {
    // Fallback на stringstream в случае ошибки
    std::stringstream stream;
+   stream.imbue(std::locale::classic());
    stream << std::setprecision(17) << data[i];
    if(i > 0)
     result += " ";
@@ -335,12 +337,8 @@ USerStorageXML& operator >> (USerStorageXML& storage, std::vector<double> &data)
     if(start >= end)
      break;
     
-    // Используем strtod для максимальной точности
-    char* next;
-    data[i] = std::strtod(start, &next);
-    if(next == start)
-     break; // Ошибка парсинга
-    start = next;
+    if(!ParseFloatToken(start, end, data[i]))
+     break;
    }
   }
  }

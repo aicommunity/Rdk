@@ -111,7 +111,7 @@ USerStorageXML& USimpleToStorage (USerStorageXML& storage, const T data)
 inline USerStorageXML& USimpleFromStorage(USerStorageXML& storage, double &data)
 {
  std::string text = storage.GetNodeText();
- data = RDK::atof(text); // Использует оптимизированную функцию strtod
+ data = RDK::atof(text);
  return storage;
 }
 
@@ -119,7 +119,7 @@ inline USerStorageXML& USimpleFromStorage(USerStorageXML& storage, double &data)
 inline USerStorageXML& USimpleFromStorage(USerStorageXML& storage, float &data)
 {
  std::string text = storage.GetNodeText();
- data = (float)RDK::atof(text); // Использует оптимизированную функцию strtod
+ data = (float)RDK::atof(text);
  return storage;
 }
 
@@ -127,7 +127,7 @@ inline USerStorageXML& USimpleFromStorage(USerStorageXML& storage, float &data)
 inline USerStorageXML& USimpleFromStorage(USerStorageXML& storage, long double &data)
 {
  std::string text = storage.GetNodeText();
- data = (long double)RDK::atof(text); // Использует оптимизированную функцию strtod
+ data = (long double)RDK::atof(text);
  return storage;
 }
 
@@ -166,7 +166,7 @@ template<typename T>
 USerStorageXML& USimpleFromStorageF(USerStorageXML& storage, T &data)
 {
  std::string text = storage.GetNodeText();
- data = (T)RDK::atof(text); // Использует оптимизированную функцию strtod для максимальной точности
+ data = (T)RDK::atof(text);
  return storage;
 }
 
@@ -693,12 +693,14 @@ USerStorageXML& operator << (USerStorageXML& storage, double const (&data)[Size]
   {
    if(i > 0)
     result += " ";
+   ForceCDecimalPointInPlace(buffer, len);
    result.append(buffer, len);
   }
   else
   {
    // Fallback на stringstream в случае ошибки
    std::stringstream stream;
+   stream.imbue(std::locale::classic());
    stream << std::setprecision(17) << data[i];
    if(i > 0)
     result += " ";
@@ -762,12 +764,8 @@ USerStorageXML& operator >> (USerStorageXML& storage, double (&data)[Size])
     if(start >= end)
      break;
     
-    // Используем strtod для максимальной точности
-    char* next;
-    data[i] = std::strtod(start, &next);
-    if(next == start)
-     break; // Ошибка парсинга
-    start = next;
+    if(!ParseFloatToken(start, end, data[i]))
+     break;
    }
   }
  }
