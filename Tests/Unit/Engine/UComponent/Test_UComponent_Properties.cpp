@@ -72,3 +72,43 @@ TEST(UComponentPropertiesCompat, PropertiesOrderMatchesRegistration)
     EXPECT_LT(iState1, iOutput1);
     EXPECT_LT(iOutput1, iInput1);
 }
+
+namespace {
+struct OverlayStorage : UStorage
+{
+    OverlayStorage() { ClassesLookupTable["OverlayLeaf"] = 1; }
+};
+struct OverlayLeaf : UNet
+{
+    UProperty<int, OverlayLeaf, ptPubParameter> value;
+    OverlayLeaf() : value("Value", this) {}
+};
+}
+
+TEST(UComponentPropertiesCompat, SparsePropertyOverlayKeepsCursorForNextSibling)
+{
+    UEPtr<OverlayStorage> storage(new OverlayStorage());
+    OverlayLeaf item;
+    ASSERT_TRUE(item.SetStorage(storage));
+    ASSERT_TRUE(item.SetClass(1));
+    for (const std::string children : {"", "<Components Size=\"0\"/>"})
+    {
+        USerStorageXML xml;
+        ASSERT_TRUE(xml.Load(
+            "<SaveProperties><Components><First Class=\"OverlayLeaf\">"
+            "<Parameters><Value Type=\"i\">17</Value></Parameters>" + children +
+            "</First><Second Class=\"OverlayLeaf\"><Parameters>"
+            "<Value Type=\"i\">23</Value></Parameters></Second></Components></SaveProperties>",
+            "SaveProperties"));
+        ASSERT_TRUE(xml.SelectNode("Components"));
+        ASSERT_TRUE(xml.SelectNode("First"));
+        ASSERT_TRUE(item.LoadComponentProperties(&xml));
+        EXPECT_EQ(item.value.GetData(), 17);
+        ASSERT_EQ(xml.GetNodeName(), "First");
+        xml.SelectUp();
+        ASSERT_TRUE(xml.SelectNode("Second"));
+        ASSERT_TRUE(item.LoadComponentProperties(&xml));
+        EXPECT_EQ(item.value.GetData(), 23);
+        EXPECT_EQ(xml.GetNodeName(), "Second");
+    }
+}

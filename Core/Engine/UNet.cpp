@@ -1048,7 +1048,11 @@ bool UNet::LoadComponentProperties(RDK::USerStorageXML *serstorage)
    }
   }
 
-  serstorage->SelectNode("Components");
+  // A property overlay may omit children. Keep the cursor on this node
+  // so the caller can return to the sibling list exactly once.
+  if(!serstorage->SelectNode("Components"))
+   return true;
+
   for(int i=0;i<GetNumComponents();i++)
   {
    if(!serstorage->SelectNode(GetComponentByIndex(i)->GetName()))
