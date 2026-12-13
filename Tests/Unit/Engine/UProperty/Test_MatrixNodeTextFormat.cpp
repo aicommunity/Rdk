@@ -252,3 +252,24 @@ TEST(MatrixNodeTextFormat, ReshapeCableGridInPlace)
     EXPECT_EQ(grid(0,0),9.);
     EXPECT_EQ(grid(1,2),9.);
 }
+
+TEST(MatrixNodeTextFormat, UnsignedByteUsesDecimalXmlText)
+{
+    for (unsigned int i = 0; i <= 255; ++i) {
+        USerStorageXML storage;
+        storage.Create("Byte");
+        storage << static_cast<unsigned char>(i);
+        ASSERT_EQ(std::to_string(i), storage.GetNodeText());
+        unsigned char value = static_cast<unsigned char>(255 - i);
+        storage >> value;
+        ASSERT_EQ(i, static_cast<unsigned int>(value));
+    }
+    for (const char* text : {"-1", "256", "7x", ""}) {
+        USerStorageXML storage;
+        storage.Create("Byte");
+        storage.SetNodeText(text);
+        unsigned char value = 42;
+        storage >> value;
+        EXPECT_EQ(42, value) << text;
+    }
+}
