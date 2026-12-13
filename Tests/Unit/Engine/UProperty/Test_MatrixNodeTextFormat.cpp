@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include "rdk.h"
+#include "../../../../Core/Engine/UEngine.h"
 #include "../Core/Math/MDMatrix.h"
 #include "../Core/Math/MDVector.h"
 #include "../Core/Math/MMatrix.h"
@@ -351,6 +352,149 @@ TEST(NumericXml, DynamicVectorShapeAndCoordinates)
         ASSERT_EQ(4, v.GetRows());
         for (int i=0; i<4; ++i) EXPECT_EQ(original[i], v(i));
     }
+}
+
+namespace {
+class NumericXmlCell : public UNet {
+public:
+    int changes=0;
+    template<class T> bool countChange(const T&) { ++changes; return true; }
+    template<class T> using Field=UProperty<T,NumericXmlCell,ptPubParameter>;
+    Field<double> Scalar{"Scalar",this,&NumericXmlCell::countChange<double>};
+    Field<std::vector<int>> Sites{"Sites",this,&NumericXmlCell::countChange<std::vector<int>>};
+    Field<std::vector<double>> Weights{"Weights",this,&NumericXmlCell::countChange<std::vector<double>>};
+    Field<std::vector<float>> Nested{"Nested",this,&NumericXmlCell::countChange<std::vector<float>>};
+    Field<MDMatrix<double>> Matrix{"Matrix",this,&NumericXmlCell::countChange<MDMatrix<double>>};
+};
+
+class NumericXmlEngine : public UEngine {
+    NumericXmlCell& cell;
+public:
+    explicit NumericXmlEngine(NumericXmlCell& c) : cell(c) {}
+    UEPtr<UContainer> FindComponent(const char*) const override { return &cell; }
+};
+
+template<class Field>
+void CheckRejectedProperty(NumericXmlCell& cell, Field& field, const std::string& bad)
+{
+    const auto name=field.GetName();
+    std::string before,after;
+    cell.GetPropertyValue(name,before);
+    ASSERT_FALSE(before.empty());
+    for(bool simple:{false,true}) {
+        USerStorageXML xml;
+        if(!simple) xml.Create("Owner");
+        ASSERT_TRUE(field.Save(&xml,simple));
+        if(simple) xml.SelectRoot();
+        else ASSERT_TRUE(xml.SelectNode(name));
+        const auto valid=xml.GetNodeText();
+        xml.SetNodeText(bad);
+        if(!simple) xml.SelectUp();
+        const int changes=cell.changes;
+        EXPECT_FALSE(field.Load(&xml,simple));
+        EXPECT_EQ(changes,cell.changes);
+        cell.GetPropertyValue(name,after);
+        EXPECT_EQ(before,after);
+        if(simple) xml.SelectRoot();
+        else {
+            ASSERT_EQ("Owner",xml.GetNodeName());
+            ASSERT_TRUE(xml.SelectNode(name));
+        }
+        xml.SetNodeText(valid);
+        if(!simple) xml.SelectUp();
+        ASSERT_TRUE(field.Load(&xml,simple));
+        cell.GetPropertyValue(name,after);
+        EXPECT_EQ(before,after);
+    }
+}
+}
+
+TEST(NumericXml, PropertyRejectsInvalidTextBeforeCallingSetter)
+{
+    NumericXmlCell cell;
+    cell.Scalar=1.e-9;
+    cell.Sites=std::vector<int>{1,-2};
+    cell.Weights=std::vector<double>{.01,.2};
+    MDMatrix<double> m(2,2);
+    m(0,0)=1.e-9; m(0,1)=.01; m(1,0)=-.07; m(1,1)=1.;
+    cell.Matrix=m;
+    ASSERT_GT(cell.changes,0);
+    CheckRejectedProperty(cell,cell.Scalar,"1e9999");
+    CheckRejectedProperty(cell,cell.Sites,"3 2147483648");
+    CheckRejectedProperty(cell,cell.Weights,"0.3 1x");
+    CheckRejectedProperty(cell,cell.Matrix,"8 9\n10 error");
+    NumericXmlEngine editor(cell);
+    EXPECT_EQ(RDK_E_MODEL_PROPERTY_NOT_FOUND,editor.Model_SetComponentPropertyValue("","Missing","0"));
+    EXPECT_EQ(RDK_E_MODEL_LOAD_COMPONENT_PROPERTIES_FAIL,
+              editor.Model_SetComponentPropertyValue("","Matrix","8 9\n10 error"));
+    EXPECT_EQ(RDK_E_MODEL_LOAD_COMPONENT_PROPERTIES_FAIL,
+              editor.Model_SetComponentPropertyValue("","Scalar","0.1x"));
+    EXPECT_EQ(1.e-9,cell.Scalar.GetData());
+    EXPECT_EQ(RDK_SUCCESS,editor.Model_SetComponentPropertyValue("","Scalar","0,01"));
+    EXPECT_EQ(.01,cell.Scalar.GetData());
+    cell.SetPropertyValue("Matrix","8 9\n10 error");
+    ASSERT_EQ(2,cell.Matrix->GetRows());
+    ASSERT_EQ(2,cell.Matrix->GetCols());
+    EXPECT_EQ(1.e-9,(*cell.Matrix)(0,0));
+    cell.SetPropertyValue("Matrix","8 9\n10 1,25");
+    EXPECT_EQ(1.25,(*cell.Matrix)(1,1));
+}
+
+TEST(NumericXml, InvalidNestedVectorRestoresCursorAndCanRetry)
+{
+    NumericXmlCell cell;
+    cell.Nested=std::vector<float>{1.f,2.f};
+    USerStorageXML xml;
+    xml.Create("Owner");
+    ASSERT_TRUE(cell.Nested.Save(&xml,false));
+    ASSERT_TRUE(xml.SelectNode("Nested"));
+    ASSERT_TRUE(xml.SelectNode("elem",1));
+    xml.SetNodeText("bad");
+    xml.SelectUp();
+    xml.SelectUp();
+    int changes=cell.changes;
+    EXPECT_FALSE(cell.Nested.Load(&xml,false));
+    EXPECT_EQ("Owner",xml.GetNodeName());
+    EXPECT_EQ(changes,cell.changes);
+    EXPECT_EQ((std::vector<float>{1.f,2.f}),cell.Nested.GetData());
+    ASSERT_TRUE(xml.SelectNode("Nested"));
+    ASSERT_TRUE(xml.SelectNode("elem",1));
+    xml.SetNodeText("3.5");
+    xml.SelectUp();
+    xml.SelectUp();
+    EXPECT_TRUE(cell.Nested.Load(&xml,false));
+    EXPECT_EQ((std::vector<float>{1.f,3.5f}),cell.Nested.GetData());
+    EXPECT_GT(cell.changes,changes);
+}
+
+TEST(NumericXml, CheckedMatrixAndVectorReadersPreserveDestination)
+{
+    USerStorageXML xml;
+    xml.Create("Value");
+    xml.SetNodeAttribute("Size","2");
+    xml.SetNodeText("7 bad");
+    MVector<double,2> v;
+    MMatrix<double,1,2> m;
+    MDVector<double> d;
+    d.Resize(2);
+    v.Data[0][0]=m.Data[0][0]=d.Data[0]=1.;
+    v.Data[1][0]=m.Data[0][1]=d.Data[1]=2.;
+    EXPECT_FALSE(ReadPropertyXml(xml,v));
+    EXPECT_FALSE(ReadPropertyXml(xml,m));
+    EXPECT_FALSE(ReadPropertyXml(xml,d));
+    ASSERT_EQ(2,d.GetRows());
+    for(int i=0;i<2;++i) {
+        EXPECT_EQ(i+1,v.Data[i][0]);
+        EXPECT_EQ(i+1,m.Data[0][i]);
+        EXPECT_EQ(i+1,d.Data[i]);
+    }
+    xml.SetNodeText("7 1,25");
+    ASSERT_TRUE(ReadPropertyXml(xml,v));
+    ASSERT_TRUE(ReadPropertyXml(xml,m));
+    ASSERT_TRUE(ReadPropertyXml(xml,d));
+    EXPECT_EQ(1.25,v.Data[1][0]);
+    EXPECT_EQ(1.25,m.Data[0][1]);
+    EXPECT_EQ(1.25,d.Data[1]);
 }
 
 TEST(XmlFragment, RejectWrongRootWithoutDeletingValues)
