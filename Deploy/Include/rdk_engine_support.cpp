@@ -33,6 +33,20 @@ std::unordered_map<int, RDK::Logging::ChannelRuntimeConfig>& GetChannelConfigs()
 }
 
 #ifdef RDK_USE_GLOG
+// LogItem consumers (project mirror, file and JSON) use RDK_EX_* values.
+constexpr int ToRdkSeverity(google::LogSeverity severity)
+{
+  switch(severity)
+  {
+    case google::GLOG_INFO:    return RDK_EX_INFO;
+    case google::GLOG_WARNING: return RDK_EX_WARNING;
+    case google::GLOG_ERROR:   return RDK_EX_ERROR;
+    case google::GLOG_FATAL:   return RDK_EX_FATAL;
+    default:                   return RDK_EX_UNKNOWN;
+  }
+}
+static_assert(ToRdkSeverity(google::GLOG_FATAL) == RDK_EX_FATAL);
+
 class FanoutSink: public google::LogSink
 {
 public:
@@ -77,7 +91,7 @@ public:
             size_t message_len) override
   {
     RDK::Logging::LogItem item;
-    item.Severity = severity;
+    item.Severity = ToRdkSeverity(severity);
     item.Verbosity = 0;
     item.BaseFilename = base_filename ? base_filename : "";
     item.Line = line;
