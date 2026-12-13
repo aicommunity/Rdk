@@ -32,6 +32,21 @@ double ParseXmlFloat(const char *text, double default_value)
  return ParseFloatLocaleIndependent(text, default_value);
 }
 
+// parseString does not consume the UTF-8 signature before a declaration.
+const std::string &XmlWithoutBom(const std::string &str, std::string &buffer)
+{
+ if(str.compare(0,3,"\xef\xbb\xbf")!=0)
+  return str;
+ buffer.assign(str,3,std::string::npos);
+ return buffer;
+}
+
+// The parser can return an unnamed container for a list of components.
+bool HasXmlContent(const XMLNode &node)
+{
+ return !node.isEmpty() && (node.getName() || node.nChildNode()>0);
+}
+
 } // namespace
 
 // Методы
@@ -106,20 +121,12 @@ bool USerStorageXML::Load(const std::string &str, const std::string &root)
  InvalidateNodeCache();
  CurrentNode.deleteNodeContent();
  RootNode.deleteNodeContent();
- // XMLNode::parseString does not reliably recognize a declaration after a
- // UTF-8 BOM (unlike its file/encoding helpers). Treat the BOM as an encoding
- // signature, never as document text. Leave ordinary input allocation-free.
  std::string withoutBom;
- const std::string *xml=&str;
- if(str.compare(0,3,"\xef\xbb\xbf")==0)
- {
-  withoutBom=str.substr(3);
-  xml=&withoutBom;
- }
+ const std::string &xml=XmlWithoutBom(str,withoutBom);
 #ifdef RDK_UNICODE_RUN
- RootNode=XMLNode::parseString(widen(*xml,Locale,WBuffer).c_str(),widen(root,Locale,WBuffer2).c_str());
+ RootNode=XMLNode::parseString(widen(xml,Locale,WBuffer).c_str(),widen(root,Locale,WBuffer2).c_str());
 #else
- RootNode=XMLNode::parseString(xml->c_str(),root.c_str());
+ RootNode=XMLNode::parseString(xml.c_str(),root.c_str());
 #endif
  if(RootNode.isEmpty())
   return false;
@@ -130,26 +137,37 @@ bool USerStorageXML::Load(const std::string &str, const std::string &root)
 
 bool USerStorageXML::LoadToNode(const std::string &str, const std::string &root, bool node_clear)
 {
+ if(CurrentNode.isEmpty())
+  return false;
+ std::string withoutBom;
+ const std::string &xml=XmlWithoutBom(str,withoutBom);
+ XMLResults status{};
+#ifdef RDK_UNICODE_RUN
+ XMLNode child=XMLNode::parseString(widen(xml,Locale,WBuffer).c_str(),widen(root,Locale,WBuffer2).c_str(),&status);
+#else
+ XMLNode child=XMLNode::parseString(xml.c_str(),root.c_str(),&status);
+#endif
+ if(status.error!=eXMLErrorNone || !HasXmlContent(child))
+  return false;
  InvalidateNodeCache();
  if(node_clear)
   DelNodeInternalContent();
-#ifdef RDK_UNICODE_RUN
- CurrentNode.addChild(XMLNode::parseString(widen(str,Locale,WBuffer).c_str(),widen(root,Locale,WBuffer2).c_str()));
-#else
- CurrentNode.addChild(XMLNode::parseString(str.c_str(),root.c_str()));
-#endif
- if(CurrentNode.isEmpty())
-  return false;
-
+ CurrentNode.addChild(child);
  return true;
 }
 
 bool USerStorageXML::LoadToNode(USerStorageXML &node, bool node_clear)
 {
+ if(CurrentNode.isEmpty() || !HasXmlContent(node.RootNode))
+  return false;
+ // The source may be the destination itself.
+ XMLNode copy=node.RootNode.deepCopy();
+ if(copy.isEmpty())
+  return false;
  InvalidateNodeCache();
  if(node_clear)
   DelNodeInternalContent();
- CurrentNode.addChild(node.RootNode.deepCopy());
+ CurrentNode.addChild(copy);
  return true;
 }
 
@@ -161,28 +179,23 @@ bool USerStorageXML::LoadToNode(USerStorageXML &&node, bool node_clear)
 
 bool USerStorageXML::LoadFieldsToNode(USerStorageXML &node, bool node_clear)
 {
+ if(CurrentNode.isEmpty() || !HasXmlContent(node.RootNode))
+  return false;
+ // Read the root directly so the source cursor and its cache stay intact.
+ const int count=node.RootNode.nChildNode();
+ std::vector<XMLNode> fields;
+ fields.reserve(count);
+ for(int i=0;i<count;++i)
+ {
+  fields.push_back(node.RootNode.getChildNode(i).deepCopy());
+  if(fields.back().isEmpty())
+   return false;
+ }
  InvalidateNodeCache();
  if(node_clear)
   DelNodeInternalContent();
- 
- // Оптимизация: сохраняем текущий узел node, чтобы не терять позицию
- XMLNode savedNode = node.CurrentNode;
- node.SelectRoot();
- 
- int numNodes = node.GetNumNodes();
- for(int i=0;i<numNodes;i++)
- {
-  XMLNode child = node.CurrentNode.getChildNode(i);
-  if(!child.isEmpty())
-   CurrentNode.addChild(child.deepCopy());
- }
- 
- // Восстанавливаем позицию в исходном узле
- node.CurrentNode = savedNode;
- node.InvalidateNodeCache();
- 
- // Инвалидируем кэш при изменении узла
- InvalidateNodeCache();
+ for(const auto &field:fields)
+  CurrentNode.addChild(field);
  return true;
 }
 

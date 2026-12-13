@@ -352,3 +352,111 @@ TEST(NumericXml, DynamicVectorShapeAndCoordinates)
         for (int i=0; i<4; ++i) EXPECT_EQ(original[i], v(i));
     }
 }
+
+TEST(XmlFragment, RejectWrongRootWithoutDeletingValues)
+{
+    for (bool clear : {false,true}) {
+        USerStorageXML xml;
+        ASSERT_TRUE(xml.Load("<Model><Cell id=\"7\"><TauM>0.01</TauM><Cm>1e-9</Cm></Cell></Model>", "Model"));
+        ASSERT_TRUE(xml.SelectNode("Cell"));
+        EXPECT_EQ(xml.GetNodeAttribute("id"), "7");
+        std::string before, after;
+        ASSERT_TRUE(xml.Save(before));
+        EXPECT_FALSE(xml.LoadToNode("<Other/>", "Expected", clear));
+        ASSERT_TRUE(xml.Save(after));
+        EXPECT_EQ(after, before);
+        EXPECT_EQ(xml.GetNodeName(), "Cell");
+        EXPECT_EQ(xml.GetNodeAttribute("id"), "7");
+        EXPECT_EQ(xml.ReadString("TauM", ""), "0.01");
+        EXPECT_EQ(xml.ReadString("Cm", ""), "1e-9");
+    }
+}
+
+TEST(XmlFragment, EmptyInputPreservesChildren)
+{
+    for (const char* text : {"", "\xef\xbb\xbf", "   "}) {
+        USerStorageXML xml;
+        ASSERT_TRUE(xml.Load("<Model><Value>1</Value></Model>", "Model"));
+        EXPECT_FALSE(xml.LoadToNode(text, "", true));
+        EXPECT_EQ(xml.ReadString("Value", ""), "1");
+    }
+}
+
+TEST(XmlFragment, BomAndDeclarationReplaceOnlyChildren)
+{
+    USerStorageXML xml;
+    ASSERT_TRUE(xml.Load("<Model id=\"9\"><Old/></Model>", "Model"));
+    ASSERT_TRUE(xml.LoadToNode("\xef\xbb\xbf<?xml version=\"1.0\"?><New><00>1e-9</00></New>", "New", true));
+    EXPECT_EQ(xml.GetNodeAttribute("id"), "9");
+    EXPECT_EQ(xml.GetNumNodes(), 1);
+    ASSERT_TRUE(xml.SelectNode("New"));
+    EXPECT_EQ(xml.ReadString("00", ""), "1e-9");
+}
+
+TEST(XmlFragment, PreserveListAndAppendOrder)
+{
+    USerStorageXML xml;
+    ASSERT_TRUE(xml.Load("<Root><Value>1</Value></Root>", "Root"));
+    ASSERT_TRUE(xml.LoadToNode("<Value>2</Value><Value>3</Value>", "", false));
+    ASSERT_EQ(xml.GetNumNodes(), 3);
+    for (int i=0; i<3; ++i)
+        EXPECT_EQ(xml.ReadString("Value", i, ""), std::to_string(i+1));
+}
+
+TEST(XmlFragment, UninitializedSourceOrDestination)
+{
+    USerStorageXML model, empty;
+    ASSERT_TRUE(model.Load("<Model><Cm>1e-9</Cm></Model>", "Model"));
+    EXPECT_FALSE(empty.LoadToNode(model, true));
+    EXPECT_FALSE(empty.LoadFieldsToNode(model, true));
+    EXPECT_FALSE(model.LoadToNode(empty, true));
+    EXPECT_FALSE(model.LoadFieldsToNode(empty, true));
+    EXPECT_EQ(model.ReadString("Cm", ""), "1e-9");
+}
+
+TEST(XmlFragment, CopyFieldsPreservesSourceCursor)
+{
+    USerStorageXML source, target;
+    ASSERT_TRUE(source.Load("<Model><TauM>0.01</TauM><Cm>1e-9</Cm></Model>", "Model"));
+    ASSERT_TRUE(source.SelectNode("Cm"));
+    EXPECT_EQ(source.GetNodeText(), "1e-9");
+    ASSERT_TRUE(target.Load("<Target><Old/></Target>", "Target"));
+    ASSERT_TRUE(target.LoadFieldsToNode(source, true));
+    EXPECT_EQ(target.GetNumNodes(), 2);
+    EXPECT_EQ(target.ReadString("TauM", ""), "0.01");
+    EXPECT_EQ(source.GetNodeName(), "Cm");
+    EXPECT_EQ(source.GetNodeText(), "1e-9");
+}
+
+TEST(XmlFragment, SelfCopyCapturesSourceBeforeReplacement)
+{
+    USerStorageXML xml;
+    ASSERT_TRUE(xml.Load("<Model><Cm>1e-9</Cm></Model>", "Model"));
+    ASSERT_TRUE(xml.LoadFieldsToNode(xml, true));
+    EXPECT_EQ(xml.ReadString("Cm", ""), "1e-9");
+    ASSERT_TRUE(xml.LoadToNode(xml, true));
+    ASSERT_TRUE(xml.SelectNode("Model"));
+    EXPECT_EQ(xml.ReadString("Cm", ""), "1e-9");
+}
+
+TEST(XmlFragment, IncompleteInputDoesNotReplaceChildren)
+{
+    USerStorageXML xml;
+    ASSERT_TRUE(xml.Load("<Model><TauM>0.01</TauM></Model>", "Model"));
+    for (const char* fragment : {"<New><Cm>1e-9</Cm>", "<New><Cm></New>", "<New id=\"1"}) {
+        EXPECT_FALSE(xml.LoadToNode(fragment, "New", true));
+        EXPECT_EQ(xml.ReadString("TauM", ""), "0.01");
+    }
+}
+
+TEST(XmlFragment, AnonymousComponentListKeepsLibraryAttributes)
+{
+    USerStorageXML components, library;
+    ASSERT_TRUE(components.Load("<TypeA/><TypeB/>", ""));
+    ASSERT_TRUE(library.Load("<MockLib Name=\"Pulse\"><Old/></MockLib>", "MockLib"));
+    ASSERT_TRUE(library.LoadToNode(components, true));
+    ASSERT_EQ(library.GetNumNodes(), 2);
+    EXPECT_EQ(library.GetNodeAttribute("Name"), "Pulse");
+    EXPECT_EQ(components.GetNumNodes(), 2);
+    ASSERT_TRUE(library.SelectNode("TypeB"));
+}
