@@ -1557,16 +1557,16 @@ bool UContainer::ChangeComponentPosition(int index, int step)
  if(step == 0)
   return true;
 
- int result=index+step;
- if(result<0)
-  result=0;
- if(result>=NumComponents)
-  result=NumComponents-1;
+ // Bound the offset first so even an extreme step has a valid destination.
+ const int last=NumComponents-1;
+ const int result=step < -index ? 0 : step > last-index ? last : index+step;
+ if(result==index)
+  return true;
 
  UEPtr<UContainer> comp=PComponents[index];
  if(result>index)
  {
-  for(int i=index;i<=result;i++)
+  for(int i=index;i<result;i++)
    PComponents[i]=PComponents[i+1];
   PComponents[result]=comp;
  }
@@ -1597,8 +1597,10 @@ bool UContainer::ChangeComponentPosition(const NameT &name, int step)
 // Применяется для изменения порядка расчета компонент
 bool UContainer::SetComponentPosition(int index, int new_position)
 {
- int step=new_position-index;
- return ChangeComponentPosition(index, step);
+ if(index<0 || index>=NumComponents)
+  return false;
+ const int target=new_position<0 ? 0 : new_position>=NumComponents ? NumComponents-1 : new_position;
+ return ChangeComponentPosition(index,target-index);
 }
 
 bool UContainer::SetComponentPosition(const NameT &name, int new_position)
