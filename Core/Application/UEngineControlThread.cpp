@@ -251,6 +251,12 @@ void UEngineControlThread::Calculate(void)
    ~Completion() { if(event) event->set(); }
   } completion{CalculationNotInProgress};
 
+  // Pause can return between Execute's wake-up and the start of this step.
+  // Recheck after publishing the busy state so pause either observes this
+  // calculation or cancels it. StepChannel may explicitly step a paused model.
+  if(!IsCalcStarted() && boost::this_thread::get_id()==Thread.get_id())
+   return;
+
   double diff=(RDK::GetVariantLocalTime()-RealLastCalculationTime)*86400*1000.0;
   int wait_diff=(MinInterstepsInterval>1)?MinInterstepsInterval:1;
   if(diff<wait_diff)
