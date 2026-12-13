@@ -2,6 +2,7 @@
 
 #include "rdk.h"
 #include "../Core/Math/MDMatrix.h"
+#include "../Core/Math/MDVector.h"
 #include "../Core/Math/MMatrix.h"
 #include "../Core/Serialize/USerStorageXML.h"
 
@@ -271,5 +272,83 @@ TEST(MatrixNodeTextFormat, UnsignedByteUsesDecimalXmlText)
         unsigned char value = 42;
         storage >> value;
         EXPECT_EQ(42, value) << text;
+    }
+}
+
+TEST(MatrixNodeTextFormat, InvalidShapePreservesValuesAndReportsFailure)
+{
+    const double values[] = {7., 8., 9., 10.};
+    for (const MMatrixSize& size : {MMatrixSize(-1, 2), MMatrixSize(2, -1), MMatrixSize(-1, -1)}) {
+        MDMatrix<double> matrix(2, 2, values);
+        const auto* allocation = matrix.Data;
+        MMatrixBase& base = matrix;
+        EXPECT_FALSE(base.Resize(size));
+        const double replacement[] = {4., 3., 2., 1.};
+        matrix.Assign(size[0], size[1], 0.);
+        EXPECT_EQ(values[0], matrix.Data[0]);
+        matrix.Assign(size[0], size[1], replacement);
+        EXPECT_EQ(values[1], matrix.Data[1]);
+        matrix.Assign(size[0], size[1], static_cast<const void*>(replacement));
+        ASSERT_EQ(allocation, matrix.Data);
+        ASSERT_EQ(2, matrix.GetRows());
+        ASSERT_EQ(2, matrix.GetCols());
+        for (int i = 0; i < 4; ++i) EXPECT_EQ(values[i], matrix.Data[i]);
+    }
+}
+
+TEST(MatrixNodeTextFormat, ZeroDimensionsAreValidAndReusable)
+{
+    MDMatrix<double> matrix(2, 2, 3.);
+    EXPECT_FALSE(matrix.Resize(MMatrixSize(std::vector<int>{2, 2, 1})));
+    EXPECT_TRUE(matrix.Resize(MMatrixSize(0, 3)));
+    EXPECT_EQ(0, matrix.GetRows());
+    EXPECT_EQ(3, matrix.GetCols());
+    matrix.Assign(2, 0, static_cast<const double*>(nullptr));
+    EXPECT_EQ(2, matrix.GetRows());
+    EXPECT_EQ(0, matrix.GetCols());
+    const double values[] = {1., 2., 3., 4.};
+    matrix.Assign(2, 2, values);
+    for (int i = 0; i < 4; ++i) EXPECT_EQ(values[i], matrix.Data[i]);
+}
+
+TEST(NumericXml, DynamicVectorShapeAndCoordinates)
+{
+    MDVector<double> triple(0.01, 1.e-9, -0.07);
+    ASSERT_EQ(3, triple.GetRows());
+    EXPECT_EQ(0.01, triple(0));
+    EXPECT_EQ(1.e-9, triple(1));
+    EXPECT_EQ(-0.07, triple(2));
+
+    MDVector<double> v(0.01, 1.e-9, -0.07, 1.2345678901234567);
+    const double original[] = {0.01, 1.e-9, -0.07, 1.2345678901234567};
+    const double replacement[] = {1., 2., 3., 4.};
+    const auto* address = v.Data;
+    MMatrixBase& base = v;
+    EXPECT_FALSE(base.Resize(MMatrixSize(std::vector<int>{-1})));
+    EXPECT_FALSE(base.Resize(MMatrixSize(2, 2)));
+    v.Assign(-1, 0.);
+    v.Assign(-1, replacement);
+    v.Assign(-1, static_cast<const void*>(replacement));
+    ASSERT_EQ(address, v.Data);
+    ASSERT_EQ(4, v.GetRows());
+    for (int i=0; i<4; ++i) EXPECT_EQ(original[i], v(i));
+
+    for (int cycle=0; cycle<3; ++cycle) {
+        USerStorageXML xml;
+        ASSERT_TRUE(xml.Create("Vector"));
+        xml << v;
+        std::string text;
+        ASSERT_TRUE(xml.Save(text));
+        USerStorageXML copy;
+        ASSERT_TRUE(copy.Load(text, "Vector"));
+        ASSERT_TRUE(base.Resize(MMatrixSize(std::vector<int>{0})));
+        ASSERT_EQ(0, v.GetRows());
+        copy >> v;
+        ASSERT_EQ(4, v.GetRows());
+        for (int i=0; i<4; ++i) EXPECT_EQ(original[i], v(i));
+        copy.SetNodeText("1 2 3 bad");
+        copy >> v;
+        ASSERT_EQ(4, v.GetRows());
+        for (int i=0; i<4; ++i) EXPECT_EQ(original[i], v(i));
     }
 }

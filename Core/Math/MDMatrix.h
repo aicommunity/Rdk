@@ -449,21 +449,24 @@ template<class T>
 void MDMatrix<T>::Assign(int rows, int cols, const T *data)
 {
  Resize(rows, cols);
- *this=data;
+ if(rows>0 && cols>0)
+  *this=data;
 }
 
 template<class T>
 void MDMatrix<T>::Assign(int rows, int cols, T value)
 {
  Resize(rows, cols);
- *this=value;
+ if(rows>0 && cols>0)
+  *this=value;
 }
 
 template<class T>
 void MDMatrix<T>::Assign(int rows, int cols, const void *data)
 {
  Resize(rows,cols);
- *this=data;
+ if(rows>0 && cols>0)
+  *this=data;
 }
 
 template<class T>
@@ -634,7 +637,7 @@ MMatrixSize MDMatrix<T>::GetMatrixSize(void) const
 template<class T>
 bool MDMatrix<T>::Resize(const MMatrixSize &size)
 {
- if(size.GetDimensions() != 2)
+ if(size.GetDimensions() != 2 || size[0]<0 || size[1]<0)
   return false;
 
  Resize(size[0],size[1]);

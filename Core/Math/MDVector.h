@@ -98,14 +98,14 @@ template<class T>
 MDVector<T>::MDVector(T xv, T yv, T zv)
 {
  MDMatrix<T>::Resize(3,1);
- MDMatrix<T>::x=xv; MDMatrix<T>::y=yv; MDMatrix<T>::z=zv;
+ (*this)(0)=xv; (*this)(1)=yv; (*this)(2)=zv;
 }
 
 template<class T>
 MDVector<T>::MDVector(T xv, T yv, T zv, T dv)
 {
  MDMatrix<T>::Resize(4,1);
- MDMatrix<T>::x=xv; MDMatrix<T>::y=yv; MDMatrix<T>::z=zv; MDMatrix<T>::d=dv;
+ (*this)(0)=xv; (*this)(1)=yv; (*this)(2)=zv; (*this)(3)=dv;
 }
 
 
@@ -155,7 +155,7 @@ MMatrixSize MDVector<T>::GetMatrixSize(void) const
 template<class T>
 bool MDVector<T>::Resize(const MMatrixSize &size)
 {
- if(size.GetDimensions() != 1)
+ if(size.GetDimensions() != 1 || size[0]<0)
   return false;
  Resize(size[0]);
  return true;
