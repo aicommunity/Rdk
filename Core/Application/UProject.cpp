@@ -40,6 +40,7 @@ TProjectChannelConfig::TProjectChannelConfig(void)
  MaxCalculationModelTime=0;
 
  UseIndTimeStepFlag=false;
+ FractionalModelTime=false;
 
 }
 
@@ -68,6 +69,7 @@ bool TProjectChannelConfig::operator != (const TProjectChannelConfig& copy) cons
  (DebugSysEventsMask != copy.DebugSysEventsMask) ||
  (DebuggerMessageFlag != copy.DebuggerMessageFlag) ||
  (MaxCalculationModelTime != copy.MaxCalculationModelTime ||
+ (FractionalModelTime != copy.FractionalModelTime) ||
  (UseIndTimeStepFlag != copy.UseIndTimeStepFlag));
 }
 
@@ -107,6 +109,7 @@ TProjectChannelConfig& TProjectChannelConfig::operator = (const TProjectChannelC
  MaxCalculationModelTime=copy.MaxCalculationModelTime;
 
  UseIndTimeStepFlag=copy.UseIndTimeStepFlag;
+ FractionalModelTime=copy.FractionalModelTime;
  return *this;
 }
 
@@ -545,6 +548,7 @@ bool UProject::ReadFromXmlOld(USerStorageXML &xml)
  Config.ChannelsConfig[0].DebuggerMessageFlag=xml.ReadBool("DebuggerMessageFlag",false);
  Config.ChannelsConfig[0].MaxCalculationModelTime=xml.ReadFloat("MaxCalculationModelTime", 0.0);
  Config.ChannelsConfig[0].UseIndTimeStepFlag=xml.ReadBool("UseIndTimeStepFlag", false);
+ Config.ChannelsConfig[0].FractionalModelTime=xml.ReadBool("FractionalModelTime", false);
 
 
 
@@ -570,6 +574,7 @@ bool UProject::ReadFromXmlOld(USerStorageXML &xml)
   Config.ChannelsConfig[i].DebuggerMessageFlag=xml.ReadBool(std::string("DebuggerMessageFlag_")+RDK::sntoa(i),false);
   Config.ChannelsConfig[i].MaxCalculationModelTime=xml.ReadFloat(std::string("MaxCalculationModelTime_")+RDK::sntoa(i), 0.0);
   Config.ChannelsConfig[i].UseIndTimeStepFlag=xml.ReadBool(std::string("UseIndTimeStepFlag")+RDK::sntoa(i), false);
+  Config.ChannelsConfig[i].FractionalModelTime=xml.ReadBool(std::string("FractionalModelTime_")+RDK::sntoa(i), false);
  }
 
  // TODO: Реализовать загрузку описания
@@ -663,6 +668,7 @@ bool UProject::ReadFromXmlNew(USerStorageXML &xml)
   Config.ChannelsConfig[0].DebuggerMessageFlag=false;
   Config.ChannelsConfig[0].MaxCalculationModelTime=0.0;
   Config.ChannelsConfig[0].UseIndTimeStepFlag=false;
+  Config.ChannelsConfig[0].FractionalModelTime=false;
  }
  else
  for(int i=0;i<num_engines;i++)
@@ -688,6 +694,7 @@ bool UProject::ReadFromXmlNew(USerStorageXML &xml)
   Config.ChannelsConfig[i].DebuggerMessageFlag=xml.ReadBool("DebuggerMessageFlag",false);
   Config.ChannelsConfig[i].MaxCalculationModelTime=xml.ReadFloat("MaxCalculationModelTime", 0.0);
   Config.ChannelsConfig[i].UseIndTimeStepFlag=xml.ReadBool("UseIndTimeStepFlag", false);
+  Config.ChannelsConfig[i].FractionalModelTime=xml.ReadBool("FractionalModelTime", false);
   xml.SelectUp();
  }
  return true;
@@ -808,6 +815,7 @@ bool UProject::WriteToXmlOld(USerStorageXML &xml)
    xml.WriteBool("DebuggerMessageFlag",channel_config.DebuggerMessageFlag);
    xml.WriteFloat("MaxCalculationModelTime",channel_config.MaxCalculationModelTime);
    xml.WriteBool("UseIndTimeStepFlag",channel_config.UseIndTimeStepFlag);
+   if(channel_config.FractionalModelTime) xml.WriteBool("FractionalModelTime",channel_config.FractionalModelTime);
   }
   else
   {
@@ -830,6 +838,7 @@ bool UProject::WriteToXmlOld(USerStorageXML &xml)
    xml.WriteBool(std::string("DebuggerMessageFlag_")+suffix,channel_config.DebuggerMessageFlag);
    xml.WriteFloat("MaxCalculationModelTime_"+suffix,channel_config.MaxCalculationModelTime);
    xml.WriteBool(std::string("UseIndTimeStepFlag_")+suffix,channel_config.UseIndTimeStepFlag);
+   if(channel_config.FractionalModelTime) xml.WriteBool(std::string("FractionalModelTime_")+suffix,channel_config.FractionalModelTime);
   }
  }
 
@@ -975,6 +984,7 @@ bool UProject::WriteToXmlNew(USerStorageXML &xml)
   xml.WriteBool("DebuggerMessageFlag",channel_config.DebuggerMessageFlag);
   xml.WriteFloat("MaxCalculationModelTime",channel_config.MaxCalculationModelTime);
   xml.WriteBool("UseIndTimeStepFlag",channel_config.UseIndTimeStepFlag);
+  if(channel_config.FractionalModelTime) xml.WriteBool("FractionalModelTime",channel_config.FractionalModelTime);
 
   xml.SelectUp();
  }
