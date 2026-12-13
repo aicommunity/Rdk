@@ -40,6 +40,7 @@
 #include <QShortcut>
 #include <QLineEdit>
 #include <QToolTip>
+#include <QLocale>
 #include <QCursor>
 #include <QAbstractItemView>
 #include <QListView>
@@ -83,6 +84,30 @@ constexpr int kFavRoleComponent = Qt::UserRole + 2;
 constexpr int kPropRoleIsGroup = Qt::UserRole + 3;
 constexpr int kMinNameColumnWidth = 120;
 constexpr int kMinEditorWidth = 120;
+
+void setPropertyHelp(QTreeWidgetItem* item, RDK::UContainerDescription* description,
+                     const std::string& name)
+{
+    if(!description)
+        return;
+    const auto& properties = description->GetProperties();
+    const auto found = properties.find(name);
+    if(found == properties.end())
+        return;
+    const auto& info = found->second;
+    const auto title = QString::fromStdString(info.Header).trimmed().toHtmlEscaped();
+    auto body = QString::fromStdString(info.Description).trimmed().toHtmlEscaped();
+    if(title.isEmpty() && body.isEmpty())
+        return;
+    body.replace('\n', QStringLiteral("<br>"));
+    const QString key = QString::fromStdString(name).toHtmlEscaped();
+    QString help = QStringLiteral("<b>") + key + QStringLiteral("</b>");
+    if(!title.isEmpty() && title!=key)
+        help += QStringLiteral(" — ") + title;
+    if(!body.isEmpty())
+        help += QStringLiteral("<br>");
+    item->setToolTip(0, QStringLiteral("<qt>") + help + body + QStringLiteral("</qt>"));
+}
 
 QTreeWidgetItem* propertyItemFromIndex(QTreeWidget* tree, const QModelIndex& index)
 {
@@ -1529,6 +1554,7 @@ void UComponentsListWidgetModern::reloadPropertys(bool forceReload)
                 QTreeWidgetItem* parametersItem = new QTreeWidgetItem(ui->treeWidgetParameters);
                 QString parameterName = QString::fromLocal8Bit(i->first.c_str());
                 parametersItem->setText(0, parameterName);
+                setPropertyHelp(parametersItem, class_desc.Get(), i->first);
                 cont->GetPropertyValue(i->first, buffer);
                 if(RDK::IsMatrixPropertyTypeName(i->second.Property->GetLanguageType().name()))
                     buffer = RDK::NormalizeMatrixPropertyText(buffer);
@@ -1553,6 +1579,7 @@ void UComponentsListWidgetModern::reloadPropertys(bool forceReload)
                 QTreeWidgetItem* stateItem = new QTreeWidgetItem(ui->treeWidgetState);
                 QString stateName = QString::fromLocal8Bit(i->first.c_str());
                 stateItem->setText(0, stateName);
+                setPropertyHelp(stateItem, class_desc.Get(), i->first);
                 cont->GetPropertyValue(i->first, buffer);
                 if(RDK::IsMatrixPropertyTypeName(i->second.Property->GetLanguageType().name()))
                     buffer = RDK::NormalizeMatrixPropertyText(buffer);
@@ -1573,6 +1600,7 @@ void UComponentsListWidgetModern::reloadPropertys(bool forceReload)
                 QTreeWidgetItem* inputItem = new QTreeWidgetItem(ui->treeWidgetInputs);
                 QString inputName = QString::fromLocal8Bit(i->first.c_str());
                 inputItem->setText(0, inputName);
+                setPropertyHelp(inputItem, class_desc.Get(), i->first);
                 cont->GetPropertyValue(i->first, buffer);
                 if(RDK::IsMatrixPropertyTypeName(i->second.Property->GetLanguageType().name()))
                     buffer = RDK::NormalizeMatrixPropertyText(buffer);
@@ -1594,6 +1622,7 @@ void UComponentsListWidgetModern::reloadPropertys(bool forceReload)
                 QTreeWidgetItem* outputItem = new QTreeWidgetItem(ui->treeWidgetOutputs);
                 QString outputName = QString::fromLocal8Bit(i->first.c_str());
                 outputItem->setText(0, outputName);
+                setPropertyHelp(outputItem, class_desc.Get(), i->first);
                 cont->GetPropertyValue(i->first, buffer);
                 if(RDK::IsMatrixPropertyTypeName(i->second.Property->GetLanguageType().name()))
                     buffer = RDK::NormalizeMatrixPropertyText(buffer);
@@ -3051,6 +3080,7 @@ void UComponentsListWidgetModern::fillUnifiedPropertyTree(RDK::UContainer* cont,
 
         auto* item = new QTreeWidgetItem(parent);
         item->setText(0, propName);
+        setPropertyHelp(item, class_desc, i->first);
         item->setData(0, kFavRoleProp, propName);
         item->setData(0, kFavRoleComponent, targetComponent);
         item->setData(0, kFavRoleDisplayPath,
@@ -3586,9 +3616,11 @@ bool UComponentsListWidgetModern::applyPropertyValueFromEditor(QTreeWidgetItem* 
 
     if(!commitPropertyValue(comp, prop, commitValue))
     {
-        QToolTip::showText(QCursor::pos(),
-                           tr("Failed to apply property value"),
-                           this);
+        const QString message = QLocale::system().language()==QLocale::Russian
+            ? tr("Не удалось применить значение свойства %1. Проверьте ввод.")
+            : tr("Could not apply the value of %1. Check the input.");
+        QToolTip::showText(QCursor::pos(), QStringLiteral("<qt>")
+                           + message.arg(prop).toHtmlEscaped() + QStringLiteral("</qt>"), this);
         return false;
     }
 
