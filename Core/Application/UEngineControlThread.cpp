@@ -227,17 +227,27 @@ void UEngineControlThread::AAfterCalculate(void)
 
 void UEngineControlThread::Calculate(void)
 {
-  if(CalculateMode == 2)
+  calculate(false);
+}
+
+bool UEngineControlThread::CalculateModelStep()
+{
+  return calculate(true);
+}
+
+bool UEngineControlThread::calculate(bool modelStep)
+{
+  if(!modelStep && CalculateMode == 2)
   {
    if(CalcEnable->wait(30) == false)
-	return;
+	return false;
 
    CalcEnable->reset();
   }
 
   if(CalculationNotInProgress->wait(30) == false)
   {
-   return;
+   return false;
   }
   CalculationNotInProgress->reset();
   // Restore the event on early returns and when a callback throws. On the
@@ -255,18 +265,21 @@ void UEngineControlThread::Calculate(void)
   // Recheck after publishing the busy state so pause either observes this
   // calculation or cancels it. StepChannel may explicitly step a paused model.
   if(!IsCalcStarted() && boost::this_thread::get_id()==Thread.get_id())
-   return;
+   return false;
 
   double diff=(RDK::GetVariantLocalTime()-RealLastCalculationTime)*86400*1000.0;
   int wait_diff=(MinInterstepsInterval>1)?MinInterstepsInterval:1;
-  if(diff<wait_diff)
+  if(!modelStep && diff<wait_diff)
   {
    completion.signal();
    Sleep(int(static_cast<int>(wait_diff)-diff));
-   return;
+   return false;
   }
   // Взяли блокировку канала т.к. дальше будет много обращений в ядро
   UELockPtr<UContainer> model=GetModelLock(EngineIndex);
+  auto environment = modelStep ? GetEnvironment(EngineIndex) : UEPtr<UEnvironment>();
+  if(modelStep && (!model || !environment || environment->IsCalcFinished()))
+   return false;
 
   int use_controllers_mode=EngineControl->GetUseControllersMode();
   if(use_controllers_mode == 1)
@@ -285,7 +298,14 @@ void UEngineControlThread::Calculate(void)
   CalculationTime=current_time;
   MModel_SetDoubleSourceTime(EngineIndex,current_time);
 
-  if(CalculateMode == 1)
+  bool advanced = false;
+  if(modelStep)
+  {
+   const auto before = environment->GetTime().GetTime();
+   const bool calculated = environment->CalculateModelStep();
+   advanced = calculated && environment->GetTime().GetTime() != before;
+  }
+  else if(CalculateMode == 1)
   {
    MEnv_RTCalculate(EngineIndex);
   }
@@ -307,6 +327,7 @@ void UEngineControlThread::Calculate(void)
   completion.signal();
   Profiler->CalculateCore();
   LastFullStepDuration=int(MModel_GetFullStepDuration(EngineIndex,0));
+  return advanced;
 }
 
 void UEngineControlThread::Execute(void)
