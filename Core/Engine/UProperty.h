@@ -827,6 +827,8 @@ void DetachFrom(void)
   UGenericMutexExclusiveLocker locker(this->Mutex);
   IsConnectedFlag=false;
   CachedConnectedOutput = 0; // Clear cache
+  ConnectedOutputs.clear();
+  ExternalDataSource = nullptr;
   UVBaseDataProperty<T>::DetachFrom();
   return;
  }
@@ -834,10 +836,22 @@ void DetachFrom(void)
  // No mutex: original logic
  IsConnectedFlag=false;
  CachedConnectedOutput = 0; // Clear cache
+ ConnectedOutputs.clear();
+ ExternalDataSource = nullptr;
  UVBaseDataProperty<T>::DetachFrom();
 }
 
 // Метод возвращает число указателей
+bool CanInspectDataSources(void) const override { return true; }
+bool UsesExternalDataSource(void) const override { return ExternalDataSource != nullptr; }
+std::vector<const UIProperty*> GetDataSources(void) const override
+{
+ // Match GetData's precedence. Do not read data or populate the lazy cache.
+ if(ExternalDataSource) return {ExternalDataSource};
+ if(!IsConnectedFlag) return {};
+ return std::vector<const UIProperty*>(ConnectedOutputs.begin(), ConnectedOutputs.end());
+}
+
 int GetNumPointers(void) const
 {
  return int(ConnectedOutputs.size());
@@ -857,6 +871,11 @@ bool SetPointer(int index, UIPropertyOutput* property)
 /// Возвращает указатель на указатель
 bool ResetPointer(int index, UIPropertyOutput* property)
 {
+ if(index==-1 && property==nullptr)
+ {
+  DetachFrom();
+  return true;
+ }
  if(!ConnectedOutputs.empty() && ConnectedOutputs[0] == property)
  {
   IsConnectedFlag=false;
@@ -1112,6 +1131,11 @@ bool SetPointer(int index, UIPropertyOutput* property)
 /// Возвращает указатель на указатель
 bool ResetPointer(int index, UIPropertyOutput* property)
 {
+ if(index==-1 && property==nullptr)
+ {
+  this->DetachFrom();
+  return true;
+ }
  // Thread-safe path: use exclusive lock if mutex exists
  if (this->Mutex)
  {
