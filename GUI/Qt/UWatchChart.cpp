@@ -160,6 +160,11 @@ void UWatchChart::applyTheme()
     QBrush labelBrush(styleManager->getChartLabelColor());
     axisX->setLabelsBrush(labelBrush);
     axisY->setLabelsBrush(labelBrush);
+    const QBrush titleBrush(styleManager->getChartTitleColor());
+    axisX->setTitleBrush(titleBrush);
+    axisY->setTitleBrush(titleBrush);
+    if (chart->legend())
+        chart->legend()->setLabelBrush(titleBrush);
     
     // Применяем цвета сетки
     axisX->setGridLineColor(styleManager->getChartGridColor());
