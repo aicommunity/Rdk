@@ -114,8 +114,7 @@ ULongTime UTimeControl::GetSourceCurrentLocalTimeMs(void) const
 // Устанавливает текущее время модели
 bool UTimeControl::SetTime(ULongTime value)
 {
- if(Time == value)
-  return true;
+ Phase=PhaseRate=0;
 
  Time=value;
  DoubleTime=Time/1000000.0;
@@ -125,14 +124,36 @@ bool UTimeControl::SetTime(ULongTime value)
 // Увеличивает время модели на заданную величину
 bool UTimeControl::IncreaseModelTime(ULongTime value)
 {
- return SetTime(UTimeControl::GetTime()+value);
+ if(!Phase) return SetTime(Time+value);
+ Time+=value;
+ DoubleTime=(Time+double(Phase)/PhaseRate)/1000000.0;
+ return true;
 }
 
 // Увеличивает время модели на заданную величину при заданном шаге вычислений
 // в тысячных долях секунды
 bool UTimeControl::IncreaseModelTimeByStep(ULongTime step)
 {
- return IncreaseModelTime(1000000/step);
+ if(!step) return false;
+ if(!FractionalModelTime) return IncreaseModelTime(1000000/step);
+ // Model frequency is UTime (32 bits). Rebase the fraction on a rate
+ // change, rounding only once at the transition.
+ if(step>0xffffffffULL) return false;
+ if(PhaseRate && PhaseRate!=step)
+  Phase=(Phase*step+PhaseRate/2)/PhaseRate;
+ PhaseRate=step;
+ Phase+=1000000;
+ Time+=Phase/step;
+ Phase%=step;
+ DoubleTime=(Time+double(Phase)/step)/1000000.0;
+ return true;
+}
+
+void UTimeControl::SetFractionalModelTime(bool enabled)
+{
+ if(FractionalModelTime==enabled) return;
+ FractionalModelTime=enabled;
+ SetTime(Time);
 }
 
 // Возвращает реальное время

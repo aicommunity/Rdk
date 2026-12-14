@@ -14,6 +14,7 @@ See file license.txt for more information
 
 #include "UComponent.h"
 #include "UProperty.h"
+#include "UPropertyText.h"
 #include "UStorage.h"
 #include "UEnvironment.h"
 #include "UComponentDescription.h"
@@ -453,24 +454,7 @@ void UComponent::SetProperty(const NameT &name, UEPtr<UVariableData> values)
 
 void UComponent::SetPropertyValue(const NameT &name, const std::string &values)
 {
- USerStorageXML data;
- UEPtr<UIProperty> property=FindProperty(name);
-
- if(property)
- {
-  if(values.size()>0 && values[0]=='<')
-  {
-   data.Load(values,"");
-   data.RenameNode(property->GetName());
-   property->Load(&data,true);
-  }
-  else
-  {
-   property->Save(&data,true);
-   data.SetNodeText(values);
-   property->Load(&data,true);
-  }
- }
+ detail::ApplyPropertyText(*this,name,values);
 }
 
 void UComponent::NotifyPropertyUpdated(const NameT &name)

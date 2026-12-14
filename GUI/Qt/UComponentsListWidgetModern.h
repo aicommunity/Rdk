@@ -30,6 +30,7 @@ class UContainerDescription;
 #include <QVector>
 #include <QStringList>
 #include <QPointer>
+#include <QPoint>
 
 class UPropertyXMLWidget;
 
@@ -107,6 +108,7 @@ public:
 
     /// Возвращает полное имя выбранного компонента
     QString getSelectedComponentLongName();
+    bool hasSelectedComponent() const;
 
     /// открывает определенную вкладку tabWidgetComponentInfo
     ///
@@ -266,6 +268,7 @@ private:
     QString propertyComponentForItem(QTreeWidgetItem* item) const;
     QString propertyNameForItem(QTreeWidgetItem* item) const;
     QTreeWidget* currentPropertyTree() const;
+    void refreshVisibleScalarProperties();
     QTreeWidgetItem* currentPropertyItem() const;
 
     void updatePropertyItemDisplay(QTreeWidgetItem* item, const QString& rawValue);
@@ -329,6 +332,8 @@ private:
                                  RDK::UContainerDescription* class_desc);
 
     bool m_syncingColumnWidths = false;
+    QPoint m_propertyDragPressPos;
+    bool m_propertyDragArmed = false;
 
     QAction* m_actionEditProperty = nullptr;
     QAction* m_actionShowPropertyXml = nullptr;
@@ -360,6 +365,7 @@ private:
 
     void rebuildTreeFromSnapshot(const NMSDK::UGuiSnapshotPtr &snapshot);
     bool applyFilter(QTreeWidgetItem *item);
+    void applyPropertyTreeFilter();
     void restoreTreeSelection(const QString& oldRootItem, const QString& oldSelectedItem);
     void schedulePropertyReloadRetry();
     void scheduleTreeRebuildRetry();

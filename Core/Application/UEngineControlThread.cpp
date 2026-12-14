@@ -216,7 +216,9 @@ void UEngineControlThread::AfterCalculate(void)
  GetEngineControl()->AddMetadata(EngineIndex, GetEngineControl()->GetEngineThread(EngineIndex)->GetLastCalculationServerTimeStamp());
  AAfterCalculate();
  if(GetEnvironmentLock(EngineIndex)->IsCalcFinished())
-  GetEngineControl()->PauseChannel(EngineIndex);
+  // Calculate() publishes CalculationNotInProgress only after this callback.
+  // Stop this channel locally. External callers still wait for the real event.
+  Pause();
 }
 
 void UEngineControlThread::AAfterCalculate(void)
@@ -225,39 +227,59 @@ void UEngineControlThread::AAfterCalculate(void)
 
 void UEngineControlThread::Calculate(void)
 {
-  if(CalculateMode == 2)
+  calculate(false);
+}
+
+bool UEngineControlThread::CalculateModelStep()
+{
+  return calculate(true);
+}
+
+bool UEngineControlThread::calculate(bool modelStep)
+{
+  if(!modelStep && CalculateMode == 2)
   {
    if(CalcEnable->wait(30) == false)
-	return;
+	return false;
 
    CalcEnable->reset();
   }
 
   if(CalculationNotInProgress->wait(30) == false)
   {
-   return;
+   return false;
   }
   CalculationNotInProgress->reset();
+  // Restore the event on early returns and when a callback throws. On the
+  // normal path keep the publication point after the last controller sample.
+  struct Completion {
+   UGenericEvent *event;
+   void signal() {
+    event->set();
+    event=nullptr;
+   }
+   ~Completion() { if(event) event->set(); }
+  } completion{CalculationNotInProgress};
 
+  // Pause can return between Execute's wake-up and the start of this step.
+  // Recheck after publishing the busy state so pause either observes this
+  // calculation or cancels it. StepChannel may explicitly step a paused model.
+  if(!IsCalcStarted() && boost::this_thread::get_id()==Thread.get_id())
+   return false;
 
   double diff=(RDK::GetVariantLocalTime()-RealLastCalculationTime)*86400*1000.0;
   int wait_diff=(MinInterstepsInterval>1)?MinInterstepsInterval:1;
-  if(diff<wait_diff)
+  if(!modelStep && diff<wait_diff)
   {
-   CalculationNotInProgress->set();
+   completion.signal();
    Sleep(int(static_cast<int>(wait_diff)-diff));
-   return;
+   return false;
   }
-/*
-  if(CalculateMode == 3 && MinInterstepsInterval == UTime(0) && diff<1)
-  {
-   CalculationNotInProgress->set();
-   Sleep(1);
-   return;
-  }*/
-
   // Взяли блокировку канала т.к. дальше будет много обращений в ядро
   UELockPtr<UContainer> model=GetModelLock(EngineIndex);
+  auto environment = modelStep ? GetEnvironment(EngineIndex) : UEPtr<UEnvironment>();
+  if(modelStep && (!model || !environment || environment->IsCalcFinished()))
+   return false;
 
   int use_controllers_mode=EngineControl->GetUseControllersMode();
   if(use_controllers_mode == 1)
@@ -276,7 +298,14 @@ void UEngineControlThread::Calculate(void)
   CalculationTime=current_time;
   MModel_SetDoubleSourceTime(EngineIndex,current_time);
 
-  if(CalculateMode == 1)
+  bool advanced = false;
+  if(modelStep)
+  {
+   const auto before = environment->GetTime().GetTime();
+   const bool calculated = environment->CalculateModelStep();
+   advanced = calculated && environment->GetTime().GetTime() != before;
+  }
+  else if(CalculateMode == 1)
   {
    MEnv_RTCalculate(EngineIndex);
   }
@@ -295,9 +324,10 @@ void UEngineControlThread::Calculate(void)
 //  ServerLastCalculationTime=current_time;
   if(use_controllers_mode == 1)
    RDK::UIControllerStorage::AfterCalculate(EngineIndex);
-  CalculationNotInProgress->set();
+  completion.signal();
   Profiler->CalculateCore();
   LastFullStepDuration=int(MModel_GetFullStepDuration(EngineIndex,0));
+  return advanced;
 }
 
 void UEngineControlThread::Execute(void)

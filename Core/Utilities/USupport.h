@@ -24,6 +24,10 @@ See file license.txt for more information
 #include <cstring>
 #include <cstdlib>
 #include <clocale>
+#include <charconv>
+#include <cmath>
+#include <type_traits>
+#include <cctype>
 #include <cwchar>
 #include "UPtr.h"
 
@@ -150,35 +154,78 @@ inline void NormalizeDecimalSeparatorsInPlace(std::wstring &text)
  }
 }
 
-/// Parse float with C numeric rules ('.' decimal), independent of process locale.
-inline double ParseFloatLocaleIndependent(const char *text)
+// Input has already been normalized. No change to the process locale.
+inline bool ParseFloatToken(const char *&first, const char *last, double &value)
 {
- if(!text || !*text)
-  return 0.0;
- std::string normalized(text);
- NormalizeDecimalSeparatorsInPlace(normalized);
-
- const char *previous = std::setlocale(LC_NUMERIC, nullptr);
- const std::string previousLocale = previous ? previous : "C";
- std::setlocale(LC_NUMERIC, "C");
- const double value = std::strtod(normalized.c_str(), nullptr);
- std::setlocale(LC_NUMERIC, previousLocale.c_str());
- return value;
+ const char *start = first;
+ if(start != last && *start == '+')
+ {
+  ++start;
+  if(start == last || *start == '-' || *start == '+') return false;
+ }
+ double parsed = 0;
+ const auto result = std::from_chars(start, last, parsed);
+ if(result.ec != std::errc() ||
+    (result.ptr != last && !std::isspace(static_cast<unsigned char>(*result.ptr))))
+  return false;
+ first = result.ptr;
+ value = parsed;
+ return true;
 }
 
-inline double ParseFloatLocaleIndependent(const wchar_t *text)
+template<class Char>
+inline double ParseFloatLocaleIndependent(const Char *text, double fallback = 0.0)
 {
- if(!text || !*text)
-  return 0.0;
- std::wstring normalized(text);
- NormalizeDecimalSeparatorsInPlace(normalized);
+ if(!text) return fallback;
+ std::string normalized;
+ for(; *text; ++text)
+ {
+  if(static_cast<unsigned>(*text) > 127) return fallback;
+  normalized += *text == ',' ? '.' : static_cast<char>(*text);
+ }
+ const char *first = normalized.data(), *last = first + normalized.size();
+ while(first != last && std::isspace(static_cast<unsigned char>(*first))) ++first;
+ double value;
+ if(!ParseFloatToken(first, last, value)) return fallback;
+ while(first != last && std::isspace(static_cast<unsigned char>(*first))) ++first;
+ return first == last ? value : fallback;
+}
 
- const char *previous = std::setlocale(LC_NUMERIC, nullptr);
- const std::string previousLocale = previous ? previous : "C";
- std::setlocale(LC_NUMERIC, "C");
- const double value = std::wcstod(normalized.c_str(), nullptr);
- std::setlocale(LC_NUMERIC, previousLocale.c_str());
- return value;
+// Parse the exact destination type. Commit the result only after the last
+// token has been validated. Avoid changing the process-wide locale.
+template<class T>
+inline bool ParseXmlNumberToken(const char *&p, const char *end, T &value)
+{
+ while(p != end && std::isspace(static_cast<unsigned char>(*p))) ++p;
+ if(p == end) return false;
+ if(*p == '+')
+ {
+  ++p;
+  if(p == end || *p == '-' || *p == '+') return false;
+ }
+ std::conditional_t<std::is_same_v<T,bool>, int, T> temp{};
+ auto result = std::from_chars(p, end, temp);
+ if(result.ec != std::errc() ||
+    (result.ptr != end && !std::isspace(static_cast<unsigned char>(*result.ptr))))
+  return false;
+ if constexpr (std::is_floating_point_v<T>)
+    if(!std::isfinite(temp)) return false;
+  value = static_cast<T>(temp);
+ p = result.ptr;
+ return true;
+}
+
+template<class T>
+inline bool ParseXmlNumber(std::string text, T &value)
+{
+ if constexpr (std::is_floating_point_v<T>) NormalizeDecimalSeparatorsInPlace(text);
+ const char *p = text.data(), *end = p + text.size();
+ T parsed{};
+ if(!ParseXmlNumberToken(p,end,parsed)) return false;
+ while(p != end && std::isspace(static_cast<unsigned char>(*p))) ++p;
+ if(p != end) return false;
+ value = parsed;
+ return true;
 }
 
 /// Trim legacy matrix node text (leading/trailing whitespace) before parse.
@@ -643,26 +690,6 @@ wstring wntohex(NumT n, int digs)
 template<typename CharT>
 double atof(const std::basic_string<CharT> &str)
 {
- if(str.empty())
-  return 0.0;
- std::string normalized;
- normalized.reserve(str.size());
- for(CharT ch : str)
- {
-  if(ch == CharT(','))
-   normalized.push_back('.');
-  else
-   normalized.push_back(static_cast<char>(ch));
- }
- return ParseFloatLocaleIndependent(normalized.c_str());
-}
-
-// Специализация для wstring
-template<>
-inline double atof<wchar_t>(const std::basic_string<wchar_t> &str)
-{
- if(str.empty())
-  return 0.0;
  return ParseFloatLocaleIndependent(str.c_str());
 }
 

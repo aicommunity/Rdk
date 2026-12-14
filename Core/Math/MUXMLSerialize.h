@@ -34,6 +34,9 @@ USerStorageXML& operator << (USerStorageXML& storage, const MVector<T,Rows> &dat
  storage.SetNodeAttribute("Type",std::string("MVector<")+typeid(T).name()+">");
  storage.SetNodeAttribute("Size",sntoa(Rows));
  std::stringstream stream;
+ stream.imbue(std::locale::classic());
+ if constexpr (std::is_floating_point_v<T>)
+  stream.precision(std::numeric_limits<T>::max_digits10);
 
  for(unsigned i=0;i<Rows;i++)
  {
@@ -47,15 +50,38 @@ USerStorageXML& operator << (USerStorageXML& storage, const MVector<T,Rows> &dat
  return storage;
 }
 
+template<class T>
+inline constexpr bool XmlNumericMatrixElement = std::is_arithmetic_v<T> && !std::is_same_v<T,char> && !std::is_same_v<T,unsigned char> && !std::is_same_v<T,signed char>;
+
+template<typename T, unsigned Rows>
+std::enable_if_t<XmlNumericMatrixElement<T>,bool> ReadPropertyXml (USerStorageXML& storage, MVector<T,Rows> &data)
+{
+ std::vector<T> values;
+ if(!ReadXmlNumbers(storage,Rows,values)) return false;
+ for(unsigned i=0;i<Rows;++i) data.Data[i][0]=values[i];
+ return true;
+}
+
 template<typename T, unsigned Rows>
 USerStorageXML& operator >> (USerStorageXML& storage, MVector<T,Rows> &data)
 {
-// std::string rvalue=storage.GetNodeText();
- std::stringstream stream(storage.GetNodeText().c_str());
+ if constexpr (XmlNumericMatrixElement<T>)
+ {
+  ReadPropertyXml(storage,data);
+ }
+ else
+ {
+ std::string text=storage.GetNodeText();
+ if constexpr (std::is_floating_point_v<T>)
+  NormalizeDecimalSeparatorsInPlace(text);
+ std::stringstream stream(text);
+ stream.imbue(std::locale::classic());
 
  for(unsigned i=0;i<Rows;i++)
   stream>>data.Data[i][0];
 
+ return storage;
+ }
  return storage;
 }
 
@@ -64,6 +90,9 @@ template<typename T, unsigned Rows, unsigned Cols>
 USerStorageXML& operator << (USerStorageXML& storage, const MMatrix<T,Rows,Cols> &data)
 {
  std::stringstream stream;
+ stream.imbue(std::locale::classic());
+ if constexpr (std::is_floating_point_v<T>)
+  stream.precision(std::numeric_limits<T>::max_digits10);
  storage.SetNodeAttribute("Type",std::string("MMatrix<")+typeid(T).name()+">");
  storage.SetNodeAttribute("Rows",sntoa(Rows));
  storage.SetNodeAttribute("Cols",sntoa(Cols));
@@ -81,11 +110,30 @@ USerStorageXML& operator << (USerStorageXML& storage, const MMatrix<T,Rows,Cols>
 }
 
 template<typename T, unsigned Rows, unsigned Cols>
+std::enable_if_t<XmlNumericMatrixElement<T>,bool> ReadPropertyXml (USerStorageXML& storage, MMatrix<T,Rows,Cols> &data)
+{
+ std::vector<T> values;
+ if(!ReadXmlNumbers(storage,Rows*Cols,values)) return false;
+ for(unsigned i=0;i<Rows;++i)
+  for(unsigned j=0;j<Cols;++j) data.Data[i][j]=values[i*Cols+j];
+ return true;
+}
+
+template<typename T, unsigned Rows, unsigned Cols>
 USerStorageXML& operator >> (USerStorageXML& storage, MMatrix<T,Rows,Cols> &data)
 {
+ if constexpr (XmlNumericMatrixElement<T>)
+ {
+  ReadPropertyXml(storage,data);
+ }
+ else
+ {
  std::string text=storage.GetNodeText();
  MatrixNodeTextTrimInPlace(text);
+ if constexpr (std::is_floating_point_v<T>)
+  NormalizeDecimalSeparatorsInPlace(text);
  std::stringstream stream(text);
+ stream.imbue(std::locale::classic());
 
  for(unsigned i=0;i<Rows;i++)
  {
@@ -96,6 +144,8 @@ USerStorageXML& operator >> (USerStorageXML& storage, MMatrix<T,Rows,Cols> &data
  }
 
  return storage;
+ }
+ return storage;
 }
 
 
@@ -104,6 +154,9 @@ template<typename T>
 USerStorageXML& operator << (USerStorageXML& storage, const MDVector<T> &data)
 {
  std::stringstream stream;
+ stream.imbue(std::locale::classic());
+ if constexpr (std::is_floating_point_v<T>)
+  stream.precision(std::numeric_limits<T>::max_digits10);
 
  storage.SetNodeAttribute("Type",std::string("MDVector<")+typeid(T).name()+">");
  int size=data.GetSize();
@@ -121,8 +174,26 @@ USerStorageXML& operator << (USerStorageXML& storage, const MDVector<T> &data)
 }
 
 template<typename T>
+std::enable_if_t<XmlNumericMatrixElement<T>,bool> ReadPropertyXml (USerStorageXML& storage, MDVector<T> &data)
+{
+ std::vector<T> values;
+ int count=0;
+ if(!ParseXmlNumber(storage.GetNodeAttribute("Size"),count) ||
+    !ReadXmlNumbers(storage,count,values)) return false;
+ data.Resize(count);
+ for(int i=0;i<count;++i) data.Data[i]=values[i];
+ return true;
+}
+
+template<typename T>
 USerStorageXML& operator >> (USerStorageXML& storage, MDVector<T> &data)
 {
+ if constexpr (XmlNumericMatrixElement<T>)
+ {
+  ReadPropertyXml(storage,data);
+ }
+ else
+ {
  if(storage.GetNodeAttribute("Type") == "std::vector")
  {
   int size=0;
@@ -152,12 +223,17 @@ USerStorageXML& operator >> (USerStorageXML& storage, MDVector<T> &data)
 
   if(size>0)
   {
-//   std::string rvalue=storage.GetNodeText();
-   std::stringstream stream(storage.GetNodeText().c_str());
+   std::string text=storage.GetNodeText();
+   if constexpr (std::is_floating_point_v<T>)
+    NormalizeDecimalSeparatorsInPlace(text);
+   std::stringstream stream(text);
+   stream.imbue(std::locale::classic());
 
    for(int i=0;i<data.GetRows();i++)
 	stream>>data.Data[i];
   }
+ }
+ return storage;
  }
  return storage;
 }
@@ -173,6 +249,9 @@ USerStorageXML& operator << (USerStorageXML& storage, const MDMatrix<T> &data)
  storage.SetNodeAttribute("Cols",sntoa(cols));
 
  std::stringstream stream;
+ stream.imbue(std::locale::classic());
+ if constexpr (std::is_floating_point_v<T>)
+  stream.precision(std::numeric_limits<T>::max_digits10);
 
  for(int i=0;i<rows;i++)
  {
@@ -187,8 +266,28 @@ USerStorageXML& operator << (USerStorageXML& storage, const MDMatrix<T> &data)
 }
 
 template<typename T>
+std::enable_if_t<XmlNumericMatrixElement<T>,bool> ReadPropertyXml (USerStorageXML& storage, MDMatrix<T> &data)
+{
+ std::vector<T> values;
+ int rows=0,cols=0;
+ if(!ParseXmlNumber(storage.GetNodeAttribute("Rows"),rows) ||
+    !ParseXmlNumber(storage.GetNodeAttribute("Cols"),cols) ||
+    rows<0 || cols<0 || (cols && rows>std::numeric_limits<int>::max()/cols) ||
+    !ReadXmlNumbers(storage,rows*cols,values)) return false;
+ data.Resize(rows,cols);
+ for(int i=0;i<rows*cols;++i) data.Data[i]=values[i];
+ return true;
+}
+
+template<typename T>
 USerStorageXML& operator >> (USerStorageXML& storage, MDMatrix<T> &data)
 {
+ if constexpr (XmlNumericMatrixElement<T>)
+ {
+  ReadPropertyXml(storage,data);
+ }
+ else
+ {
  int rows=0;
  rows=RDK::atoi(storage.GetNodeAttribute("Rows"));
  int cols=0;
@@ -198,7 +297,10 @@ USerStorageXML& operator >> (USerStorageXML& storage, MDMatrix<T> &data)
 
  std::string text=storage.GetNodeText();
  MatrixNodeTextTrimInPlace(text);
+ if constexpr (std::is_floating_point_v<T>)
+  NormalizeDecimalSeparatorsInPlace(text);
  std::stringstream stream(text);
+ stream.imbue(std::locale::classic());
 
  for(int i=0;i<rows;i++)
  {
@@ -208,6 +310,8 @@ USerStorageXML& operator >> (USerStorageXML& storage, MDMatrix<T> &data)
   }
  }
 
+ return storage;
+ }
  return storage;
 }
 			/*

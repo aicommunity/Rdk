@@ -1,4 +1,5 @@
 #include "UEngineControlQt.h"
+#include <QTimerEvent>
 #ifdef QT_GUI_LIB
 #include <UVisualControllerWidget.h>
 #endif
@@ -44,29 +45,56 @@ void UEngineControlQt::StartChannel(int channel_index)
 void UEngineControlQt::PauseChannel(int channel_index)
 {
     RDK::UEngineControl::PauseChannel(channel_index);
-    switch(GetThreadMode())
-    {
-    case 0:
-        #ifdef QT_GUI_LIB
-        UVisualControllerWidget::CalculationModeFlag=false;
-        #endif
-        timer->stop();
-        break;
-
-    case 1:
-        #ifdef QT_GUI_LIB
-        UVisualControllerWidget::CalculationModeFlag=false;
-        #endif
-        timer->stop();
-        break;
-    }
+    if (GetThreadMode() == 0 || workersIdle())
+        endUpdates();
 }
 
-void UEngineControlQt::timerEvent(QTimerEvent *)
+bool UEngineControlQt::workersIdle()
 {
+    for (int i = 0; i < GetApplication()->GetNumChannels(); ++i)
+    {
+        auto *worker = GetEngineThread(i);
+        if (worker && (worker->IsCalcStarted() || !worker->WaitForCalculationComplete(0)))
+            return false;
+    }
+    return true;
+}
+
+void UEngineControlQt::endUpdates()
+{
+    timer->stop();
+#ifdef QT_GUI_LIB
+    UVisualControllerWidget::CalculationModeFlag = false;
+#endif
+}
+
+void UEngineControlQt::timerEvent(QTimerEvent *event)
+{
+ if (!timer->isActive() || event->timerId() != timer->timerId())
+     return;
  try
  {
   TimerExecute();
+  // Workers pause themselves at their time limit. Do the final refresh
+  // on the GUI thread only after the last callback has returned.
+  if (!timer->isActive())
+      return;
+  if (GetThreadMode() == 1)
+  {
+      if (!workersIdle())
+          return;
+  }
+  else
+  {
+      for (int i = 0; i < GetApplication()->GetNumChannels(); ++i)
+      {
+          auto env = RDK::GetEnvironmentLock(i);
+          if (env && !env->IsCalcFinished())
+              return;
+      }
+  }
+  endUpdates();
+  RDK::UIVisualControllerStorage::UpdateInterface(true);
  }
  catch(RDK::UException &ex)
  {
