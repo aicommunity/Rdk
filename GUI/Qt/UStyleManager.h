@@ -1,6 +1,7 @@
 #ifndef USTYLEMANAGER_H
 #define USTYLEMANAGER_H
 
+#include <QObject>
 #include <QColor>
 #include <QString>
 #include <QApplication>
@@ -18,25 +19,23 @@ class QWidget;
  * Загружает цвета из theme.json для кастомной отрисовки (QPainter)
  * и применяет .qss стили к Qt виджетам.
  */
-class UStyleManager
+class UStyleManager : public QObject
 {
+    Q_OBJECT
 public:
     static UStyleManager* instance();
     
-    // Загрузка конфигурации
-    bool loadTheme(const QString& themeJsonPath);
-    bool loadStyleSheet(const QString& qssPath);
-    void applyGlobalStyleSheet(QApplication* app);
-
     /// Sync QApplication font with the desktop UI font and polish dock/MDI titles.
     void applySystemUiFonts(QApplication* app);
     QFont titleBarFont() const;
     void applyTitleBarFont(QWidget* titleHost) const;
+
+    /// Density spacing from current UI font metrics (n * height/4, min 1).
+    static int densitySpace(int units);
     
     // Переключение темы
     bool switchTheme(const QString& themeName, QApplication* app);
     QStringList getAvailableThemes() const;
-    QString getStylesPath() const;
     
     // Получение stylesheet для виджетов
     QString getStyleSheet() const { return m_styleSheet; }
@@ -60,6 +59,7 @@ public:
     // Цвета связей (LinkItem)
     QColor getLinkColor() const { return m_linkSolid; }
     QColor getLinkTempColor() const { return m_linkDashed; }
+    QColor getLinkReverseColor() const { return m_linkReverse; }
     double getLinkWidth() const { return m_linkWidth; }
     
     // Цвета для старого виджета диаграмм (UDrawEngineImageWidget)
@@ -115,14 +115,18 @@ public:
     
     // Имя текущей темы
     QString getThemeName() const { return m_themeName; }
+
+signals:
+    void themeChanged();
     
 private:
     UStyleManager();
-    ~UStyleManager() = default;
+    ~UStyleManager() override = default;
     UStyleManager(const UStyleManager&) = delete;
     UStyleManager& operator=(const UStyleManager&) = delete;
     
     void setDefaults();
+    void applyThemeColors(const QJsonObject& root);
     QColor parseColor(const QJsonObject& obj, const QString& key, const QColor& defaultColor);
     double parseDouble(const QJsonObject& obj, const QString& key, double defaultValue);
     QVector<QColor> parseColorArray(const QJsonObject& obj, const QString& key, const QVector<QColor>& defaultColors);
@@ -150,6 +154,7 @@ private:
     // Link colors
     QColor m_linkSolid;
     QColor m_linkDashed;
+    QColor m_linkReverse;
     double m_linkWidth;
     
     // Drag colors

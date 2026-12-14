@@ -127,6 +127,7 @@ public:
 
     /// загрузка проекта извне (используется, например, пунктами меню и автозагрузкой)
     void loadProjectExternal(const QString &config_path);
+    bool openProjectFromGui(const QString& path);
 
     /// Open help window (public method for use by child widgets). Empty topic → index.
     void openHelpWindow(const QString& topic = QString());
@@ -232,12 +233,14 @@ public slots:
     void actionCopyConfig();
     void actionAutoCopyConfig();
     void actionRenameConfig();
+    void actionCopyConfigFolderPath();
     void actionExit();
     void actionConfigOptions();
     void actionCreateSaveMockLibs();
     void actionBuildMode1();
     void actionBuildMode2();
     void actionBuildMode3();
+    void updateCopyConfigFolderPathAction();
 
 
     // calculate menu
@@ -298,6 +301,9 @@ private:
 
     // Helper methods
     void createThemeMenu();
+    void createWorkspaceLayoutMenu();
+    void applyNamedWorkspace(const QString& key);
+    void captureNamedWorkspace(const QString& key);
     void updateThemeMenuState();
     void updateRecentConfigsMenu();
     void addToRecentConfigs(const QString& path);
@@ -468,6 +474,11 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
+    void runStepBatch(quint64 generation);
+    void cancelStepBatch();
+    quint64 m_stepBatchGeneration = 0;
+    unsigned m_stepsRequested = 0;
+    unsigned m_stepsExecuted = 0;
     QPoint m_componentGuiTabDragStartPos;
     int m_componentGuiTabDragIndex = -1;
     QPoint m_componentGuiWidgetDragStartPos;
