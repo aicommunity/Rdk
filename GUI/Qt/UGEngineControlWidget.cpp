@@ -8,12 +8,16 @@
 #include "UGuiShellTypes.h"
 #include "UEngineControlStripWidget.h"
 #include "UComponentGuiDockChrome.h"
+#include "UGuiWindowActivation.h"
+#include "UGuiModelSnapshot.h"
+#include "UModernDiagramWidget.h"
 
 
 #include <rdk_application.h>
 #include <QSettings>
 #include <QDebug>
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QDialog>
 #include <QHBoxLayout>
 #include <QDockWidget>
@@ -21,7 +25,10 @@
 #include <QCloseEvent>
 #include <QThread>
 #include <QFileDialog>
+#include <QFile>
 #include <QFileInfo>
+#include <QScreen>
+#include <QStatusBar>
 #include <QDir>
 #include <QMessageBox>
 #include <QTimer>
@@ -39,6 +46,8 @@
 #include <QSet>
 #include <QToolButton>
 #include <QDialog>
+#include <QClipboard>
+#include <QApplication>
 #include <QDrag>
 #include <QMimeData>
 #include <QMouseEvent>
@@ -255,6 +264,21 @@ UGEngineControlWidget::UGEngineControlWidget(QWidget *parent, RDK::UApplication 
             modernDiagram, SLOT(componentSingleClick(QString)));
     connect(propertyChanger->componentsList, SIGNAL(updateScheme(bool)),
             modernDiagram, SLOT(updateScheme(bool)));
+    connect(&NMSDK::UGuiModelSnapshot::Instance(), &NMSDK::UGuiModelSnapshot::SnapshotUpdated,
+            this, [this](NMSDK::UGuiSnapshotPtr snapshot, const QStringList& added,
+                         const QStringList& removed, const QStringList&) {
+        if (!snapshot || snapshot->ChannelIndex != Core_GetSelectedChannelIndex()
+            || !modernDiagram || !modernDiagram->isVisible() || !application->GetProjectOpenFlag())
+            return;
+        const QString scope = modernDiagram->modernDiagramWidget()->diagramScopeLongName();
+        const auto inScope = [&scope](const QString& name) {
+            const int separator = name.lastIndexOf(QLatin1Char('.'));
+            return (separator < 0 ? QString() : name.left(separator)) == scope;
+        };
+        if (std::any_of(added.cbegin(), added.cend(), inScope)
+            || std::any_of(removed.cbegin(), removed.cend(), inScope))
+            modernDiagram->updateScheme(false);
+    }, Qt::QueuedConnection);
     connect(propertyChanger->componentsList, &UComponentsListWidgetModern::openComponentGuiRequested,
             this, &UGEngineControlWidget::openComponentGuiFromScheme);
 
@@ -368,7 +392,7 @@ UGEngineControlWidget::UGEngineControlWidget(QWidget *parent, RDK::UApplication 
         syncStripLoggerExpanded();
     });
 
-    watchWindow = new UWatch(this);
+    watchWindow = new UWatch(this, application);
     watchWindow->setWindowTitle("Watch window");
     watchWindow->hide();
 
@@ -404,10 +428,12 @@ UGEngineControlWidget::UGEngineControlWidget(QWidget *parent, RDK::UApplication 
     connect(ui->actionCopyConfig, SIGNAL(triggered(bool)), this, SLOT(actionCopyConfig()));
     connect(ui->actionAutocopyConfig, SIGNAL(triggered(bool)), this, SLOT(actionAutoCopyConfig()));
     connect(ui->actionRenameConfig, SIGNAL(triggered(bool)), this, SLOT(actionRenameConfig()));
+    connect(ui->actionCopyConfigFolderPath, &QAction::triggered, this, &UGEngineControlWidget::actionCopyConfigFolderPath);
 
     connect(ui->actionConfigOptions, SIGNAL(triggered(bool)), this, SLOT(actionConfigOptions()));
 
     updateShemeClassesList();
+    updateCopyConfigFolderPathAction();
     connect(ui->actionBuildMode1,  SIGNAL(triggered(bool)), this, SLOT(actionBuildMode1()));
     connect(ui->actionBuildMode2,  SIGNAL(triggered(bool)), this, SLOT(actionBuildMode2()));
     connect(ui->actionBuildMode3,  SIGNAL(triggered(bool)), this, SLOT(actionBuildMode3()));
@@ -449,6 +475,7 @@ UGEngineControlWidget::UGEngineControlWidget(QWidget *parent, RDK::UApplication 
 
     // Theme switcher menu
     createThemeMenu();
+    createWorkspaceLayoutMenu();
     QAction* componentGuiHostAction = ui->menuWindow->addAction(tr("Component GUI Tab Host..."));
     connect(componentGuiHostAction, &QAction::triggered, this, [this]() { promptAndOpenComponentGuiTabHost(); });
     QAction* componentGuiSecondaryHostAction = ui->menuWindow->addAction(tr("Component GUI Secondary Host..."));
@@ -617,62 +644,64 @@ void UGEngineControlWidget::actionLoadConfig()
 
     if (fileName.isEmpty())
       return;
-    try
-    {
-      if(watchWindow == NULL)
-      {
-          watchWindow = new UWatch(this);
-          watchWindow->setWindowTitle("Watch window");
-      }
-
-
-      application->OpenProject(fileName.toLocal8Bit().constData());
-      UpdateInterface();
-
+     if (openProjectFromGui(fileName))
       registrySettings.setValue("LastConfigDialogDir", QFileInfo(fileName).absolutePath());
-
-      addToRecentConfigs(fileName);
-
-      /*QStringList list = configFileName.split("/");
-      list.pop_back();*/
-
-      RDK::UIVisualControllerStorage::UpdateInterface(true);
-    }
-    catch(RDK::UException& e)
-    {
-      QMessageBox::critical(this,"Error at load project", QString(e.what()), QMessageBox::Ok);
-    }
-    catch(std::exception& e)
-    {
-      QMessageBox::critical(this,"Error at load project", QString(e.what()), QMessageBox::Ok);
-    }
 }
 
 void UGEngineControlWidget::loadProjectExternal(const QString &config_path)
 {
- try
- {
-  if (watchWindow == NULL)
-  {
-      watchWindow = new UWatch(this);
-      watchWindow->setWindowTitle("Watch window");
-  }
+    openProjectFromGui(config_path);
+}
 
-  application->OpenProject(config_path.toLocal8Bit().constData());
-  UpdateInterface();
+bool UGEngineControlWidget::openProjectFromGui(const QString& path)
+{
+    QFile file(path);
+    if (!QFileInfo(file).isFile() || !file.open(QIODevice::ReadOnly))
+    {
+        const QString message = tr("Cannot read configuration: %1").arg(QDir::toNativeSeparators(path));
+        statusBar()->showMessage(message, 10000);
+        qWarning().noquote() << message;
+        return false;
+    }
+    file.close();
 
-  addToRecentConfigs(config_path);
+    RDK::TProjectLoadDiagnostics diagnostics;
+    bool loaded = false;
+    try
+    {
+        if (!watchWindow)
+        {
+            watchWindow = new UWatch(this, application);
+            watchWindow->setWindowTitle(tr("Watch window"));
+        }
+        loaded = application->OpenProject(path.toLocal8Bit().constData(), &diagnostics);
+    }
+    catch (const std::exception& error)
+    {
+        diagnostics.errors.emplace_back(error.what());
+    }
 
-  RDK::UIVisualControllerStorage::UpdateInterface(true);
- }
- catch(RDK::UException& e)
- {
-  QMessageBox::critical(this,"Error at load project", QString(e.what()), QMessageBox::Ok);
- }
- catch(std::exception& e)
- {
-  QMessageBox::critical(this,"Error at load project", QString(e.what()), QMessageBox::Ok);
- }
+    UpdateInterface();
+    RDK::UIVisualControllerStorage::UpdateInterface(true);
+    const bool projectOpen = application->GetProjectOpenFlag();
+    if (loaded && projectOpen && diagnostics.isValid
+        && diagnostics.channelsLoaded == diagnostics.channelsTotal)
+    {
+        addToRecentConfigs(path);
+        return true;
+    }
+
+    const QString message = projectOpen
+        ? tr("Configuration opened with problems (%1 of %2 channels): %3")
+              .arg(diagnostics.channelsLoaded).arg(diagnostics.channelsTotal).arg(path)
+        : tr("Could not open configuration: %1").arg(path);
+    const QString detail = diagnostics.errors.empty()
+        ? message : message + QStringLiteral(" — ") + QString::fromStdString(diagnostics.errors.front());
+    statusBar()->showMessage(detail, 15000);
+    qWarning().noquote() << message;
+    for (const auto& error : diagnostics.errors)
+        qWarning().noquote() << QString::fromStdString(error);
+    return false;
 }
 
 void UGEngineControlWidget::refreshLlmPresentationShell()
@@ -1128,15 +1157,13 @@ bool UGEngineControlWidget::llmWatchMdiFocus(int mdi_id)
     QWidget* parent = tab->parentWidget();
     if(auto* sub = qobject_cast<QMdiSubWindow*>(parent))
     {
-        sub->show();
         sub->showMaximized();
-        sub->raise();
+        UGuiWindowActivation::raiseAndActivateMdiSubWindow(ui ? ui->mdiArea : nullptr, sub);
         sub->setFocus();
     }
     else
     {
-        tab->show();
-        tab->raise();
+        UGuiWindowActivation::raiseAndActivateWidget(tab);
         tab->setFocus();
     }
     return true;
@@ -1655,7 +1682,27 @@ void UGEngineControlWidget::applyMaxCalcTime(double seconds)
 void UGEngineControlWidget::actionConfigOptions()
 {
  createConfigurationWizardWidget->restart();
- createConfigurationWizardWidget->show();
+ UGuiWindowActivation::raiseAndActivateWidget(createConfigurationWizardWidget);
+}
+
+void UGEngineControlWidget::updateCopyConfigFolderPathAction()
+{
+    if(!ui || !ui->actionCopyConfigFolderPath)
+        return;
+    const bool enabled = application && application->GetProjectOpenFlag()
+        && !application->GetProjectPath().empty();
+    ui->actionCopyConfigFolderPath->setEnabled(enabled);
+}
+
+void UGEngineControlWidget::actionCopyConfigFolderPath()
+{
+    if(!application || !application->GetProjectOpenFlag())
+        return;
+    const QString path = QDir::toNativeSeparators(
+        QString::fromLocal8Bit(application->GetProjectPath().c_str()));
+    if(path.isEmpty())
+        return;
+    QApplication::clipboard()->setText(path);
 }
 
 void UGEngineControlWidget::actionCreateSaveMockLibs()
@@ -1746,18 +1793,110 @@ void UGEngineControlWidget::actionStep()
   calcOneStepChannel(-1);
 }
 
+static bool singleThreadCalculationRunning(RDK::UApplication* application)
+{
+    // The single-thread engine is scheduled by Qt's timer, not a channel worker.
+    return application->GetEngineControl()->GetThreadMode() == 0
+        && UVisualControllerWidget::CalculationModeFlag.Get();
+}
+
 void UGEngineControlWidget::actionRunNSteps()
 {
-  bool ok;
-  QString text = QInputDialog::getText(this, tr("Run several steps"),
-                                       tr("Enter steps number: "), QLineEdit::Normal,
-                                       "", &ok);
-  unsigned int stepsCounter = text.toUInt();
-  if (ok && stepsCounter > 0)
-  {
-    for(unsigned int i = 0; i < stepsCounter; ++i)
-      application->StepChannel(-1);
-  }
+    if (!application->GetProjectOpenFlag() || m_stepsRequested)
+        return;
+    if (singleThreadCalculationRunning(application))
+    {
+        statusBar()->showMessage(tr("Pause calculation before running steps."), 8000);
+        return;
+    }
+    for (int channel = 0; channel < application->GetNumChannels(); ++channel)
+    {
+        const auto state = application->CheckCalcState(channel);
+        if (state == RDK::UEngineControl::csRunning || state == RDK::UEngineControl::csHanging)
+        {
+            statusBar()->showMessage(tr("Pause calculation before running steps."), 8000);
+            return;
+        }
+    }
+    bool accepted = false;
+    const QString text = QInputDialog::getText(this, tr("Run several steps"),
+        tr("Enter steps number: "), QLineEdit::Normal, QString(), &accepted);
+    if (!accepted || !application->GetProjectOpenFlag())
+        return;
+    bool numeric = false;
+    const unsigned count = text.toUInt(&numeric);
+    if (!numeric || count == 0)
+    {
+        statusBar()->showMessage(tr("Enter a positive integer number of steps."), 8000);
+        return;
+    }
+    m_stepsRequested = count;
+    m_stepsExecuted = 0;
+    const quint64 generation = ++m_stepBatchGeneration;
+    QTimer::singleShot(0, this, [this, generation]() { runStepBatch(generation); });
+}
+
+void UGEngineControlWidget::runStepBatch(quint64 generation)
+{
+    if (generation != m_stepBatchGeneration || !m_stepsRequested)
+        return;
+    if (!application->GetProjectOpenFlag() || singleThreadCalculationRunning(application))
+    {
+        cancelStepBatch();
+        return;
+    }
+
+    QElapsedTimer budget;
+    budget.start();
+    using StepResult = RDK::UEngineControl::ModelStepResult;
+    StepResult result = StepResult::Unavailable;
+    try
+    {
+        do
+        {
+            result = application->GetEngineControl()->StepModelChannels(-1);
+            if (generation != m_stepBatchGeneration)
+                return;
+            if (result != StepResult::Advanced)
+                break;
+            ++m_stepsExecuted;
+        } while (m_stepsExecuted < m_stepsRequested && budget.elapsed() < 8);
+    }
+    catch (const std::exception& error)
+    {
+        cancelStepBatch();
+        statusBar()->showMessage(tr("Step run failed: %1").arg(QString::fromLocal8Bit(error.what())), 15000);
+        return;
+    }
+    if (result != StepResult::Advanced)
+    {
+        m_stepsRequested = 0;
+        RDK::UIVisualControllerStorage::UpdateInterface(true);
+        const QString message = result == StepResult::TimeLimitReached
+            ? tr("Step run stopped at the model time limit after %1 steps.")
+            : tr("Step run stopped after %1 steps. No channel advanced.");
+        statusBar()->showMessage(message.arg(m_stepsExecuted), 8000);
+        return;
+    }
+    if (m_stepsExecuted == m_stepsRequested)
+    {
+        m_stepsRequested = 0;
+        RDK::UIVisualControllerStorage::UpdateInterface(true);
+        statusBar()->showMessage(tr("Step run finished: %1 model steps.").arg(m_stepsExecuted), 8000);
+        return;
+    }
+    statusBar()->showMessage(tr("Step run: %1 of %2. Use Pause to stop.").arg(m_stepsExecuted).arg(m_stepsRequested));
+    QTimer::singleShot(0, this, [this, generation]() { runStepBatch(generation); });
+}
+
+void UGEngineControlWidget::cancelStepBatch()
+{
+    if (!m_stepsRequested)
+        return;
+    ++m_stepBatchGeneration;
+    m_stepsRequested = 0;
+    RDK::UIVisualControllerStorage::UpdateInterface(true);
+    statusBar()->showMessage(tr("Step run stopped after %1 model steps.").arg(m_stepsExecuted), 8000);
 }
 
 // window menu action
@@ -1772,7 +1911,7 @@ void UGEngineControlWidget::actionImages()
     imagesWindow->resize(images->size());
     images->show();
     imagesWindow->showNormal();
-    imagesWindow->activateWindow();
+    UGuiWindowActivation::raiseAndActivateWidget(imagesWindow);
 }
 
 void UGEngineControlWidget::actionNewImages()
@@ -1782,12 +1921,12 @@ void UGEngineControlWidget::actionNewImages()
 
 void UGEngineControlWidget::actionComponentsControl()
 {
-    ui->dockWidgetComponentsList->show();
+    UGuiWindowActivation::raiseAndActivateDock(ui->dockWidgetComponentsList);
 }
 
 void UGEngineControlWidget::actionChannelsControl()
 {
-  ui->dockWidgetChannels->show();
+  UGuiWindowActivation::raiseAndActivateDock(ui->dockWidgetChannels);
 }
 
 void UGEngineControlWidget::actionLogger()
@@ -1804,9 +1943,7 @@ void UGEngineControlWidget::actionLogger()
   QMainWindow* hostWin = loggerDockHost();
   const bool preferFloating = (hostWin == static_cast<QMainWindow*>(this));
   rehomeLoggerDock(hostWin, preferFloating);
-  ui->dockWidgetLoger->show();
-  ui->dockWidgetLoger->raise();
-  ui->dockWidgetLoger->activateWindow();
+  UGuiWindowActivation::raiseAndActivateDock(ui->dockWidgetLoger);
   ui->actionLogger->setChecked(true);
   syncStripLoggerExpanded();
 }
@@ -1909,21 +2046,16 @@ void UGEngineControlWidget::actionTestCreator()
 
 void UGEngineControlWidget::actionWatchWindow()
 {
-    if(watchWindow != NULL)
+    if (!watchWindow)
     {
-        watchWindow->show();
-        watchWindow->showNormal();
-        watchWindow->raise();
-        watchWindow->activateWindow();
+        watchWindow = new UWatch(this, application);
+        watchWindow->setWindowTitle(tr("Watch window"));
     }
-    else
-    {
-        watchWindow = new UWatch(this);
-        watchWindow->setWindowTitle("Watch window");
-        watchWindow->show();
-        watchWindow->raise();
-        watchWindow->activateWindow();
-    }
+    watchWindow->setWindowState(watchWindow->windowState() & ~Qt::WindowMinimized);
+    watchWindow->show();
+    watchWindow->scheduleScreenFit();
+    watchWindow->raise();
+    watchWindow->activateWindow();
 }
 
 void UGEngineControlWidget::actionProjectDescription()
@@ -1933,10 +2065,8 @@ void UGEngineControlWidget::actionProjectDescription()
         // Устанавливаем размер окна равным размеру главного окна
         projectDescriptionWindow->resize(this->size());
         projectDescriptionWindow->setWindowState(projectDescriptionWindow->windowState() & ~Qt::WindowMaximized);
-        projectDescriptionWindow->show();
         projectDescriptionWindow->showNormal();
-        projectDescriptionWindow->raise();
-        projectDescriptionWindow->activateWindow();
+        UGuiWindowActivation::raiseAndActivateWidget(projectDescriptionWindow);
         // Обновляем содержимое при показе окна (на случай, если проект был открыт после создания окна)
         if(application && application->GetProjectOpenFlag())
         {
@@ -1951,28 +2081,13 @@ void UGEngineControlWidget::actionProjectDescription()
         // Устанавливаем размер окна равным размеру главного окна
         projectDescriptionWindow->resize(this->size());
         projectDescriptionWindow->setWindowState(Qt::WindowNoState);
-        projectDescriptionWindow->show();
-        projectDescriptionWindow->raise();
-        projectDescriptionWindow->activateWindow();
+        UGuiWindowActivation::raiseAndActivateWidget(projectDescriptionWindow);
     }
 }
 
 void UGEngineControlWidget::actionProfiling()
 {
-    if (!ui->dockWidgetProfiling->isVisible())
-    {
-        ui->dockWidgetProfiling->show();
-    }
-    /*if(!profilingWindow)
-    {
-        profilingWindow = new QMainWindow(this);
-        profilingWindow->setCentralWidget(profilingWindowWidget);
-    }
-    profilingWindow->resize(profilingWindowWidget->size());
-    profilingWindow->setWindowTitle("Profiling");
-    profilingWindow->show();
-    profilingWindow->showNormal();
-    profilingWindow->activateWindow();*/
+    UGuiWindowActivation::raiseAndActivateDock(ui->dockWidgetProfiling);
 }
 
 void UGEngineControlWidget::actionTcpServer()
@@ -1986,15 +2101,13 @@ void UGEngineControlWidget::actionTcpServer()
 
     tcpServerControlWindow->resize(tcpServerControlWidget->size());
     tcpServerControlWidget->show();
-    tcpServerControlWindow->show();
     tcpServerControlWindow->showNormal();
-    tcpServerControlWindow->activateWindow();
+    UGuiWindowActivation::raiseAndActivateWidget(tcpServerControlWindow);
 }
 
 void UGEngineControlWidget::actionFtpTest()
 {
-    curlFtpClientTestWidget->show();
-    curlFtpClientTestWidget->activateWindow();
+    UGuiWindowActivation::raiseAndActivateWidget(curlFtpClientTestWidget);
 }
 
 void UGEngineControlWidget::actionClDesc()
@@ -2018,7 +2131,7 @@ void UGEngineControlWidget::actionClDesc()
     clDescWindow->resize(clDesc->size());
     clDesc->show();
     clDescWindow->showNormal();
-    clDescWindow->activateWindow();
+    UGuiWindowActivation::raiseAndActivateWidget(clDescWindow);
 }
 
 void UGEngineControlWidget::actionNewWatches()
@@ -2038,6 +2151,7 @@ void UGEngineControllWidget::actionVASimpleSettings()
 
 void UGEngineControlWidget::startChannel(int chanelIndex)
 {
+    cancelStepBatch();
     if(!application->GetProjectOpenFlag())
         return;
 
@@ -2046,6 +2160,7 @@ void UGEngineControlWidget::startChannel(int chanelIndex)
 
 void UGEngineControlWidget::pauseChannel(int chanelIndex)
 {
+    cancelStepBatch();
     if(!application->GetProjectOpenFlag())
         return;
 
@@ -2054,6 +2169,7 @@ void UGEngineControlWidget::pauseChannel(int chanelIndex)
 
 void UGEngineControlWidget::resetChannel(int chanelIndex)
 {
+    cancelStepBatch();
     if(!application->GetProjectOpenFlag())
         return;
 
@@ -2062,10 +2178,21 @@ void UGEngineControlWidget::resetChannel(int chanelIndex)
 
 void UGEngineControlWidget::calcOneStepChannel(int chanelIndex)
 {
+    cancelStepBatch();
     if(!application->GetProjectOpenFlag())
         return;
+    if (singleThreadCalculationRunning(application))
+    {
+        statusBar()->showMessage(tr("Pause calculation before running steps."), 8000);
+        return;
+    }
 
-    application->StepChannel(chanelIndex);
+    const auto result = application->GetEngineControl()->StepModelChannels(chanelIndex);
+    RDK::UIVisualControllerStorage::UpdateInterface(true);
+    if (result == RDK::UEngineControl::ModelStepResult::TimeLimitReached)
+        statusBar()->showMessage(tr("Model time limit reached."), 8000);
+    else if (result == RDK::UEngineControl::ModelStepResult::Unavailable)
+        statusBar()->showMessage(tr("No idle channel advanced."), 8000);
 }
 
 /// Добавляет новый виджет в imagesVector
@@ -2083,8 +2210,8 @@ void UGEngineControlWidget::addImagesWidged()
     QMdiSubWindow *imagesSbWindow = new QMdiSubWindow(ui->mdiArea, Qt::SubWindow);
     imagesSbWindow->setWidget(imagesVector.back());
     imagesSbWindow->setAttribute(Qt::WA_DeleteOnClose);
-    imagesSbWindow->show();
     imagesSbWindow->showMaximized();
+    UGuiWindowActivation::raiseAndActivateMdiSubWindow(ui->mdiArea, imagesSbWindow);
 
     // когда закрывается вкладка Watches, необходиом грамотно очистить вектор
     connect(imagesSbWindow, SIGNAL(destroyed(QObject*)), this, SLOT(delImagesWidgetSlot(QObject*)) );
@@ -2125,15 +2252,15 @@ void UGEngineControlWidget::addWatchesWidged()
         index = watchesVector.back()->accessibleName().replace("Watches_","").toInt()+1;
 
     //создаем каждую новый виджет с именем Watches + номер
-    watchesVector.push_back(new UWatchTab(this));
+    watchesVector.push_back(new UWatchTab(this, application));
     watchesVector.back()->setAccessibleName(QString("Watches_")+RDK::sntoa(index).c_str());
     watchesVector.back()->setWindowTitle(QString("Watches_")+RDK::sntoa(index).c_str());
 
     QMdiSubWindow *imagesSbWindow = new QMdiSubWindow(ui->mdiArea, Qt::SubWindow);
     imagesSbWindow->setWidget(watchesVector.back());
     imagesSbWindow->setAttribute(Qt::WA_DeleteOnClose);
-    imagesSbWindow->show();
     imagesSbWindow->showMaximized();
+    UGuiWindowActivation::raiseAndActivateMdiSubWindow(ui->mdiArea, imagesSbWindow);
 
     // когда закрывается вкладка Watches, необходиом грамотно очистить вектор
     connect(imagesSbWindow, SIGNAL(destroyed(QObject*)), this, SLOT(delWatchesWidgetSlot(QObject*)) );
@@ -2507,9 +2634,12 @@ void UGEngineControlWidget::createOrActivateCustomWidget(const QString &id)
             if (!ptr.isNull())
             {
                 QWidget *w = ptr.data();
-                w->show();
-                w->raise();
-                w->activateWindow();
+                if(auto* sub = qobject_cast<QMdiSubWindow*>(w->parentWidget()))
+                    UGuiWindowActivation::raiseAndActivateMdiSubWindow(ui ? ui->mdiArea : nullptr, sub);
+                else if(auto* dock = qobject_cast<QDockWidget*>(w->parentWidget()))
+                    UGuiWindowActivation::raiseAndActivateDock(dock);
+                else
+                    UGuiWindowActivation::raiseAndActivateWidget(w);
                 return;
             }
         }
@@ -2531,7 +2661,7 @@ void UGEngineControlWidget::createOrActivateCustomWidget(const QString &id)
                           QDockWidget::DockWidgetClosable);
         installComponentGuiFloatingChrome(dock);
         addDockWidget(found->defaultDockArea, dock);
-        dock->show();
+        UGuiWindowActivation::raiseAndActivateDock(dock);
     }
     else
     {
@@ -2541,14 +2671,12 @@ void UGEngineControlWidget::createOrActivateCustomWidget(const QString &id)
             sub->setWidget(widget);
             sub->setAttribute(Qt::WA_DeleteOnClose);
             ui->mdiArea->addSubWindow(sub);
-            sub->show();
             sub->showMaximized();
+            UGuiWindowActivation::raiseAndActivateMdiSubWindow(ui->mdiArea, sub);
         }
         else
         {
-            widget->show();
-            widget->raise();
-            widget->activateWindow();
+            UGuiWindowActivation::raiseAndActivateWidget(widget);
         }
     }
 
@@ -2678,6 +2806,7 @@ void UGEngineControlWidget::AAfterLoadProject(void)
 {
  UpdateInterface();
  syncMaxCalcTimeFromProject();
+ updateCopyConfigFolderPathAction();
  if(propertyChanger)
  {
    propertyChanger->ALoadParameters();
@@ -2692,15 +2821,18 @@ void UGEngineControlWidget::AAfterLoadProject(void)
 // Метод, вызываемый перед закрытием проекта
 void UGEngineControlWidget::ABeforeCloseProject(void)
 {
+    cancelStepBatch();
     writeSettings();
     m_componentGuiService.clearAllInstances();
     m_componentGuiTabHosts.clear();
+    if(ui && ui->actionCopyConfigFolderPath)
+        ui->actionCopyConfigFolderPath->setEnabled(false);
 }
 
 // Метод, вызываемый перед сбросом модели
 void UGEngineControlWidget::ABeforeReset(void)
 {
-
+    cancelStepBatch();
 }
 
 // Метод, вызываемый после сброса модели
@@ -2814,7 +2946,7 @@ UComponentGuiTabHostWidget* UGEngineControlWidget::ensureComponentGuiTabHost(con
     {
         sub->setAttribute(Qt::WA_DeleteOnClose, true);
         sub->setWindowTitle(QStringLiteral("Component Tab Host: %1").arg(hostId));
-        sub->show();
+        UGuiWindowActivation::raiseAndActivateMdiSubWindow(ui->mdiArea, sub);
     }
     m_componentGuiTabHosts[hostId] = host;
     m_componentGuiService.setTabHostMainWindow(nullptr);
@@ -3339,9 +3471,10 @@ void UGEngineControlWidget::promptAndOpenComponentGuiTabHost()
     UComponentGuiTabHostWidget* host = ensureComponentGuiTabHost(QStringLiteral("MainTabHost"));
     if(!host)
         return;
-    host->show();
-    host->raise();
-    host->activateWindow();
+    if(auto* sub = qobject_cast<QMdiSubWindow*>(host->parentWidget()))
+        UGuiWindowActivation::raiseAndActivateMdiSubWindow(ui ? ui->mdiArea : nullptr, sub);
+    else
+        UGuiWindowActivation::raiseAndActivateWidget(host);
 }
 
 void UGEngineControlWidget::startComponentGuiDrag(const UComponentGuiContext& context, QWidget* dragSource, bool detachOnIgnoredDrop)
@@ -3469,9 +3602,7 @@ void UGEngineControlWidget::showComponentGuiSecondaryHostWindow()
         m_componentGuiService.setSecondaryHostMainWindow(secondary);
     }
     ensureComponentGuiSecondaryTabHost();
-    m_componentGuiSecondaryHostWindow->show();
-    m_componentGuiSecondaryHostWindow->raise();
-    m_componentGuiSecondaryHostWindow->activateWindow();
+    UGuiWindowActivation::raiseAndActivateWidget(m_componentGuiSecondaryHostWindow.data());
 }
 
 bool UGEngineControlWidget::handleDropToSecondaryHost(const QMimeData* mimeData)
@@ -3580,9 +3711,7 @@ void UGEngineControlWidget::openHelpWindow(const QString& topic)
   helpWindow = new UHelpWindow(this, application);
  }
  helpWindow->showHelp(topic);
- helpWindow->show();
- helpWindow->raise();
- helpWindow->activateWindow();
+ UGuiWindowActivation::raiseAndActivateWidget(helpWindow);
 }
 
 void UGEngineControlWidget::openClassDescriptionWindow(const std::string& class_name)
@@ -3680,6 +3809,63 @@ void UGEngineControlWidget::createThemeMenu()
     // Update menu state based on current theme
     updateThemeMenuState();
     notifyShellMenusChanged();
+}
+
+void UGEngineControlWidget::captureNamedWorkspace(const QString& key)
+{
+    QSettings workspaceSettings(QSettings::IniFormat, QSettings::UserScope,
+                                QStringLiteral("NeuroModeler"), QStringLiteral("Workspaces"));
+    workspaceSettings.setValue(key + QStringLiteral("/state"), saveState());
+    workspaceSettings.setValue(key + QStringLiteral("/geometry"), saveGeometry());
+}
+
+void UGEngineControlWidget::applyNamedWorkspace(const QString& key)
+{
+    QSettings workspaceSettings(QSettings::IniFormat, QSettings::UserScope,
+                                QStringLiteral("NeuroModeler"), QStringLiteral("Workspaces"));
+    const QByteArray state = workspaceSettings.value(key + QStringLiteral("/state")).toByteArray();
+    const QByteArray geometry = workspaceSettings.value(key + QStringLiteral("/geometry")).toByteArray();
+    if (!geometry.isEmpty())
+        restoreGeometry(geometry);
+    if (!state.isEmpty())
+    {
+        restoreState(state);
+        ensureBreadcrumbsToolBarRow();
+    }
+}
+
+void UGEngineControlWidget::createWorkspaceLayoutMenu()
+{
+    if (!ui || !ui->menuWindow)
+        return;
+
+    QMenu* workspaceMenu = new QMenu(tr("Workspace layout"), this);
+    const struct Preset
+    {
+        const char* id;
+        const char* labelEn;
+    } presets[] = {
+        {"model", "Model"},
+        {"monitoring", "Monitoring"},
+        {"debug", "Debug"},
+    };
+    for (const Preset& p : presets)
+    {
+        const QString key = QString::fromUtf8(p.id);
+        const QString label = tr(p.labelEn);
+        QAction* apply = workspaceMenu->addAction(label);
+        connect(apply, &QAction::triggered, this, [this, key]() { applyNamedWorkspace(key); });
+        QAction* save = workspaceMenu->addAction(tr("Save as \"%1\"…").arg(label));
+        connect(save, &QAction::triggered, this, [this, key]() { captureNamedWorkspace(key); });
+    }
+    workspaceMenu->addSeparator();
+    QAction* reset = workspaceMenu->addAction(tr("Reset to factory layout"));
+    connect(reset, &QAction::triggered, this, [this]() { applyNamedWorkspace(QStringLiteral("factory")); });
+    QAction* captureFactory = workspaceMenu->addAction(tr("Capture factory layout"));
+    connect(captureFactory, &QAction::triggered, this, [this]() { captureNamedWorkspace(QStringLiteral("factory")); });
+
+    ui->menuWindow->addSeparator();
+    ui->menuWindow->addMenu(workspaceMenu);
 }
 
 void UGEngineControlWidget::updateThemeMenuState()
@@ -3823,8 +4009,8 @@ void UGEngineControlWidget::switchToTheme(const QString& themeName)
     }
     else
     {
-        QMessageBox::warning(this, tr("Theme Error"),
-            tr("Failed to switch to theme: %1").arg(themeName));
+        statusBar()->showMessage(tr("Theme unavailable: %1. See the log for checked locations.")
+                                     .arg(themeName), 10000);
     }
 }
 
@@ -3849,4 +4035,3 @@ void SubWindowCloseIgnore::keyPressEvent(QKeyEvent *event)
     }
     QMdiSubWindow::keyPressEvent(event);
 }
-

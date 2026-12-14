@@ -17,6 +17,7 @@ See file license.txt for more information
 #include "../../Deploy/Include/rdk_version.h"
 #include "UStorage.h"
 #include "ULibrary.h"
+#include "UConnector.h"
 #include "../../Deploy/Include/rdk_exceptions.h"
 #include "UEnvException.h"
 #include "../../Deploy/Include/rdk_init.h"
@@ -28,8 +29,45 @@ See file license.txt for more information
 #include <mutex>
 #include <unordered_set>
 #include <sstream>
+#include <functional>
 
 namespace RDK {
+
+namespace {
+// Cold reuse preserves constructor/internal wiring, but never an input source
+// belonging to the previous owner's graph. Do not dereference source addresses:
+// an unmanaged pointer can already be stale by the time its consumer is reused.
+void DisconnectPooledExternalSources(UEPtr<UContainer> root)
+{
+ std::vector<UEPtr<UContainer>> nodes;
+ std::unordered_set<const UIProperty*> inside;
+ std::function<void(UEPtr<UContainer>)> collect=[&](UEPtr<UContainer> node) {
+  nodes.push_back(node);
+  for(const auto& entry:node->GetPropertiesList())inside.insert(entry.second.Property.Get());
+  std::vector<NameT> names;node->GetComponentsList(names);
+  for(const auto& name:names)collect(node->GetComponent(name,true));
+ };
+ collect(root);
+ for(const auto& node:nodes)for(const auto& entry:node->GetPropertiesList())
+ {
+  auto input=dynamic_cast<UIPropertyInput*>(entry.second.Property.Get());
+  if(!input || !input->CanInspectDataSources())continue;
+  const auto sources=input->GetDataSources();
+  for(std::size_t n=sources.size();n>0;--n)
+  {
+   const auto i=n-1;if(inside.count(sources[i]))continue;
+   auto connector=dynamic_cast<UConnector*>(node.Get());
+   if(connector && connector->GetNumActiveInputs(entry.first)>int(i))
+   {
+    const auto registered=connector->GetCItem(entry.first,int(i));
+    connector->DisconnectFromIndex(entry.first,registered.Name,int(i));
+   }
+   else if(input->UsesExternalDataSource())input->ResetPointer(-1,nullptr);
+   else input->ResetPointer(int(i),static_cast<UIPropertyOutput*>(const_cast<UIProperty*>(sources[i])));
+  }
+ }
+}
+}
 
 namespace {
 // Диагностический режим трассировки TakeObject во время Default() NNeuronLearner.
@@ -266,16 +304,25 @@ UId UStorage::AddClass(UEPtr<UComponentAbstractFactory> factory, const string &c
 // все объекты этого класса
 void UStorage::DelClass(const UId &classid, bool force)
 {
+ // Validate before changing the object pool. Keep the factory itself, rather
+ // than a map iterator that becomes invalid as soon as its entry is erased.
+ UClassesStorageIterator class_entry=ClassesStorage.find(classid);
+ if(class_entry == ClassesStorage.end())
+  throw EClassIdNotExist(classid);
+ UClassStorageElement element=class_entry->second;
  UObjectsStorageIterator temp=ObjectsStorage.find(classid);
 
  if(!force)
  {
   FreeObjectsStorageByClass(classid);
-  // Если после очистки у класса не осталось объектов
-  if(temp != ObjectsStorage.end() && temp->second.empty())
-      ObjectsStorage.erase(temp);
-  if(temp != ObjectsStorage.end() && temp->second.size() > 0)
-   throw EObjectStorageNotEmpty(classid);
+  // Reacquire after native destruction, and never read an erased entry.
+  temp=ObjectsStorage.find(classid);
+  if(temp != ObjectsStorage.end())
+  {
+   if(!temp->second.empty())
+    throw EObjectStorageNotEmpty(classid);
+   ObjectsStorage.erase(temp);
+  }
  }
  else
  {
@@ -313,7 +360,6 @@ void UStorage::DelClass(const UId &classid, bool force)
   ClearObjectsStorageByClass(classid);
  }
 
- UClassesStorageIterator I=ClassesStorage.find(classid);
  std::string name;
 
  // КРИТИЧНО: Получаем имя класса перед удалением из ClassesStorage
@@ -332,12 +378,8 @@ void UStorage::DelClass(const UId &classid, bool force)
     std::string(" not found in ClassesLookupTable"));
  }
 
- if(I != ClassesStorage.end())
-  ClassesStorage.erase(I);
- else
-  throw EClassIdNotExist(classid);
-
- UClassStorageElement element=I->second;
+ UEPtr<ULibrary> lib=FindCollection(name);
+ ClassesStorage.erase(classid);
  if(element)
   delete element.Get();
 
@@ -362,7 +404,7 @@ void UStorage::DelClass(const UId &classid, bool force)
   }
  }
 
- UEPtr<ULibrary> lib=FindCollection(name);
+ ClassLibraryIndex.erase(name);
  if(lib)
   lib->RemoveClassFromCompletedList(name);
 }
@@ -636,6 +678,7 @@ UEPtr<UComponent> UStorage::TakeObject(const UId &classid, const UEPtr<UComponen
       std::string("Enter Default() for root '") + obj->GetName() + "'");
     }
 
+    DisconnectPooledExternalSources(obj);
     obj->Default();
 
     if(Logger && trace_guard.enabled)
@@ -1097,19 +1140,25 @@ void UStorage::FreeObjectsStorageByClass(const UId &classid)
 // Удаляет все объекты из хранилища
 void UStorage::ClearObjectsStorage(bool force)
 {
- for(UObjectsStorageIterator instances=ObjectsStorage.begin(),iend=ObjectsStorage.end();
-												instances != iend; ++instances)
- {
-  std::string object_class_name=FindClassName(instances->first);
-  // Удалено избыточное логирование - создавало спам в INFO логах
-  for(list<UInstancesStorageElement>::iterator I=instances->second.begin(), J=instances->second.end(); I!=J; ++I)
+ // Free is recursive: freeing every pooled object in class/list order can
+ // detach a child before its parent, or Free that child a second time after
+ // the parent's walk. A second Free may Build an already dismantled graph.
+ // Snapshot the ownership forest before any native Free changes its links.
+ std::unordered_set<UContainer*> objects;
+ std::vector<UEPtr<UContainer>> roots;
+ for(const auto& instances : ObjectsStorage)
+  for(const auto& instance : instances.second)
+   objects.insert(instance.Object.Get());
+ for(const auto& instances : ObjectsStorage)
+  for(const auto& instance : instances.second)
   {
-   std::string object_name=I->Object->GetName();
-   // Удалено избыточное логирование - создавало спам в INFO логах
-   I->Object->Free();
+   auto owner = instance.Object->GetOwner();
+   if(!owner || objects.find(owner.Get()) == objects.end())
+    roots.push_back(instance.Object);
   }
-
-  // Удалено избыточное логирование - создавало спам в INFO логах
+ for(const auto& root : roots)
+ {
+  root->Free();
  }
 
  FreeObjectsStorage(force);
@@ -1341,13 +1390,14 @@ void UStorage::LoadClassesDescription()
         }
     };
 
-    // Параллельно загружаем XML файлы (только чтение, безопасно)
+    // Keep description parsing on the calling thread. Unbounded async launch
+    // could exhaust the application's thread budget before registry assembly.
     std::vector<std::future<LoadedFileData>> futures;
     futures.reserve(files_to_load.size());
 
     for(const auto& file_info : files_to_load)
     {
-        futures.push_back(std::async(std::launch::async, [file_info]() {
+        futures.push_back(std::async(std::launch::deferred, [file_info]() {
             LoadedFileData result;
             result.valid = false;
 

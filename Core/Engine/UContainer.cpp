@@ -13,6 +13,7 @@ See file license.txt for more information
 #define UAContainerCPP
 
 #include <algorithm>
+#include <set>
 #include <locale>
 #include <string.h>
 #include <cstdio>
@@ -32,6 +33,14 @@ See file license.txt for more information
 #include "../../Deploy/Include/rdk_cpp_init.h"
 
 namespace RDK {
+void UContainer::RecordSubtreeOperationFailure(const std::string& operation,const std::string& reason)
+{
+ std::set<UContainer*> seen;
+ for(auto node=this;node && seen.insert(node).second;node=node->GetOwner().Get())
+  node->RecordOperationFailure(operation,reason);
+}
+
+
 
 UIPointer::~UIPointer()
 {
@@ -232,6 +241,13 @@ bool UContainer::SetEnvironment(UEPtr<UEnvironment> environment)
 {
  if(!UComponent::SetEnvironment(environment))
   return false;
+
+ // Pooled roots can retain TimeStep visibility from a previous channel.
+ // Environment owns this mode. Synchronize metadata once per node here;
+ // do not alter numeric rates, Build, or physical dynamics during assignment.
+ if(environment)
+  ChangeLookupPropertyType("TimeStep",environment->GetUseIndTimeStepFlag()
+   ? ptPubSysParameter : ptSysParameter);
 
  bool res=true;
 
@@ -1045,6 +1061,12 @@ UEPtr<UContainer> UContainer::Alloc(UEPtr<UStorage> stor, bool copystate)
 // и значений параметров
 bool UContainer::Copy(UEPtr<UContainer> target, UEPtr<UStorage> stor, bool copystate) const
 {
+ // The destination's initialized state belongs to its previous graph. Copy
+ // replaces that graph; keep native Init/Build responsible for the new one.
+ target->UnInit();
+ // Connected destinations ignore SetData. Detach the previous incoming graph
+ // before copying parameter/state values into this replacement object.
+ target->DisconnectPropertyDataSources();
  // КРИТИЧНО: Сохраняем ClassId объекта-получателя перед копированием
  // чтобы он не был перезаписан неправильным значением из источника
  UId target_class_id = target->GetClass();
@@ -1056,6 +1078,7 @@ bool UContainer::Copy(UEPtr<UContainer> target, UEPtr<UStorage> stor, bool copys
   CopyProperties(target, ptState);
 
  CopyComponents(target,stor);
+ target->Ready=false;
  
  // КРИТИЧНО: Восстанавливаем ClassId объекта-получателя после копирования
  // чтобы он не был изменен операциями копирования
@@ -1069,6 +1092,14 @@ bool UContainer::Copy(UEPtr<UContainer> target, UEPtr<UStorage> stor, bool copys
 
 // или вызов деструктора, если Storage == 0
 // или вызов деструктора, если Storage == 0
+void UContainer::DisconnectPropertyDataSources(void)
+{
+ if(auto connector=dynamic_cast<UConnector*>(this))connector->DisconnectAllItems();
+ for(const auto& entry:GetPropertiesList())
+  if(auto input=dynamic_cast<UIPropertyInput*>(entry.second.Property.Get()))
+   input->ResetPointer(-1,nullptr);
+}
+
 void UContainer::Free(void)
 {
  while(NumComponents)
@@ -1305,6 +1336,13 @@ UId UContainer::AddComponent(UEPtr<UContainer> comp, UEPtr<UIPointer> pointer)
   comp->SetMainOwner(MainOwner);
 
  comp->SetEnvironment(Environment);
+
+ // Global-rate mode applies to future children as well as the existing
+ // tree. Detached storage images have no Environment: preserve their
+ // individual physics while copying/registering them. This is a structural
+ // boundary; native Init/Reset refreshes time-dependent coefficients later.
+ if(Environment && !Environment->GetUseIndTimeStepFlag())
+  comp->SetGlobalTimeStep(GetTimeStep());
 
  const UEPtr<UIProperty> prop_ts=FindProperty("TimeStep");
  unsigned int time_step_prop_type=prop_ts->GetType();
@@ -1557,16 +1595,16 @@ bool UContainer::ChangeComponentPosition(int index, int step)
  if(step == 0)
   return true;
 
- int result=index+step;
- if(result<0)
-  result=0;
- if(result>=NumComponents)
-  result=NumComponents-1;
+ // Bound the offset first so even an extreme step has a valid destination.
+ const int last=NumComponents-1;
+ const int result=step < -index ? 0 : step > last-index ? last : index+step;
+ if(result==index)
+  return true;
 
  UEPtr<UContainer> comp=PComponents[index];
  if(result>index)
  {
-  for(int i=index;i<=result;i++)
+  for(int i=index;i<result;i++)
    PComponents[i]=PComponents[i+1];
   PComponents[result]=comp;
  }
@@ -1597,8 +1635,10 @@ bool UContainer::ChangeComponentPosition(const NameT &name, int step)
 // Применяется для изменения порядка расчета компонент
 bool UContainer::SetComponentPosition(int index, int new_position)
 {
- int step=new_position-index;
- return ChangeComponentPosition(index, step);
+ if(index<0 || index>=NumComponents)
+  return false;
+ const int target=new_position<0 ? 0 : new_position>=NumComponents ? NumComponents-1 : new_position;
+ return ChangeComponentPosition(index,target-index);
 }
 
 bool UContainer::SetComponentPosition(const NameT &name, int new_position)
@@ -1995,6 +2035,7 @@ bool UContainer::Default(void)
   }
   catch(UException &exception)
   {
+   RecordSubtreeOperationFailure("Default",GetFullName()+std::string(": ")+exception.what());
    // Расширенное логирование: добавляем тип исключения и его числовые коды
    std::string full_name;
    GetFullName(full_name);
@@ -2052,6 +2093,7 @@ bool UContainer::Default(void)
   }
   catch(std::exception &exception)
   {
+   RecordSubtreeOperationFailure("Default",GetFullName()+std::string(": ")+exception.what());
    std::string full_name;
    GetFullName(full_name);
    Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, full_name+std::string(" throws exception: ")+exception.what());
@@ -2061,6 +2103,7 @@ bool UContainer::Default(void)
   #ifdef __BORLANDC__
   catch(System::Sysutils::Exception &exception)
   {
+   RecordSubtreeOperationFailure("Default",GetFullName()+std::string(": ")+AnsiString(exception.Message).c_str());
    std::string full_name;
    GetFullName(full_name);
    Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, full_name+std::string(" throws exception: ")+AnsiString(exception.Message).c_str());
@@ -2071,6 +2114,7 @@ bool UContainer::Default(void)
   #ifdef BOOST_VERSION
   catch(boost::exception &exception)
   {
+   RecordSubtreeOperationFailure("Default",GetFullName()+std::string(": ")+exception.what());
    std::string full_name;
    GetFullName(full_name);
    Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, full_name+std::string(" throws exception: ")+exception.what());
@@ -2081,6 +2125,7 @@ bool UContainer::Default(void)
   #ifdef CV_VERSION
   catch(cv::exception &exception)
   {
+   RecordSubtreeOperationFailure("Default",GetFullName()+std::string(": ")+exception.what());
    std::string full_name;
    GetFullName(full_name);
    Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, full_name+std::string(" throws exception: ")+exception.what());
@@ -2091,6 +2136,7 @@ bool UContainer::Default(void)
  }
  RDK_SYS_CATCH
  {
+  RecordSubtreeOperationFailure("Default",GetFullName()+std::string(": ")+GET_SYSTEM_EXCEPTION_DATA);
   std::string full_name;
   GetFullName(full_name);
   Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, full_name+std::string(" throw system exception: ")+GET_SYSTEM_EXCEPTION_DATA);
@@ -2207,7 +2253,6 @@ bool UContainer::Build(void)
  if(!Storage) // TODO: Заглушка в случае если хранилище не установлено.
   return true;
 
- bool build_success = false;
  RDK_SYS_TRY
  {
   try
@@ -2242,10 +2287,10 @@ bool UContainer::Build(void)
    UpdateComputationOrder();
    // Defense in depth: UCO reorders PComponents; ActiveComponents must not stay stale.
    InvalidateActiveComponentsCache();
-   build_success = true;
   }
   catch(UException &exception)
   {
+   RecordSubtreeOperationFailure("Build",GetFullName()+std::string(": ")+exception.what());
    // Расширенное логирование: добавляем тип исключения и его числовые коды
    std::string full_name;
    GetFullName(full_name);
@@ -2283,62 +2328,63 @@ bool UContainer::Build(void)
    }
 
    Ready = false;
-   build_success = false;
 //   throw;
   }
   catch(std::exception &exception)
   {
+   RecordSubtreeOperationFailure("Build",GetFullName()+std::string(": ")+exception.what());
    std::string full_name;
    GetFullName(full_name);
    Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, full_name+std::string(" throws exception: ")+exception.what());
    Ready = false;
-   build_success = false;
 //   RDK_THROW(UExceptionWrapperStd(exception));
   }
   #ifdef __BORLANDC__
   catch(System::Sysutils::Exception &exception)
   {
+   RecordSubtreeOperationFailure("Build",GetFullName()+std::string(": ")+AnsiString(exception.Message).c_str());
    std::string full_name;
    GetFullName(full_name);
    Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, full_name+std::string(" throws exception: ")+AnsiString(exception.Message).c_str());
    Ready = false;
-   build_success = false;
 //   RDK_THROW(UExceptionWrapperBcb(GET_BCB_SYSTEM_EXCEPTION_DATA));
   }
   #endif
   #ifdef BOOST_VERSION
   catch(boost::exception &exception)
   {
+   RecordSubtreeOperationFailure("Build",GetFullName()+std::string(": ")+exception.what());
    std::string full_name;
    GetFullName(full_name);
    Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, full_name+std::string(" throws exception: ")+exception.what());
    Ready = false;
-   build_success = false;
 //   RDK_THROW(UExceptionWrapperBoost(exception.what()));
   }
   #endif
   #ifdef CV_VERSION
   catch(cv::exception &exception)
   {
+   RecordSubtreeOperationFailure("Build",GetFullName()+std::string(": ")+exception.what());
    std::string full_name;
    GetFullName(full_name);
    Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, full_name+std::string(" throws exception: ")+exception.what());
    Ready = false;
-   build_success = false;
 //   RDK_THROW(UExceptionWrapperOpenCv(exception.what()));
   }
   #endif
   }
  RDK_SYS_CATCH
  {
+  RecordSubtreeOperationFailure("Build",GetFullName()+std::string(": ")+GET_SYSTEM_EXCEPTION_DATA);
   std::string full_name;
   GetFullName(full_name);
   Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, full_name+std::string(" throw system exception: ")+GET_SYSTEM_EXCEPTION_DATA);
   Ready = false;
-  build_success = false;
 //  RDK_THROW(UExceptionWrapperSEH(GET_SYSTEM_EXCEPTION_DATA));
  }
- return build_success;
+ // Lifecycle bools are interface artifacts. Ready and the operation ledger
+ // retain the failure; callers must not use this return as an error channel.
+ return true;
 }
 
 // Метод сброса компонента.
@@ -2399,17 +2445,20 @@ bool UContainer::Reset(void)
   }
   catch(UException &exception)
   {
+   RecordSubtreeOperationFailure("Reset",GetFullName()+std::string(": ")+exception.what());
    Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, GetFullName()+std::string(" throws exception: ")+exception.what());
 //   throw;
   }
   catch(std::exception &exception)
   {
+   RecordSubtreeOperationFailure("Reset",GetFullName()+std::string(": ")+exception.what());
    Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, GetFullName()+std::string(" throws exception: ")+exception.what());
  //  RDK_THROW(UExceptionWrapperStd(exception));
   }
   #ifdef __BORLANDC__
   catch(System::Sysutils::Exception &exception)
   {
+   RecordSubtreeOperationFailure("Reset",GetFullName()+std::string(": ")+AnsiString(exception.Message).c_str());
    Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, GetFullName()+std::string(" throws exception: ")+AnsiString(exception.Message).c_str());
 //   RDK_THROW(UExceptionWrapperBcb(GET_BCB_SYSTEM_EXCEPTION_DATA));
   }
@@ -2417,6 +2466,7 @@ bool UContainer::Reset(void)
   #ifdef BOOST_VERSION
   catch(boost::exception &exception)
   {
+   RecordSubtreeOperationFailure("Reset",GetFullName()+std::string(": ")+exception.what());
    Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, GetFullName()+std::string(" throws exception: ")+exception.what());
 //   RDK_THROW(UExceptionWrapperBoost(exception.what()));
   }
@@ -2424,6 +2474,7 @@ bool UContainer::Reset(void)
   #ifdef CV_VERSION
   catch(cv::exception &exception)
   {
+   RecordSubtreeOperationFailure("Reset",GetFullName()+std::string(": ")+exception.what());
    Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, GetFullName()+std::string(" throws exception: ")+exception.what());
 //   RDK_THROW(UExceptionWrapperOpenCv(exception.what()));
   }
@@ -2431,6 +2482,7 @@ bool UContainer::Reset(void)
  }
  RDK_SYS_CATCH
  {
+  RecordSubtreeOperationFailure("Reset",GetFullName()+std::string(": ")+GET_SYSTEM_EXCEPTION_DATA);
   Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, GetFullName()+std::string(" throw system exception: ")+GET_SYSTEM_EXCEPTION_DATA);
 //  RDK_THROW(UExceptionWrapperSEH(GET_SYSTEM_EXCEPTION_DATA));
  }
@@ -2462,7 +2514,9 @@ bool UContainer::Calculate(void)
 	#ifdef RDK_ENABLE_CALC_LOGGING
 	LogDebugSysMessage(RDK_SYS_DEBUG_CALC, RDK_SYS_MESSAGE_EXIT_ININIT_FAIL);
 	#endif
-	return false;
+	// Keep the native skip: no implicit Build/Init or child calculation.
+	// Lifecycle bool is not an error channel; observe InitFlag/diagnostics.
+	return true;
    }
 
    // Оптимизация: кэшируем GetCurrentStartupTime() для уменьшения системных вызовов
@@ -2649,17 +2703,20 @@ bool UContainer::Calculate(void)
   }
   catch(UException &exception)
   {
+   RecordSubtreeOperationFailure("Calculate",GetFullName()+std::string(": ")+exception.what());
    Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, GetFullName()+std::string(" throw exception: ")+exception.what());
 //   throw;
   }
   catch(std::exception &exception)
   {
+   RecordSubtreeOperationFailure("Calculate",GetFullName()+std::string(": ")+exception.what());
    Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, GetFullName()+std::string(" throw exception: ")+exception.what());
 //   RDK_THROW(UExceptionWrapperStd(exception));
   }
   #ifdef __BORLANDC__
   catch(System::Sysutils::Exception &exception)
   {
+   RecordSubtreeOperationFailure("Calculate",GetFullName()+std::string(": ")+AnsiString(exception.Message).c_str());
    Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, GetFullName()+std::string(" throw exception: ")+AnsiString(exception.Message).c_str());
 //   RDK_THROW(UExceptionWrapperBcb(GET_BCB_SYSTEM_EXCEPTION_DATA));
   }
@@ -2667,6 +2724,7 @@ bool UContainer::Calculate(void)
   #ifdef BOOST_VERSION
   catch(boost::exception &exception)
   {
+   RecordSubtreeOperationFailure("Calculate",GetFullName()+std::string(": ")+exception.what());
    Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, GetFullName()+std::string(" throw exception: ")+exception.what());
 //   RDK_THROW(UExceptionWrapperBoost(exception.what()));
   }
@@ -2674,6 +2732,7 @@ bool UContainer::Calculate(void)
   #ifdef CV_VERSION
   catch(cv::exception &exception)
   {
+   RecordSubtreeOperationFailure("Calculate",GetFullName()+std::string(": ")+exception.what());
    Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, GetFullName()+std::string(" throw exception: ")+exception.what());
 //   RDK_THROW(UExceptionWrapperOpenCv(exception.what()));
   }
@@ -2681,6 +2740,7 @@ bool UContainer::Calculate(void)
  }
  RDK_SYS_CATCH
  {
+  RecordSubtreeOperationFailure("Calculate",GetFullName()+std::string(": ")+GET_SYSTEM_EXCEPTION_DATA);
   Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, GetFullName()+std::string(" throw system exception: ")+GET_SYSTEM_EXCEPTION_DATA);
 //  RDK_THROW(UExceptionWrapperSEH(GET_SYSTEM_EXCEPTION_DATA));
  }
@@ -2702,6 +2762,7 @@ void UContainer::Init(void)
    if(IsInit())
 	return;
 
+   AdvanceLifecycleObservation();
    for(int i=0;i<NumComponents;i++)
 	PComponents[i]->Init();
 
@@ -2711,17 +2772,20 @@ void UContainer::Init(void)
   }
   catch(UException &exception)
   {
+   RecordSubtreeOperationFailure("Init",GetFullName()+std::string(": ")+exception.what());
    Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, GetFullName()+std::string(" throw exception: ")+exception.what());
 //   throw;
   }
   catch(std::exception &exception)
   {
+   RecordSubtreeOperationFailure("Init",GetFullName()+std::string(": ")+exception.what());
    Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, GetFullName()+std::string(" throw exception: ")+exception.what());
 //   RDK_THROW(UExceptionWrapperStd(exception));
   }
   #ifdef __BORLANDC__
   catch(System::Sysutils::Exception &exception)
   {
+   RecordSubtreeOperationFailure("Init",GetFullName()+std::string(": ")+AnsiString(exception.Message).c_str());
    Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, GetFullName()+std::string(" throw exception: ")+AnsiString(exception.Message).c_str());
 //   RDK_THROW(UExceptionWrapperBcb(GET_BCB_SYSTEM_EXCEPTION_DATA));
   }
@@ -2729,6 +2793,7 @@ void UContainer::Init(void)
   #ifdef BOOST_VERSION
   catch(boost::exception &exception)
   {
+   RecordSubtreeOperationFailure("Init",GetFullName()+std::string(": ")+exception.what());
    Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, GetFullName()+std::string(" throw exception: ")+exception.what());
 //   RDK_THROW(UExceptionWrapperBoost(exception.what()));
   }
@@ -2736,6 +2801,7 @@ void UContainer::Init(void)
   #ifdef CV_VERSION
   catch(cv::exception &exception)
   {
+   RecordSubtreeOperationFailure("Init",GetFullName()+std::string(": ")+exception.what());
    Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, GetFullName()+std::string(" throw exception: ")+exception.what());
 //   RDK_THROW(UExceptionWrapperOpenCv(exception.what()));
   }
@@ -2743,6 +2809,7 @@ void UContainer::Init(void)
  }
  RDK_SYS_CATCH
  {
+  RecordSubtreeOperationFailure("Init",GetFullName()+std::string(": ")+GET_SYSTEM_EXCEPTION_DATA);
   Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, GetFullName()+std::string(" throw system exception: ")+GET_SYSTEM_EXCEPTION_DATA);
 //  RDK_THROW(UExceptionWrapperSEH(GET_SYSTEM_EXCEPTION_DATA));
  }
@@ -2754,6 +2821,7 @@ void UContainer::UnInit(void)
  if(!IsInit())
   return;
 
+ AdvanceLifecycleObservation();
  RDK_SYS_TRY
  {
   try
@@ -2765,17 +2833,20 @@ void UContainer::UnInit(void)
   }
   catch(UException &exception)
   {
+   RecordSubtreeOperationFailure("UnInit",GetFullName()+std::string(": ")+exception.what());
    Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, GetFullName()+std::string(" throw exception: ")+exception.what());
 //   throw;
   }
   catch(std::exception &exception)
   {
+   RecordSubtreeOperationFailure("UnInit",GetFullName()+std::string(": ")+exception.what());
    Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, GetFullName()+std::string(" throw exception: ")+exception.what());
 //   RDK_THROW(UExceptionWrapperStd(exception));
   }
   #ifdef __BORLANDC__
   catch(System::Sysutils::Exception &exception)
   {
+   RecordSubtreeOperationFailure("UnInit",GetFullName()+std::string(": ")+AnsiString(exception.Message).c_str());
    Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, GetFullName()+std::string(" throw exception: ")+AnsiString(exception.Message).c_str());
 //   RDK_THROW(UExceptionWrapperBcb(GET_BCB_SYSTEM_EXCEPTION_DATA));
   }
@@ -2783,6 +2854,7 @@ void UContainer::UnInit(void)
   #ifdef BOOST_VERSION
   catch(boost::exception &exception)
   {
+   RecordSubtreeOperationFailure("UnInit",GetFullName()+std::string(": ")+exception.what());
    Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, GetFullName()+std::string(" throw exception: ")+exception.what());
 //   RDK_THROW(UExceptionWrapperBoost(exception.what()));
   }
@@ -2790,6 +2862,7 @@ void UContainer::UnInit(void)
   #ifdef CV_VERSION
   catch(cv::exception &exception)
   {
+   RecordSubtreeOperationFailure("UnInit",GetFullName()+std::string(": ")+exception.what());
    Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, GetFullName()+std::string(" throw exception: ")+exception.what());
 //   RDK_THROW(UExceptionWrapperOpenCv(exception.what()));
   }
@@ -2797,6 +2870,7 @@ void UContainer::UnInit(void)
  }
  RDK_SYS_CATCH
  {
+  RecordSubtreeOperationFailure("UnInit",GetFullName()+std::string(": ")+GET_SYSTEM_EXCEPTION_DATA);
   Logger->LogMessageEx(RDK_EX_ERROR, __FUNCTION__, GetFullName()+std::string(" throw system exception: ")+GET_SYSTEM_EXCEPTION_DATA);
 //  RDK_THROW(UExceptionWrapperSEH(GET_SYSTEM_EXCEPTION_DATA));
  }

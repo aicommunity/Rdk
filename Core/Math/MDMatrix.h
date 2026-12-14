@@ -408,29 +408,23 @@ void MDMatrix<T>::Resize(int rows, int cols, T defvalue)
  else
  if(cols<Cols) // матрица уменьшилась по числу колонок, переносим данные в старой памяти
  {
-  T* old_pos=Data+1*Cols;
-  T* new_pos=Data+cols;
-  for(int i=1;i<rows;i++)
-  {
-   memmove(new_pos,old_pos,cols*sizeof(T));
-   new_pos+=cols;
-   old_pos+=Cols;
-  }
+  // The new layout can have more rows than the old one (cable grids).
+  // Pack only the retained rectangle before initializing the new rows.
+  const int retained=(rows<Rows)?rows:Rows;
+  for(int i=1;i<retained;i++)
+   memmove(Data+i*cols,Data+i*Cols,cols*sizeof(T));
   for(int i=Rows;i<rows;i++)
    for(int j=0;j<cols;j++)
     Data[i*cols+j]=defvalue;
  }
  else // Матрица увеличилась без реалокации, переносим данные в старой памяти
  {
-  int c_rows=(Rows<rows)?Rows:rows;
-  T* old_pos=Data+(c_rows-1)*Cols;
-  T* new_pos=Data+(c_rows-1)*cols;
-  for(int i=c_rows;i>0;i--)
-  {
-   memmove(new_pos,old_pos,Cols*sizeof(T));
-   new_pos-=cols;
-   old_pos-=Cols;
-  }
+  // Unpack from the last retained row. Avoid pointers outside the buffer
+  // for empty matrices and skip the unchanged first row and equal strides.
+  const int retained=(rows<Rows)?rows:Rows;
+  if(Cols && Cols!=cols)
+   for(int i=retained-1;i>0;i--)
+    memmove(Data+i*cols,Data+i*Cols,Cols*sizeof(T));
   for(int i=Rows;i<rows;i++)
    for(int j=0;j<cols;j++)
     Data[i*cols+j]=defvalue;
@@ -455,21 +449,24 @@ template<class T>
 void MDMatrix<T>::Assign(int rows, int cols, const T *data)
 {
  Resize(rows, cols);
- *this=data;
+ if(rows>0 && cols>0)
+  *this=data;
 }
 
 template<class T>
 void MDMatrix<T>::Assign(int rows, int cols, T value)
 {
  Resize(rows, cols);
- *this=value;
+ if(rows>0 && cols>0)
+  *this=value;
 }
 
 template<class T>
 void MDMatrix<T>::Assign(int rows, int cols, const void *data)
 {
  Resize(rows,cols);
- *this=data;
+ if(rows>0 && cols>0)
+  *this=data;
 }
 
 template<class T>
@@ -640,7 +637,7 @@ MMatrixSize MDMatrix<T>::GetMatrixSize(void) const
 template<class T>
 bool MDMatrix<T>::Resize(const MMatrixSize &size)
 {
- if(size.GetDimensions() != 2)
+ if(size.GetDimensions() != 2 || size[0]<0 || size[1]<0)
   return false;
 
  Resize(size[0],size[1]);

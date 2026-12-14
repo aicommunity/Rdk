@@ -21,6 +21,10 @@ See file license.txt for more information
 
 namespace RDK {
 
+namespace {
+thread_local const UEnvironment* manuallySteppedEnvironment = nullptr;
+}
+
 // --------------------------
 // Constructors & destructors
 // --------------------------
@@ -181,7 +185,11 @@ bool UEnvironment::SetUseIndTimeStepFlag(bool value)
 {
  UseIndTimeStepFlag=value;
  if(Model)
+ {
   Model->ChangeUseIndTimeStepMode(value);
+  if(!value)
+   Model->SetGlobalTimeStep(Model->GetTimeStep());
+ }
  return true;
 }
 // --------------------------
@@ -304,6 +312,9 @@ bool UEnvironment::CreateModel(const NameT& classname)
 
  Model->SetLogger(Logger);
  Model->SetEnvironment(this);
+ Model->ChangeUseIndTimeStepMode(UseIndTimeStepFlag);
+ if(!UseIndTimeStepFlag)
+  Model->SetGlobalTimeStep(Model->GetTimeStep());
  Ready=false;
  // Инвалидируем кэш компонента расчета при создании новой модели
  CachedCalculationComponent = UEPtr<UContainer>(0);
@@ -344,6 +355,9 @@ bool UEnvironment::CreateModel(const UId& classid)
 
  Model->SetLogger(Logger);
  Model->SetEnvironment(this);
+ Model->ChangeUseIndTimeStepMode(UseIndTimeStepFlag);
+ if(!UseIndTimeStepFlag)
+  Model->SetGlobalTimeStep(Model->GetTimeStep());
  Ready=false;
  // Инвалидируем кэш компонента расчета при создании новой модели
  CachedCalculationComponent = UEPtr<UContainer>(0);
@@ -800,7 +814,9 @@ bool UEnvironment::CreateStructure(void)
 
  Structured=true;
 
- if(!Build())
+ const auto buildFailureSequence=OperationFailureSequence();
+ Build();
+ if(HasOperationFailureSince(buildFailureSequence))
   return false;
 
  return true;
@@ -826,6 +842,23 @@ bool UEnvironment::DestroyStructure(void)
 bool UEnvironment::IsCalcFinished(void) const
 {
  return CalcFinishedFlag;
+}
+
+bool UEnvironment::CalculateModelStep()
+{
+ struct RestoreManualMode
+ {
+  const UEnvironment* previous;
+  UEnvironment* environment;
+  ULongId selected;
+  ~RestoreManualMode() {
+   manuallySteppedEnvironment = previous;
+   environment->SetModelCalculationComponent(selected);
+  }
+ } restore{manuallySteppedEnvironment,this,GetModelCalculationComponent()};
+ manuallySteppedEnvironment = this;
+ SetModelCalculationComponent(ULongId());
+ return Calculate();
 }
 
 // Вызов расчета в режиме реального времени
@@ -1092,8 +1125,20 @@ bool UEnvironment::ABuild(void)
 
  if(ModelCalculationComponent.GetSize() == 0)
  {
-  if(!Model->Build())
+  const auto ownFailureSequence=OperationFailureSequence();
+  const auto childFailureSequence=Model->OperationFailureSequence();
+  Model->Build();
+  if(Model->HasOperationFailureSince(childFailureSequence))
+  {
+   // Environment's Model may be a separate ownership root. Forward its
+   // diagnostic explicitly, without relying on a lifecycle return value.
+   if(!HasOperationFailureSince(ownFailureSequence))
+   {
+    const auto failure=Model->LastOperationFailure();
+    RecordOperationFailure(failure.Operation,failure.Reason);
+   }
    return false;
+  }
  }
  else
  {
@@ -1103,8 +1148,18 @@ bool UEnvironment::ABuild(void)
   if(!destcont)
    return false;
 
-  if(!destcont->Build())
+  const auto ownFailureSequence=OperationFailureSequence();
+  const auto childFailureSequence=destcont->OperationFailureSequence();
+  destcont->Build();
+  if(destcont->HasOperationFailureSince(childFailureSequence))
+  {
+   if(!HasOperationFailureSince(ownFailureSequence))
+   {
+    const auto failure=destcont->LastOperationFailure();
+    RecordOperationFailure(failure.Operation,failure.Reason);
+   }
    return false;
+  }
  }
 
  return true;
@@ -1167,7 +1222,8 @@ bool UEnvironment::ACalculate(void)
   return true;
 
  // Проверяет, прошло ли с момента последнего расчета времени больше чем интервал
- if(MinInterstepsInterval>0 && CalcDiffTime(cur_time,LastStepStartTime)<MinInterstepsInterval)
+ if(MinInterstepsInterval>0 && manuallySteppedEnvironment != this &&
+    CalcDiffTime(cur_time,LastStepStartTime)<MinInterstepsInterval)
   return true;
 
  if(IsCalcFinished())
