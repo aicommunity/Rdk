@@ -233,12 +233,14 @@ public slots:
     void actionCopyConfig();
     void actionAutoCopyConfig();
     void actionRenameConfig();
+    void actionCopyConfigFolderPath();
     void actionExit();
     void actionConfigOptions();
     void actionCreateSaveMockLibs();
     void actionBuildMode1();
     void actionBuildMode2();
     void actionBuildMode3();
+    void updateCopyConfigFolderPathAction();
 
 
     // calculate menu
@@ -299,6 +301,9 @@ private:
 
     // Helper methods
     void createThemeMenu();
+    void createWorkspaceLayoutMenu();
+    void applyNamedWorkspace(const QString& key);
+    void captureNamedWorkspace(const QString& key);
     void updateThemeMenuState();
     void updateRecentConfigsMenu();
     void addToRecentConfigs(const QString& path);

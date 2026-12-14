@@ -18,6 +18,10 @@ UWatch::UWatch(QWidget *parent, RDK::UApplication* app)
 {
     ui->setupUi(this);
     setAccessibleName("UWatch");
+    ui->actionChart_settings->setCheckable(true);
+    ui->actionSeries_settings->setCheckable(true);
+    connect(ui->tabWidget, &QTabWidget::currentChanged, this,
+            [this](int) { syncInspectorActions(); });
     
     // Стили для табов теперь применяются через глобальные стили из QSS
     // Это позволяет правильно работать с темной и светлой темами
@@ -113,6 +117,59 @@ UWatchTab *UWatch::ensureCurrentTab()
     return getCurrentTab();
 }
 
+int UWatch::watchTabCount() const
+{
+    return ui && ui->tabWidget ? ui->tabWidget->count() : 0;
+}
+
+UWatchTab *UWatch::watchTabAt(int index) const
+{
+    if (!ui || !ui->tabWidget || index < 0 || index >= ui->tabWidget->count())
+        return nullptr;
+    return qobject_cast<UWatchTab*>(ui->tabWidget->widget(index));
+}
+
+QString UWatch::watchTabTitle(int index) const
+{
+    if (!ui || !ui->tabWidget || index < 0 || index >= ui->tabWidget->count())
+        return QString();
+    QString title = ui->tabWidget->tabText(index).trimmed();
+    if (title.isEmpty())
+        title = tr("Watch %1").arg(index + 1);
+    return title;
+}
+
+int UWatch::indexOfWatchTab(const UWatchTab *watchTab) const
+{
+    return ui && ui->tabWidget ? ui->tabWidget->indexOf(const_cast<UWatchTab*>(watchTab)) : -1;
+}
+
+bool UWatch::movePanelBetweenTabs(UWatchTab *source, int panelIndex, int destinationTabIndex)
+{
+    if (!source || !ui || !ui->tabWidget || destinationTabIndex < 0
+        || destinationTabIndex >= ui->tabWidget->count())
+        return false;
+    UWatchTab* destination = watchTabAt(destinationTabIndex);
+    if (panelIndex < 0 || panelIndex >= source->countGraphs())
+        return false;
+    UWatchChart* chart = source->getChart(panelIndex);
+    if (!destination || destination == source || !chart)
+        return false;
+
+    chart->ensurePanelId();
+    const NMSDK::Plot::PlotPanel snapshot = chart->toPlotPanel();
+    if (!destination->restorePanelSnapshot(destination->countGraphs(), snapshot, true))
+        return false;
+    if (!source->deletePanelImpl(panelIndex))
+    {
+        destination->deletePanelImpl(destination->countGraphs() - 1);
+        return false;
+    }
+
+    ui->tabWidget->setCurrentWidget(destination);
+    return true;
+}
+
 
 void UWatch::on_actionCreate_tab_triggered()
 {
@@ -187,6 +244,22 @@ void UWatch::on_actionQuick_save_triggered()
     current_tab->quickSaveAllCharts();
 }
 
+void UWatch::on_actionSave_watch_template_triggered()
+{
+    UWatchTab* current_tab = ensureCurrentTab();
+    if (!current_tab)
+        return;
+    current_tab->saveWatchTemplateDialog();
+}
+
+void UWatch::on_actionLoad_watch_template_triggered()
+{
+    UWatchTab* current_tab = ensureCurrentTab();
+    if (!current_tab)
+        return;
+    current_tab->loadWatchTemplateDialog();
+}
+
 void UWatch::createTab()
 {
     // пока что так
@@ -200,9 +273,16 @@ void UWatch::createTab()
     // accessibleName задаём сразу: CalcFullName() → ключ XML Interface.xml
     tab.push_back(new UWatchTab(this, application));
     tab.last()->setAccessibleName(tabKey);
+    UWatchTab* createdTab = tab.last();
+    connect(createdTab, &UWatchTab::inspectorStateChanged, this,
+            [this, createdTab]() {
+                if (getCurrentTab() == createdTab)
+                    syncInspectorActions();
+            });
 
     ui->tabWidget->addTab(tab.last(), tabKey);
     ui->tabWidget->setCurrentIndex(ui->tabWidget->count()-1);
+    syncInspectorActions();
 
     // Обновляем стили табов после создания новой вкладки
     QTimer::singleShot(0, this, [this]() {
@@ -339,6 +419,17 @@ void UWatch::on_tabWidget_currentChanged(int index)
 {
  if(index >=0 && index<tab.size())
   tab[index]->UpdateInterface();
+ syncInspectorActions();
+}
+
+void UWatch::syncInspectorActions()
+{
+    UWatchTab* current = getCurrentTab();
+    const bool visible = current && current->isInspectorVisible();
+    const PlotInspectorPage page = visible ? current->currentInspectorPage()
+                                           : PlotInspectorPage::Chart;
+    ui->actionChart_settings->setChecked(visible && page == PlotInspectorPage::Chart);
+    ui->actionSeries_settings->setChecked(visible && page == PlotInspectorPage::Series);
 }
 
 void UWatch::updateTheme()
@@ -366,4 +457,3 @@ void UWatch::updateTheme()
         }
     }
 }
-

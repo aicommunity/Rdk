@@ -13,6 +13,7 @@ See file license.txt for more information
 #define UEngine_CPP
 
 #include "UEngine.h"
+#include "UPropertyText.h"
 //#include "UEnvException.h"
 #include "UXMLEnvSerialize.h"
 //#include "Libraries/IO/UFileIO.h"
@@ -4196,8 +4197,7 @@ int UEngine::Model_SetComponentPropertyValue(const char *stringid, const char *p
    if(!cont)
 	return RDK_E_MODEL_COMPONENT_NOT_FOUND;
 
-   cont->SetPropertyValue(paramname,buffer);
-   res=RDK_SUCCESS;
+   res=detail::ApplyPropertyText(*cont,paramname,buffer);
   }
   catch (RDK::UException &exception)
   {

@@ -65,6 +65,50 @@ QVector<QPointF> sampleTimeSeries(RDK::UEnvironment* env,
     return timeSeriesEnvelope(reader->XData, reader->YData, yOffset, viewMin, viewMax);
 }
 
+QVector<QPointF> decimatePointsEnvelope(const QVector<QPointF>& src, int drawBudget)
+{
+    const int n = src.size();
+    if (n <= drawBudget || drawBudget < 2)
+        return src;
+
+    QVector<QPointF> points;
+    points.reserve(drawBudget + 2);
+    const int bucketCount = qMax(1, drawBudget / 2);
+    const int bucketSize = (n + bucketCount - 1) / bucketCount;
+    for (int b = 0; b < bucketCount; ++b)
+    {
+        const int start = b * bucketSize;
+        if (start >= n)
+            break;
+        const int end = qMin(n, start + bucketSize);
+        int minIdx = start;
+        int maxIdx = start;
+        for (int i = start + 1; i < end; ++i)
+        {
+            if (src[i].y() < src[minIdx].y())
+                minIdx = i;
+            if (src[i].y() > src[maxIdx].y())
+                maxIdx = i;
+        }
+        if (minIdx <= maxIdx)
+        {
+            points.push_back(src[minIdx]);
+            if (maxIdx != minIdx)
+                points.push_back(src[maxIdx]);
+        }
+        else
+        {
+            points.push_back(src[maxIdx]);
+            if (maxIdx != minIdx)
+                points.push_back(src[minIdx]);
+        }
+    }
+    const QPointF last = src.last();
+    if (points.isEmpty() || points.last() != last)
+        points.push_back(last);
+    return points;
+}
+
 QVector<QPointF> samplePropertyPair(RDK::UEnvironment* env,
                                     const PlotSeries& series,
                                     double yOffset,

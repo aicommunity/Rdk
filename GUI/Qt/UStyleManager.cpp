@@ -9,10 +9,13 @@
 #include <QDir>
 #include <QCoreApplication>
 #include <QFontDatabase>
+#include <QFontMetrics>
 #include <QDockWidget>
 #include <QMdiSubWindow>
 #include <QEvent>
 #include <QWidget>
+#include <QScreen>
+#include <QGuiApplication>
 
 namespace {
 
@@ -62,6 +65,7 @@ UStyleManager* UStyleManager::instance()
 }
 
 UStyleManager::UStyleManager()
+    : QObject(nullptr)
 {
     setDefaults();
 }
@@ -86,6 +90,7 @@ void UStyleManager::setDefaults()
     // Цвета связей
     m_linkSolid = QColor(80, 120, 200);           // #5078C8
     m_linkDashed = QColor(120, 160, 220);         // #78A0DC
+    m_linkReverse = QColor(5, 150, 105);          // #059669
     m_linkWidth = 2.0;
     
     // Цвета drag
@@ -192,6 +197,7 @@ void UStyleManager::applyThemeColors(const QJsonObject& root)
         QJsonObject link = root["link"].toObject();
         m_linkSolid = parseColor(link, "solid", m_linkSolid);
         m_linkDashed = parseColor(link, "dashed", m_linkDashed);
+        m_linkReverse = parseColor(link, "reverse", m_linkReverse);
         m_linkWidth = parseDouble(link, "width", m_linkWidth);
     }
     
@@ -284,6 +290,29 @@ void UStyleManager::applySystemUiFonts(QApplication* app)
     QFont uiFont = QFontDatabase::systemFont(QFontDatabase::GeneralFont);
     if(uiFont.pointSizeF() <= 0 && uiFont.pixelSize() <= 0)
         uiFont = app->font();
+
+#ifdef Q_OS_WIN
+    // Soft-cap oversized Windows UI fonts so compact chrome stays usable.
+    qreal scale = 1.0;
+    if(QScreen* screen = QGuiApplication::primaryScreen())
+    {
+        scale = qMax(screen->logicalDotsPerInchX() / 96.0, screen->devicePixelRatio());
+    }
+    constexpr qreal kScaleCapThreshold = 1.25;
+    constexpr qreal kMaxPointSize = 12.0;
+    if(scale >= kScaleCapThreshold && uiFont.pointSizeF() > kMaxPointSize)
+    {
+        static bool logged = false;
+        if(!logged)
+        {
+            qDebug() << "UStyleManager: capping UI font from" << uiFont.pointSizeF()
+                     << "pt to" << kMaxPointSize << "pt (scale" << scale << ")";
+            logged = true;
+        }
+        uiFont.setPointSizeF(kMaxPointSize);
+    }
+#endif
+
     app->setFont(uiFont);
 
     if(!m_titleFontPolisher)
@@ -299,6 +328,15 @@ void UStyleManager::applySystemUiFonts(QApplication* app)
         if(qobject_cast<QDockWidget*>(widget) || qobject_cast<QMdiSubWindow*>(widget))
             applyTitleBarFont(widget);
     }
+}
+
+int UStyleManager::densitySpace(int units)
+{
+    if(units <= 0)
+        return 0;
+    QFontMetrics fm(QApplication::font());
+    const int step = qMax(1, fm.height() / 4);
+    return units * step;
 }
 
 QFont UStyleManager::titleBarFont() const
@@ -496,6 +534,7 @@ bool UStyleManager::switchTheme(const QString& themeName, QApplication* app)
         app->setStyleSheet(m_styleSheet);
         applySystemUiFonts(app);
         m_stylesPath = path;
+        emit themeChanged();
         return true;
     }
 

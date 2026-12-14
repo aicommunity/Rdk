@@ -63,8 +63,14 @@ protected: // Данные
 StringListT Lines;
 
 // Кэш позиций секций для быстрого поиска
-mutable std::map<StringT, StringListIteratorT> SectionCache;
-mutable bool CacheValid;
+std::map<StringT, StringListIteratorT> SectionCache;
+bool CacheValid = false;
+
+void InvalidateSections()
+{
+ CacheValid = false;
+ SectionCache.clear();
+}
 
 public: // Методы
 // --------------------------
@@ -95,10 +101,10 @@ UIniFile(void)
 };
 
 UIniFile(const UIniFile<CharT> &ini)
- : SComment(ini.SComment), 
-   Lines(ini.Lines)
+ : NoCommentSymbols(ini.NoCommentSymbols), NoNameSymbols(ini.NoNameSymbols),
+   SComment(ini.SComment), Lines(ini.Lines)
 {
-};
+}
 
 ~UIniFile(void)
 {
@@ -279,8 +285,7 @@ bool Add(const StringT &section)
 
  Lines.push_back(StringT(1,'[')+section+StringT(1,']'));
  
- // Инвалидируем кэш при добавлении секции
- CacheValid = false;
+ InvalidateSections();
 
  return true;
 };
@@ -337,8 +342,8 @@ bool Rename(const StringT &section, const StringT &newsection)
 
  if(FindSection(section,result,startname,stopname) && result)
  {
-  *result=result->substr(0,startname-1)+newsection+result->substr(stopname+1);
-  CacheValid = false; // Инвалидируем кэш при переименовании
+  *result=result->substr(0,startname)+newsection+result->substr(stopname+1);
+  InvalidateSections();
   return true;
  }
 
@@ -356,7 +361,7 @@ bool Rename(const StringT &section, const StringT &variable, const StringT &newv
 
  if(FindVariable(section,variable,result,startname,stopname,startvalue) && result)
  {
-  *result=result->substr(0,startname-1)+newvariable+result->substr(stopname+1);
+  *result=result->substr(0,startname)+newvariable+result->substr(stopname+1);
   return true;
  }
 
@@ -366,6 +371,7 @@ bool Rename(const StringT &section, const StringT &variable, const StringT &newv
 // Очищает ini-файл
 bool Delete(void)
 {
+ InvalidateSections();
  Lines.clear();
  return true;
 };
@@ -382,6 +388,7 @@ bool Delete(const StringT &section)
  if(I == J)
   return true;
 
+ InvalidateSections();
  K=I;
  ++I;
  Lines.erase(K);
@@ -389,7 +396,6 @@ bool Delete(const StringT &section)
  {
   if(DecodeAsSection(*I, start, stop))
   {
-   CacheValid = false; // Инвалидируем кэш при удалении секции
    return true;
   }
 
@@ -397,7 +403,6 @@ bool Delete(const StringT &section)
   Lines.erase(K);
  }
 
- CacheValid = false; // Инвалидируем кэш при удалении секции
  return true;
 };
 
@@ -407,8 +412,7 @@ bool Delete(const StringT &section, const StringT &variable)
  typename list<StringT>::iterator I;
 
  I=FindVariable(section,variable);
-
- Lines.erase(I);
+ if(I!=Lines.end()) Lines.erase(I);
  return true;
 };
 
@@ -419,6 +423,7 @@ bool LoadFromFile(const StringT &FileName)
  basic_fstream<CharT> file(FileName.c_str(), ios::in);
  StringT buffer;
 
+ InvalidateSections();
  Lines.clear();
 
  if(!file || !file.is_open())
@@ -470,13 +475,18 @@ bool SaveToFile(const StringT &FileName)
 // Оператор присваивания
 // Метод не воздействует на FileName и SearchErrorStringT
 // Метод не делает ничего, если FileName == ""
-UIniFile& operator = (const UIniFile &inifile)
+UIniFile& operator=(const UIniFile& ini)
 {
- Lines=inifile.Lines;
- SComment=inifile.SComment;
-
+ if(this!=&ini)
+ {
+  InvalidateSections();
+  NoCommentSymbols=ini.NoCommentSymbols;
+  NoNameSymbols=ini.NoNameSymbols;
+  SComment=ini.SComment;
+  Lines=ini.Lines;
+ }
  return *this;
-};
+}
 
 // Возвращает значение переменной variable секции section
 // Если секции и/или переменной не существует, то возвращается строка 'default'
@@ -519,7 +529,7 @@ bool operator () (const StringT &section, const StringT &variable, const StringT
 
 protected: // скрытые методы
 // Построение кэша секций
-void BuildSectionCache(void) const
+void BuildSectionCache(void)
 {
  SectionCache.clear();
  typename list<StringT>::iterator I = Lines.begin();
@@ -531,7 +541,8 @@ void BuildSectionCache(void) const
   if(DecodeAsSection(*I, start, stop))
   {
    StringT section_name = I->substr(start, stop-start+1);
-   SectionCache[section_name] = I;
+   // Match the historical linear lookup for duplicate section names.
+   SectionCache.emplace(section_name,I);
   }
   ++I;
  }
@@ -542,39 +553,9 @@ void BuildSectionCache(void) const
 // Метод возвращает итератор на найденную строку или end
 StringListIteratorT FindSection(const StringT &section)
 {
- // Используем кэш если он валиден
- if(CacheValid)
- {
-  auto it = SectionCache.find(section);
-  if(it != SectionCache.end())
-   return it->second;
-  return Lines.end();
- }
- 
- // Иначе делаем линейный поиск и строим кэш
- typename list<StringT>::iterator I,J;
- SizeT start=0,stop=0;
-
- I=Lines.begin(); J=Lines.end();
-
- while(I != J)
-  {
-   if(DecodeAsSection(*I, start, stop))
-   {
-    StringT section_name = I->substr(start,stop-start+1);
-    // Сохраняем в кэш
-    SectionCache[section_name] = I;
-    
-    if(section == section_name)
-    {
-     CacheValid = true;
-     return I;
-    }
-   }
-   ++I;
-  }
-
- return I;
+ if(!CacheValid) BuildSectionCache();
+ auto it=SectionCache.find(section);
+ return it==SectionCache.end()?Lines.end():it->second;
 };
 
 // Метод поиска строки описания секции 'section'
@@ -611,7 +592,7 @@ bool FindSection(const StringT &section, StringT* &result, SizeT &start, SizeT &
 StringListIteratorT FindVariable(const StringT &section, const StringT &variable, int k=0)
 {
  typename list<StringT>::iterator I,J;
- int startname=0, stopname=0, startvalue=0;
+ SizeT startname=0, stopname=0, startvalue=0;
 
  I=FindSection(section);
  J=Lines.end();

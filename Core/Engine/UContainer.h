@@ -87,6 +87,8 @@ typedef std::map<UEPtr<UContainer>, NameT> UAStaticContainerMap;
 
 class RDK_LIB_TYPE UContainer: public UComponent
 {
+protected:
+ void RecordSubtreeOperationFailure(const std::string& operation,const std::string& reason);
 public:
 typedef std::unordered_map<NameT,UPVariable> PointerMapT;
 typedef std::unordered_map<NameT,UPVariable>::iterator PointerMapIteratorT;
@@ -807,6 +809,11 @@ virtual void SharesUnInit(void);
 // --------------------------
 // Восстановление настроек по умолчанию и сброс процесса счета
 virtual bool Default(void);
+
+/// Disconnect this object's incoming registered and direct property sources.
+/// Does not recurse or reset values. Copy uses it before overwriting properties;
+/// ordinary Build/Reset/Default retain the existing live wiring.
+void DisconnectPropertyDataSources(void);
 
 /// Если subcomps == true то также сбрасывает параметры всех дочерних компонент
 virtual bool DefaultAll(UContainer* cont, bool subcomps);

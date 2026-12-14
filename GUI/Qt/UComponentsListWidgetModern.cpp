@@ -1,4 +1,8 @@
 #include "UComponentsListWidgetModern.h"
+#include "Plot/WatchPropertyDndPayload.h"
+#include <QDrag>
+#include <QMimeData>
+#include <QMouseEvent>
 #include "ui_UComponentsListWidgetModern.h"
 
 #include <QDebug>
@@ -14,6 +18,7 @@
 #include <QSignalBlocker>
 #include <QVBoxLayout>
 #include <QSet>
+#include <QHash>
 #include <QTimer>
 #include <QMouseEvent>
 #include <QKeyEvent>
@@ -40,6 +45,7 @@
 #include <QShortcut>
 #include <QLineEdit>
 #include <QToolTip>
+#include <QLocale>
 #include <QCursor>
 #include <QAbstractItemView>
 #include <QListView>
@@ -48,6 +54,8 @@
 #include <limits>
 #include <locale>
 #include <sstream>
+
+#include <functional>
 
 #include "../../Deploy/Include/rdk_error_codes.h"
 #include "../../Core/Utilities/USupport.h"
@@ -133,6 +141,30 @@ constexpr int kFavRoleComponent = Qt::UserRole + 2;
 constexpr int kPropRoleIsGroup = Qt::UserRole + 3;
 constexpr int kMinNameColumnWidth = 120;
 constexpr int kMinEditorWidth = 120;
+
+void setPropertyHelp(QTreeWidgetItem* item, RDK::UContainerDescription* description,
+                     const std::string& name)
+{
+    if(!description)
+        return;
+    const auto& properties = description->GetProperties();
+    const auto found = properties.find(name);
+    if(found == properties.end())
+        return;
+    const auto& info = found->second;
+    const auto title = QString::fromStdString(info.Header).trimmed().toHtmlEscaped();
+    auto body = QString::fromStdString(info.Description).trimmed().toHtmlEscaped();
+    if(title.isEmpty() && body.isEmpty())
+        return;
+    body.replace('\n', QStringLiteral("<br>"));
+    const QString key = QString::fromStdString(name).toHtmlEscaped();
+    QString help = QStringLiteral("<b>") + key + QStringLiteral("</b>");
+    if(!title.isEmpty() && title!=key)
+        help += QStringLiteral(" — ") + title;
+    if(!body.isEmpty())
+        help += QStringLiteral("<br>");
+    item->setToolTip(0, QStringLiteral("<qt>") + help + body + QStringLiteral("</qt>"));
+}
 
 QTreeWidgetItem* propertyItemFromIndex(QTreeWidget* tree, const QModelIndex& index)
 {
@@ -549,7 +581,7 @@ UComponentsListWidgetModern::UComponentsListWidgetModern(QWidget *parent, RDK::U
     }
     filterLineEdit = new QLineEdit(this);
     filterLineEdit->setObjectName(QStringLiteral("componentsFilterLineEdit"));
-    filterLineEdit->setPlaceholderText(tr("Фильтр компонентов..."));
+    filterLineEdit->setPlaceholderText(tr("Filter components / properties / path…"));
     filterLineEdit->setClearButtonEnabled(true);
     connect(filterLineEdit, &QLineEdit::textChanged,
             this, &UComponentsListWidgetModern::handleFilterTextChanged);
@@ -1585,6 +1617,7 @@ void UComponentsListWidgetModern::reloadPropertys(bool forceReload)
                 QTreeWidgetItem* parametersItem = new QTreeWidgetItem(ui->treeWidgetParameters);
                 QString parameterName = QString::fromLocal8Bit(i->first.c_str());
                 parametersItem->setText(0, parameterName);
+                setPropertyHelp(parametersItem, class_desc.Get(), i->first);
                 cont->GetPropertyValue(i->first, buffer);
                 if(RDK::IsMatrixPropertyTypeName(i->second.Property->GetLanguageType().name()))
                     buffer = RDK::NormalizeMatrixPropertyText(buffer);
@@ -1609,6 +1642,7 @@ void UComponentsListWidgetModern::reloadPropertys(bool forceReload)
                 QTreeWidgetItem* stateItem = new QTreeWidgetItem(ui->treeWidgetState);
                 QString stateName = QString::fromLocal8Bit(i->first.c_str());
                 stateItem->setText(0, stateName);
+                setPropertyHelp(stateItem, class_desc.Get(), i->first);
                 cont->GetPropertyValue(i->first, buffer);
                 if(RDK::IsMatrixPropertyTypeName(i->second.Property->GetLanguageType().name()))
                     buffer = RDK::NormalizeMatrixPropertyText(buffer);
@@ -1629,6 +1663,7 @@ void UComponentsListWidgetModern::reloadPropertys(bool forceReload)
                 QTreeWidgetItem* inputItem = new QTreeWidgetItem(ui->treeWidgetInputs);
                 QString inputName = QString::fromLocal8Bit(i->first.c_str());
                 inputItem->setText(0, inputName);
+                setPropertyHelp(inputItem, class_desc.Get(), i->first);
                 cont->GetPropertyValue(i->first, buffer);
                 if(RDK::IsMatrixPropertyTypeName(i->second.Property->GetLanguageType().name()))
                     buffer = RDK::NormalizeMatrixPropertyText(buffer);
@@ -1650,6 +1685,7 @@ void UComponentsListWidgetModern::reloadPropertys(bool forceReload)
                 QTreeWidgetItem* outputItem = new QTreeWidgetItem(ui->treeWidgetOutputs);
                 QString outputName = QString::fromLocal8Bit(i->first.c_str());
                 outputItem->setText(0, outputName);
+                setPropertyHelp(outputItem, class_desc.Get(), i->first);
                 cont->GetPropertyValue(i->first, buffer);
                 if(RDK::IsMatrixPropertyTypeName(i->second.Property->GetLanguageType().name()))
                     buffer = RDK::NormalizeMatrixPropertyText(buffer);
@@ -2097,14 +2133,54 @@ void UComponentsListWidgetModern::handleSnapshotUpdated(NMSDK::UGuiSnapshotPtr s
 
 void UComponentsListWidgetModern::handleFilterTextChanged(const QString &text)
 {
-    if(!componentsTree)
-        return;
-
     componentFilterText = text.trimmed();
-    applyFilter(componentsTree->invisibleRootItem());
+    if(componentsTree)
+    {
+        applyFilter(componentsTree->invisibleRootItem());
+        componentsTree->update();
+    }
+    applyPropertyTreeFilter();
+}
 
-    // Обновляем виджет для отображения изменений
-    componentsTree->update();
+void UComponentsListWidgetModern::applyPropertyTreeFilter()
+{
+    auto filterTree = [this](QTreeWidget* tree) {
+        if(!tree)
+            return;
+        const bool hasFilter = !componentFilterText.isEmpty();
+        for(int g = 0; g < tree->topLevelItemCount(); ++g)
+        {
+            QTreeWidgetItem* group = tree->topLevelItem(g);
+            if(!group)
+                continue;
+            bool groupVisible = !hasFilter;
+            for(int i = 0; i < group->childCount(); ++i)
+            {
+                QTreeWidgetItem* item = group->child(i);
+                if(!item)
+                    continue;
+                const QString name = propertyNameForItem(item);
+                const QString typeCol = item->columnCount() > 2 ? item->text(2) : QString();
+                const bool match = !hasFilter
+                    || name.contains(componentFilterText, Qt::CaseInsensitive)
+                    || item->text(0).contains(componentFilterText, Qt::CaseInsensitive)
+                    || typeCol.contains(componentFilterText, Qt::CaseInsensitive);
+                item->setHidden(!match);
+                if(match)
+                    groupVisible = true;
+            }
+            group->setHidden(!groupVisible);
+            if(groupVisible && hasFilter)
+                group->setExpanded(true);
+        }
+    };
+
+    filterTree(ui->treeWidgetParameters);
+    filterTree(ui->treeWidgetState);
+    filterTree(ui->treeWidgetInputs);
+    filterTree(ui->treeWidgetOutputs);
+    filterTree(ui->treeWidgetFavorites);
+    filterTree(m_unifiedTree);
 }
 
 void UComponentsListWidgetModern::rebuildTreeFromSnapshot(const NMSDK::UGuiSnapshotPtr &snapshot)
@@ -2115,43 +2191,113 @@ void UComponentsListWidgetModern::rebuildTreeFromSnapshot(const NMSDK::UGuiSnaps
     const int scrollMax = componentsTree->verticalScrollBar()->maximum();
     const int scrollPos = componentsTree->verticalScrollBar()->value();
 
-    QSignalBlocker blocker(componentsTree);
-    componentsTree->clear();
-
-    auto *rootItem = new QTreeWidgetItem(componentsTree);
+    componentsTree->setUpdatesEnabled(false);
+    const QSignalBlocker blocker(componentsTree);
+    QTreeWidgetItem* rootItem = componentsTree->topLevelItem(0);
+    if (!rootItem)
+        rootItem = new QTreeWidgetItem(componentsTree);
+    while (componentsTree->topLevelItemCount() > 1)
+        delete componentsTree->takeTopLevelItem(componentsTree->topLevelItemCount() - 1);
     rootItem->setText(0, tr("Model"));
     rootItem->setData(0, Qt::UserRole, QString());
     rootItem->setExpanded(true);
 
+    const auto& componentNames = snapshot->ComponentOrder;
+    QSet<QString> presentNames;
+    for (const QString& name : componentNames)
+    {
+        const auto summary = snapshot->Components.value(name);
+        if (!summary.LongName.isEmpty())
+            presentNames.insert(summary.LongName);
+    }
+
+    // Remove only deleted branches; existing items keep their identity, expansion and selection.
+    std::function<void(QTreeWidgetItem*)> pruneDeleted = [&](QTreeWidgetItem* parent) {
+        if (!parent)
+            return;
+        for (int i = parent->childCount() - 1; i >= 0; --i)
+        {
+            QTreeWidgetItem* child = parent->child(i);
+            const QString name = child->data(0, Qt::UserRole).toString();
+            if (name.isEmpty() || !presentNames.contains(name))
+                delete parent->takeChild(i);
+            else
+                pruneDeleted(child);
+        }
+    };
+    pruneDeleted(rootItem);
+
     QHash<QString, QTreeWidgetItem*> items;
     items.insert(QString(), rootItem);
+    std::function<void(QTreeWidgetItem*)> indexItems = [&](QTreeWidgetItem* parent) {
+        if (!parent)
+            return;
+        for (int i = 0; i < parent->childCount(); ++i)
+        {
+            QTreeWidgetItem* child = parent->child(i);
+            const QString name = child->data(0, Qt::UserRole).toString();
+            if (!name.isEmpty())
+                items.insert(name, child);
+            indexItems(child);
+        }
+    };
+    indexItems(rootItem);
 
-    // Pass 1: create items detached; order from ComponentOrder (model DFS), not QHash::keys().
-    const auto& componentNames = snapshot->ComponentOrder;
-    for (const QString &name : componentNames) {
+    QHash<QString, QStringList> orderedChildren;
+    for (const QString& name : componentNames)
+    {
         const auto summary = snapshot->Components.value(name);
-        auto *item = new QTreeWidgetItem();
+        if (summary.LongName.isEmpty())
+            continue;
+        QTreeWidgetItem* item = items.value(summary.LongName, nullptr);
+        if (!item)
+            item = new QTreeWidgetItem();
         item->setText(0, summary.ShortName);
         item->setToolTip(0, summary.LongName + QStringLiteral("\n") + summary.ClassName);
         item->setData(0, Qt::UserRole, summary.LongName);
         items.insert(summary.LongName, item);
+
+        const QString parentName = items.contains(summary.ParentName)
+                                       ? summary.ParentName : QString();
+        orderedChildren[parentName].push_back(summary.LongName);
     }
 
-    // Pass 2: attach under parent (or Model root).
-    for (const QString &name : componentNames) {
-        const auto summary = snapshot->Components.value(name);
-        QTreeWidgetItem *item = items.value(summary.LongName);
-        if (!item || item == rootItem)
-            continue;
-        QTreeWidgetItem *parent = items.value(summary.ParentName, rootItem);
+    // Move changed nodes in place and reorder siblings to match the model DFS order.
+    for (auto it = orderedChildren.cbegin(); it != orderedChildren.cend(); ++it)
+    {
+        QTreeWidgetItem* parent = items.value(it.key(), rootItem);
         if (!parent)
             parent = rootItem;
-        parent->addChild(item);
+        const QStringList& names = it.value();
+        for (int targetIndex = 0; targetIndex < names.size(); ++targetIndex)
+        {
+            QTreeWidgetItem* child = items.value(names.at(targetIndex), nullptr);
+            if (!child)
+                continue;
+            QTreeWidgetItem* oldParent = child->parent();
+            if (oldParent != parent)
+            {
+                if (oldParent)
+                    oldParent->removeChild(child);
+                parent->insertChild(targetIndex, child);
+            }
+            else
+            {
+                const int oldIndex = parent->indexOfChild(child);
+                if (oldIndex != targetIndex)
+                {
+                    QTreeWidgetItem* moved = parent->takeChild(oldIndex);
+                    parent->insertChild(targetIndex, moved);
+                }
+            }
+        }
     }
 
     applyFilter(rootItem);
     componentsTree->verticalScrollBar()->setMaximum(scrollMax);
     componentsTree->verticalScrollBar()->setValue(scrollPos);
+    componentsTree->setUpdatesEnabled(true);
+    componentsTree->viewport()->update();
 
     if(channelsSelectionVisible)
     {
@@ -3088,6 +3234,7 @@ void UComponentsListWidgetModern::fillUnifiedPropertyTree(RDK::UContainer* cont,
 
         auto* item = new QTreeWidgetItem(parent);
         item->setText(0, propName);
+        setPropertyHelp(item, class_desc, i->first);
         item->setData(0, kFavRoleProp, propName);
         item->setData(0, kFavRoleComponent, targetComponent);
         item->setData(0, kFavRoleDisplayPath,
@@ -3679,9 +3826,11 @@ bool UComponentsListWidgetModern::applyPropertyValueFromEditor(QTreeWidgetItem* 
 
     if(!commitPropertyValue(comp, prop, commitValue))
     {
-        QToolTip::showText(QCursor::pos(),
-                           tr("Failed to apply property value"),
-                           this);
+        const QString message = QLocale::system().language()==QLocale::Russian
+            ? tr("Не удалось применить значение свойства %1. Проверьте ввод.")
+            : tr("Could not apply the value of %1. Check the input.");
+        QToolTip::showText(QCursor::pos(), QStringLiteral("<qt>")
+                           + message.arg(prop).toHtmlEscaped() + QStringLiteral("</qt>"), this);
         return false;
     }
 
@@ -3771,6 +3920,54 @@ bool UComponentsListWidgetModern::eventFilter(QObject *obj, QEvent *event)
         {
             if(handleBoolValueMouseEvent(tree, static_cast<QMouseEvent*>(event)))
                 return true;
+            if(event->type() == QEvent::MouseButtonPress)
+            {
+                auto* mouseEvent = static_cast<QMouseEvent*>(event);
+                if(mouseEvent->button() == Qt::LeftButton)
+                {
+                    m_propertyDragPressPos = mouseEvent->pos();
+                    m_propertyDragArmed = tree->itemAt(mouseEvent->pos()) != nullptr;
+                }
+            }
+        }
+    }
+
+    if(event->type() == QEvent::MouseButtonRelease)
+    {
+        if(propertyTreeFromFilterObject(obj))
+            m_propertyDragArmed = false;
+    }
+
+    if(event->type() == QEvent::MouseMove)
+    {
+        if(QTreeWidget* tree = propertyTreeFromFilterObject(obj))
+        {
+            auto* mouseEvent = static_cast<QMouseEvent*>(event);
+            if(m_propertyDragArmed && (mouseEvent->buttons() & Qt::LeftButton)
+               && (mouseEvent->pos() - m_propertyDragPressPos).manhattanLength() > 10)
+            {
+                m_propertyDragArmed = false;
+                QTreeWidgetItem* item = tree->itemAt(mouseEvent->pos());
+                if(!item)
+                    item = tree->itemAt(m_propertyDragPressPos);
+                if(item && item->parent())
+                {
+                    NMSDK::Plot::WatchPropertyDragRef ref;
+                    ref.component = propertyComponentForItem(item);
+                    ref.property = propertyNameForItem(item);
+                    ref.channel = getWorkChannelIndex();
+                    if(!ref.component.isEmpty() && !ref.property.isEmpty())
+                    {
+                        auto* mime = new QMimeData();
+                        mime->setData(NMSDK::Plot::WatchPropertyDndPayload::mimeType(),
+                                      NMSDK::Plot::WatchPropertyDndPayload::encode(ref));
+                        auto* drag = new QDrag(tree);
+                        drag->setMimeData(mime);
+                        drag->exec(Qt::CopyAction);
+                        return true;
+                    }
+                }
+            }
         }
     }
 

@@ -316,7 +316,7 @@ void UEngineControl::StartChannel(int channel_index)
 /// Останавливает аналитику выбранного канала, или всех, если channel_index == -1
 void UEngineControl::PauseChannel(int channel_index)
 {
- if(channel_index>=GetNumChannels())
+ if(channel_index < -1 || channel_index>=GetNumChannels())
   return;
 
 // if(Timer->Enabled == false)
@@ -358,10 +358,9 @@ void UEngineControl::PauseChannel(int channel_index)
   }
   else
   {
-	if(EngineControlThreads[channel_index])
-	{
-	 EngineControlThreads[channel_index]->Pause();
-	}
+	if(!EngineControlThreads[channel_index])
+	 return;
+	EngineControlThreads[channel_index]->Pause();
 
 	if(!EngineControlThreads[channel_index]->WaitForCalculationComplete())
 	{
@@ -459,7 +458,10 @@ UEngineControl::ModelStepResult UEngineControl::stepChannels(int channel_index, 
  {
   for(int i=first; i<end; ++i)
   {
-   if(CheckCalcState(i) != csStopped || !MCore_IsChannelInit(i) || !MModel_Check(i))
+   // The state monitor can still report the last stopped snapshot just
+   // after StartChannel. Never inject a manual tick into a live worker.
+   if(!EngineControlThreads[i] || EngineControlThreads[i]->IsCalcStarted() ||
+      CheckCalcState(i) != csStopped || !MCore_IsChannelInit(i) || !MModel_Check(i))
     continue;
    const auto environment = GetEnvironmentLock(i);
    if(!environment)
@@ -654,7 +656,7 @@ void UEngineControl::TimerExecute(void)
 /// Проверяет состояние расчета
 UEngineControl::UCalcState UEngineControl::CheckCalcState(int channel_id) const
 {
- if(channel_id<0 || channel_id>GetNumChannels())
+ if(channel_id<0 || channel_id>=GetNumChannels())
   return csStopped;
 
  switch(ThreadMode)

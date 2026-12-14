@@ -22,6 +22,8 @@ public slots:
     void timerEvent(QTimerEvent*);
 
 private:
+    bool workersIdle();
+    void endUpdates();
     QBasicTimer *timer;
 
 };
