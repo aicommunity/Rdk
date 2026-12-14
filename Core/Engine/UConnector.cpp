@@ -305,6 +305,7 @@ int UConnector::GetNumActiveInputs(const NameT &connector_property_name) const
 // или вызов деструктора, если Storage == 0
 void UConnector::Free(void)
 {
+ AdvanceIdentityObservation();
  DisconnectAllItems();
  UContainer::Free();
 }
