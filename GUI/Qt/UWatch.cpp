@@ -1,5 +1,6 @@
 #include "UWatch.h"
 #include "ui_UWatch.h"
+#include "WindowWorkArea.h"
 #include <QDebug>
 #include <QStringList>
 #include <QStyle>
@@ -7,13 +8,20 @@
 #include <QTimer>
 #include <QFileDialog>
 #include <QDir>
+#include <QEvent>
 #include <QMessageBox>
+#include <QScreen>
+#include <QWindow>
 
 UWatch::UWatch(QWidget *parent, RDK::UApplication* app)
     : UVisualControllerMainWidget(parent, app), ui(new Ui::UWatch)
 {
     ui->setupUi(this);
     setAccessibleName("UWatch");
+    ui->actionChart_settings->setCheckable(true);
+    ui->actionSeries_settings->setCheckable(true);
+    connect(ui->tabWidget, &QTabWidget::currentChanged, this,
+            [this](int) { syncInspectorActions(); });
     
     // Стили для табов теперь применяются через глобальные стили из QSS
     // Это позволяет правильно работать с темной и светлой темами
@@ -25,6 +33,73 @@ UWatch::UWatch(QWidget *parent, RDK::UApplication* app)
 UWatch::~UWatch()
 {
     delete ui;
+}
+
+bool UWatch::event(QEvent* event)
+{
+    const bool handled = UVisualControllerMainWidget::event(event);
+    switch (event->type())
+    {
+    case QEvent::Show:
+    case QEvent::WindowStateChange:
+    case QEvent::LayoutRequest:
+        scheduleScreenFit();
+        break;
+    default:
+        break;
+    }
+    return handled;
+}
+
+void UWatch::scheduleScreenFit()
+{
+    if (!isVisible() || m_screenFitScheduled)
+        return;
+    m_screenFitScheduled = true;
+    QTimer::singleShot(0, this, [this]() {
+        m_screenFitScheduled = false;
+        fitToScreen();
+    });
+}
+
+void UWatch::fitToScreen()
+{
+    QWindow* window = windowHandle();
+    if (!isVisible() || !window || !isWindow())
+        return;
+    if (!m_screenChanged)
+        m_screenChanged = connect(window, &QWindow::screenChanged, this, &UWatch::scheduleScreenFit);
+
+    QScreen* target = window->screen();
+    if (m_fitScreen != target)
+    {
+        disconnect(m_workAreaChanged);
+        disconnect(m_dpiChanged);
+        m_fitScreen = target;
+        if (target)
+        {
+            m_workAreaChanged = connect(target, &QScreen::availableGeometryChanged,
+                                        this, &UWatch::scheduleScreenFit);
+            m_dpiChanged = connect(target, &QScreen::logicalDotsPerInchChanged,
+                                   this, &UWatch::scheduleScreenFit);
+        }
+    }
+    if (!target || isMinimized() || isMaximized() || isFullScreen())
+        return;
+
+    // Both geometries are in Qt's logical coordinates for the window's current screen.
+    const QRect workArea = target->availableGeometry();
+    const QRect frame = frameGeometry();
+    const QRect fitted = NMSDK::Gui::fitWindowFrameToWorkArea(frame, workArea);
+    if (fitted.size() != frame.size())
+    {
+        const QSize frameMargins = frame.size() - size();
+        resize((fitted.size() - frameMargins).expandedTo(QSize(1, 1)));
+    }
+    const QRect resizedFrame = frameGeometry();
+    const QRect placed = NMSDK::Gui::fitWindowFrameToWorkArea(resizedFrame, workArea);
+    if (placed.topLeft() != resizedFrame.topLeft())
+        move(placed.topLeft());
 }
 
 UWatchTab *UWatch::getCurrentTab()
@@ -40,6 +115,59 @@ UWatchTab *UWatch::ensureCurrentTab()
         return cur;
     createTab();
     return getCurrentTab();
+}
+
+int UWatch::watchTabCount() const
+{
+    return ui && ui->tabWidget ? ui->tabWidget->count() : 0;
+}
+
+UWatchTab *UWatch::watchTabAt(int index) const
+{
+    if (!ui || !ui->tabWidget || index < 0 || index >= ui->tabWidget->count())
+        return nullptr;
+    return qobject_cast<UWatchTab*>(ui->tabWidget->widget(index));
+}
+
+QString UWatch::watchTabTitle(int index) const
+{
+    if (!ui || !ui->tabWidget || index < 0 || index >= ui->tabWidget->count())
+        return QString();
+    QString title = ui->tabWidget->tabText(index).trimmed();
+    if (title.isEmpty())
+        title = tr("Watch %1").arg(index + 1);
+    return title;
+}
+
+int UWatch::indexOfWatchTab(const UWatchTab *watchTab) const
+{
+    return ui && ui->tabWidget ? ui->tabWidget->indexOf(const_cast<UWatchTab*>(watchTab)) : -1;
+}
+
+bool UWatch::movePanelBetweenTabs(UWatchTab *source, int panelIndex, int destinationTabIndex)
+{
+    if (!source || !ui || !ui->tabWidget || destinationTabIndex < 0
+        || destinationTabIndex >= ui->tabWidget->count())
+        return false;
+    UWatchTab* destination = watchTabAt(destinationTabIndex);
+    if (panelIndex < 0 || panelIndex >= source->countGraphs())
+        return false;
+    UWatchChart* chart = source->getChart(panelIndex);
+    if (!destination || destination == source || !chart)
+        return false;
+
+    chart->ensurePanelId();
+    const NMSDK::Plot::PlotPanel snapshot = chart->toPlotPanel();
+    if (!destination->restorePanelSnapshot(destination->countGraphs(), snapshot, true))
+        return false;
+    if (!source->deletePanelImpl(panelIndex))
+    {
+        destination->deletePanelImpl(destination->countGraphs() - 1);
+        return false;
+    }
+
+    ui->tabWidget->setCurrentWidget(destination);
+    return true;
 }
 
 
@@ -105,9 +233,7 @@ void UWatch::on_actionSave_all_charts_triggered()
     if (dir.isEmpty())
         return;
 
-    const int n = current_tab->exportAllChartsToDirectory(dir, QStringLiteral("png"));
-    if (n <= 0)
-        QMessageBox::warning(this, tr("Save all charts"), tr("No charts were saved."));
+    current_tab->exportAllChartsToDirectory(dir);
 }
 
 void UWatch::on_actionQuick_save_triggered()
@@ -115,9 +241,23 @@ void UWatch::on_actionQuick_save_triggered()
     UWatchTab* current_tab = getCurrentTab();
     if (!current_tab || current_tab->countGraphs() <= 0)
         return;
-    const int n = current_tab->quickSaveAllCharts();
-    if (n <= 0)
-        return; // errors already shown when path missing
+    current_tab->quickSaveAllCharts();
+}
+
+void UWatch::on_actionSave_watch_template_triggered()
+{
+    UWatchTab* current_tab = ensureCurrentTab();
+    if (!current_tab)
+        return;
+    current_tab->saveWatchTemplateDialog();
+}
+
+void UWatch::on_actionLoad_watch_template_triggered()
+{
+    UWatchTab* current_tab = ensureCurrentTab();
+    if (!current_tab)
+        return;
+    current_tab->loadWatchTemplateDialog();
 }
 
 void UWatch::createTab()
@@ -131,11 +271,18 @@ void UWatch::createTab()
 
     //создаем каждую новую вкладку с именем tab + номер
     // accessibleName задаём сразу: CalcFullName() → ключ XML Interface.xml
-    tab.push_back(new UWatchTab(this));
+    tab.push_back(new UWatchTab(this, application));
     tab.last()->setAccessibleName(tabKey);
+    UWatchTab* createdTab = tab.last();
+    connect(createdTab, &UWatchTab::inspectorStateChanged, this,
+            [this, createdTab]() {
+                if (getCurrentTab() == createdTab)
+                    syncInspectorActions();
+            });
 
     ui->tabWidget->addTab(tab.last(), tabKey);
     ui->tabWidget->setCurrentIndex(ui->tabWidget->count()-1);
+    syncInspectorActions();
 
     // Обновляем стили табов после создания новой вкладки
     QTimer::singleShot(0, this, [this]() {
@@ -272,6 +419,17 @@ void UWatch::on_tabWidget_currentChanged(int index)
 {
  if(index >=0 && index<tab.size())
   tab[index]->UpdateInterface();
+ syncInspectorActions();
+}
+
+void UWatch::syncInspectorActions()
+{
+    UWatchTab* current = getCurrentTab();
+    const bool visible = current && current->isInspectorVisible();
+    const PlotInspectorPage page = visible ? current->currentInspectorPage()
+                                           : PlotInspectorPage::Chart;
+    ui->actionChart_settings->setChecked(visible && page == PlotInspectorPage::Chart);
+    ui->actionSeries_settings->setChecked(visible && page == PlotInspectorPage::Series);
 }
 
 void UWatch::updateTheme()
@@ -299,4 +457,3 @@ void UWatch::updateTheme()
         }
     }
 }
-

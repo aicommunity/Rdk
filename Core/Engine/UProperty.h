@@ -72,6 +72,43 @@ using namespace std;
 #pragma warning( disable : 4700)
 #endif
 
+// A failed numeric parse must not send a default-constructed value to the setter.
+// Non-numeric types retain their existing stream operators.
+template<class T>
+bool ReadPropertyXml(USerStorageXML &storage, T &value)
+{
+ if constexpr (std::is_arithmetic_v<T>)
+  return ParseXmlNumber(storage.GetNodeText(),value);
+ else
+ {
+  operator >> (storage,value);
+  return true;
+ }
+}
+
+template<class T>
+bool ReadPropertyXml(USerStorageXML &storage, std::vector<T> &value)
+{
+ if constexpr (std::is_arithmetic_v<T>)
+ {
+  const bool children=storage.GetNodeAttribute("Type")=="std::vector";
+  int count=0;
+  auto size=storage.GetNodeAttribute("Size");
+  if(children && size.empty()) count=storage.GetNumNodes();
+  else if(!ParseXmlNumber(size,count)) return false;
+  if(children && count!=storage.GetNumNodes()) return false;
+  std::vector<T> parsed;
+  if(!ReadXmlNumbers(storage,count,parsed)) return false;
+  value.swap(parsed);
+  return true;
+ }
+ else
+ {
+  operator >> (storage,value);
+  return true;
+ }
+}
+
 // Класс - база для свойств
 template<typename T>
 class UVBaseDataProperty: public UIPropertyOutput
@@ -189,55 +226,24 @@ virtual bool Save(UEPtr<USerStorage>  storage, bool simplemode=false)
 // Method reads property value from stream
 virtual bool Load(UEPtr<USerStorage>  storage, bool simplemode=false)
 {
- T temp;
-/*
- UEPtr<USerStorageBinary> binary=dynamic_pointer_cast<USerStorageBinary>(storage);
- if(binary)
- {
-  operator >> (*binary,temp);
-  SetData(temp);
-  return true;
- }*/
-
  UEPtr<USerStorageXML> xml=dynamic_pointer_cast<USerStorageXML>(storage);
- if(xml)
+ if(!xml) return false;
+ if(simplemode)
  {
-  if(simplemode)
-  {
-   xml->SelectRoot();
-   if(xml->GetNodeName() != GetName())
-    return false;
-   operator >> (*xml,temp);
-   try
-   {
-    SetData(temp);
-    xml->SelectUp();
-   }
-   catch(...)
-   {
-    xml->SelectUp();
-   }
-   return true;
-  }
-  else
-  {
-   if(!xml->SelectNode(GetName()))
-    return false;
-   operator >> (*xml,temp);
-   try
-   {
-    SetData(temp);
-    xml->SelectUp();
-   }
-   catch(...)
-   {
-    xml->SelectUp();
-   }
-   return true;
-  }
+  xml->SelectRoot();
+  if(xml->GetNodeName()!=GetName()) return false;
  }
+ else if(!xml->SelectNode(GetName())) return false;
 
- return false;
+ T temp{};
+ bool loaded=ReadPropertyXml(*xml,temp);
+ if(loaded)
+ {
+  try { SetData(temp); }
+  catch(...) { loaded=false; }
+ }
+ xml->SelectUp();
+ return loaded;
 }
 
 // Метод возвращает указатель на область памяти, содержащую данные свойства
@@ -821,6 +827,8 @@ void DetachFrom(void)
   UGenericMutexExclusiveLocker locker(this->Mutex);
   IsConnectedFlag=false;
   CachedConnectedOutput = 0; // Clear cache
+  ConnectedOutputs.clear();
+  ExternalDataSource = nullptr;
   UVBaseDataProperty<T>::DetachFrom();
   return;
  }
@@ -828,10 +836,22 @@ void DetachFrom(void)
  // No mutex: original logic
  IsConnectedFlag=false;
  CachedConnectedOutput = 0; // Clear cache
+ ConnectedOutputs.clear();
+ ExternalDataSource = nullptr;
  UVBaseDataProperty<T>::DetachFrom();
 }
 
 // Метод возвращает число указателей
+bool CanInspectDataSources(void) const override { return true; }
+bool UsesExternalDataSource(void) const override { return ExternalDataSource != nullptr; }
+std::vector<const UIProperty*> GetDataSources(void) const override
+{
+ // Match GetData's precedence. Do not read data or populate the lazy cache.
+ if(ExternalDataSource) return {ExternalDataSource};
+ if(!IsConnectedFlag) return {};
+ return std::vector<const UIProperty*>(ConnectedOutputs.begin(), ConnectedOutputs.end());
+}
+
 int GetNumPointers(void) const
 {
  return int(ConnectedOutputs.size());
@@ -851,6 +871,11 @@ bool SetPointer(int index, UIPropertyOutput* property)
 /// Возвращает указатель на указатель
 bool ResetPointer(int index, UIPropertyOutput* property)
 {
+ if(index==-1 && property==nullptr)
+ {
+  DetachFrom();
+  return true;
+ }
  if(!ConnectedOutputs.empty() && ConnectedOutputs[0] == property)
  {
   IsConnectedFlag=false;
@@ -1106,6 +1131,11 @@ bool SetPointer(int index, UIPropertyOutput* property)
 /// Возвращает указатель на указатель
 bool ResetPointer(int index, UIPropertyOutput* property)
 {
+ if(index==-1 && property==nullptr)
+ {
+  this->DetachFrom();
+  return true;
+ }
  // Thread-safe path: use exclusive lock if mutex exists
  if (this->Mutex)
  {

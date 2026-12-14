@@ -1,6 +1,8 @@
 #include "UWatchChart.h"
+#include <QSaveFile>
 #include "ui_UWatchChart.h"
 #include "UStyleManager.h"
+#include <QMargins>
 #include <QPainter>
 #include <QPaintEvent>
 #include <QPen>
@@ -16,6 +18,11 @@
 #include "UWatchTab.h"
 #include "UVisualControllerWidget.h"
 #include "Plot/WatchDebug.h"
+#include "Plot/WatchPropertyDndPayload.h"
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
+#include <QMimeData>
 #include <cstdio>
 #include <QFileInfo>
 #include <QPainter>
@@ -95,6 +102,17 @@ UWatchChart::UWatchChart(QWidget *parent) :
     chartView->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(chartView, SIGNAL(customContextMenuRequested(QPoint)), this, SLOT(slotCustomMenuRequested(QPoint)));
     connect(chartView, SIGNAL(updateChartAxes(double, double, double, double)), this, SLOT(updateAxes(double, double, double, double)));
+    setAcceptDrops(true);
+    if (chartView)
+    {
+        chartView->setAcceptDrops(true);
+        if (chartView->viewport())
+        {
+            chartView->viewport()->setAcceptDrops(true);
+            chartView->viewport()->installEventFilter(this);
+        }
+    }
+
     connect(chartView, &UWatchChartView::chartClicked, this, [this]() {
         emit chartActivated(chartIndex);
     });
@@ -142,6 +160,11 @@ void UWatchChart::applyTheme()
     QBrush labelBrush(styleManager->getChartLabelColor());
     axisX->setLabelsBrush(labelBrush);
     axisY->setLabelsBrush(labelBrush);
+    const QBrush titleBrush(styleManager->getChartTitleColor());
+    axisX->setTitleBrush(titleBrush);
+    axisY->setTitleBrush(titleBrush);
+    if (chart->legend())
+        chart->legend()->setLabelBrush(titleBrush);
     
     // Применяем цвета сетки
     axisX->setGridLineColor(styleManager->getChartGridColor());
@@ -156,7 +179,9 @@ void UWatchChart::applyTheme()
 
 void UWatchChart::setChartTitle(QString title)
 {
-    chart->setTitle(title);
+    m_chartTitle = title;
+    if (m_titleVisible)
+        chart->setTitle(m_chartTitle);
 }
 
 void UWatchChart::setChartIndex(int index)
@@ -206,14 +231,14 @@ int UWatchChart::suggestAutoColorIndex(int serieIndex) const
 
 void UWatchChart::setSerieLineType(int serieIndex, Qt::PenStyle lineType)
 {
-    QPen pen;
+    QPen pen = series[serieIndex]->pen();
     pen.setStyle(lineType);
       series[serieIndex]->setPen(pen);
 }
 
 void UWatchChart::setSerieWidth(int serieIndex, int width)
 {
-    QPen pen;
+    QPen pen = series[serieIndex]->pen();
     pen.setWidth(width);
     series[serieIndex]->setPen(pen);
 }
@@ -227,9 +252,106 @@ void UWatchChart::setSerieStyle(int serieIndex, QColor color, int width, Qt::Pen
     series[serieIndex]->setPen(pen);
 }
 
-void UWatchChart::setSerieYshift(int serieIndex, int y_shift)
+void UWatchChart::setSerieYshift(int serieIndex, double y_shift)
 {
-    series[serieIndex]->YShift = y_shift;
+    if (serieIndex < 0 || serieIndex >= series.size() || !series[serieIndex])
+        return;
+    UWatchSerie* serie = series[serieIndex];
+    const double delta = y_shift - serie->YShift;
+    if (delta == 0.0)
+        return;
+    serie->YShift = y_shift;
+    for (QPointF& point : serie->xyRing)
+        point.ry() += delta;
+}
+
+void UWatchChart::setSerieEnabled(int serieIndex, bool enabled)
+{
+    if (serieIndex < 0 || serieIndex >= series.size() || !series[serieIndex])
+        return;
+    series[serieIndex]->setVisible(enabled);
+    emit UpdateTabGuiSignal(false);
+}
+
+bool UWatchChart::isSerieEnabled(int serieIndex) const
+{
+    if (serieIndex < 0 || serieIndex >= series.size() || !series[serieIndex])
+        return false;
+    return series[serieIndex]->isVisible();
+}
+
+bool UWatchChart::moveSerie(int fromIndex, int toIndex)
+{
+    if (fromIndex < 0 || toIndex < 0 || fromIndex >= series.size() || toIndex >= series.size()
+        || fromIndex == toIndex)
+        return false;
+    series.move(fromIndex, toIndex);
+    emit UpdateTabGuiSignal(false);
+    return true;
+}
+
+int UWatchChart::duplicateSerie(int serieIndex)
+{
+    if (serieIndex < 0 || serieIndex >= series.size() || !series[serieIndex])
+        return -1;
+    UWatchSerie* src = series[serieIndex];
+    const NMSDK::Plot::PlotSeries snap = src->toPlotSeries();
+    if (NMSDK::Plot::isXYFamily(src->vizKind))
+    {
+        createSerieXY(src->indexChannel,
+                      src->xNameComponent, src->xNameProperty, src->xJx, src->xJy,
+                      src->nameComponent, src->nameProperty, src->Jx, src->Jy,
+                      src->YShift, src->vizKind, src->xSlice, src->ySlice);
+    }
+    else
+    {
+        createSerie(src->indexChannel, src->nameComponent, src->nameProperty, QString(),
+                    src->Jx, src->Jy, axisXrange, src->YShift);
+    }
+    const int idx = countSeries() - 1;
+    if (idx < 0)
+        return -1;
+    if (!snap.visual.displayName.isEmpty())
+        setSerieName(idx, snap.visual.displayName + tr(" (copy)"));
+    setSerieWidth(idx, snap.visual.width);
+    setSerieLineType(idx, static_cast<Qt::PenStyle>(snap.visual.penStyle));
+    getSerie(idx)->setColor(snap.visual.color);
+    getSerie(idx)->windowSize = snap.binding.windowSize;
+    getSerie(idx)->xyMinIntervalMs = snap.binding.xyMinIntervalMs;
+    getSerie(idx)->xyMinDistance = snap.binding.xyMinDistance;
+    setSerieEnabled(idx, snap.enabled);
+    return idx;
+}
+
+void UWatchChart::ensurePanelId()
+{
+    if (m_panelId.isEmpty())
+        m_panelId = NMSDK::Plot::makePlotObjectId(QStringLiteral("panel"));
+}
+
+void UWatchChart::setPanelId(const QString& id)
+{
+    if (!id.isEmpty())
+        m_panelId = id;
+}
+
+void UWatchChart::setPanelVisible(bool visible)
+{
+    m_panelVisible = visible;
+}
+
+void UWatchChart::setDenseChrome(bool dense)
+{
+    m_denseChrome = dense;
+    if (modeBar)
+        modeBar->setVisible(!dense);
+    if (chart)
+    {
+        const int m = dense ? 4 : 10;
+        chart->setMargins(QMargins(m, dense ? 2 : 8, m, m));
+        if (chart->legend())
+            chart->legend()->setVisible(m_legendVisible);
+    }
 }
 
 void UWatchChart::fixInitialAxesState()
@@ -373,7 +495,6 @@ void UWatchChart::createSerieXY(int channelIndex,
 
     if (!NMSDK::Plot::isXYFamily(vizKind))
         setVizKind(viz);
-    setAxisXname(QStringLiteral("X"));
     connectSerieTooltip(series.last());
     emit UpdateTabGuiSignal(false);
 }
@@ -475,6 +596,8 @@ void UWatchChart::updateTimeIntervals(double value)
     setAxisXrange(value);
 
     RDK::UELockPtr<RDK::UEnvironment> env = RDK::GetEnvironmentLock();
+    if (!env)
+        return;
     for (int i = 0; i < series.size(); i++)
     {
         UWatchSerie* serie = series[i];
@@ -484,20 +607,11 @@ void UWatchChart::updateTimeIntervals(double value)
         if (NMSDK::Plot::isXYFamily(serie->vizKind))
             continue;
 
-        RDK::UControllerDataReader* reader = serie->data_reader;
-        if (env)
-        {
-            RDK::UControllerDataReader* live = env->GetDataReader(
-                serie->nameComponent.toStdString(),
-                serie->nameProperty.toStdString(),
-                serie->Jx < 0 ? 0 : serie->Jx,
-                serie->Jy < 0 ? 0 : serie->Jy);
-            if (live)
-            {
-                reader = live;
-                serie->data_reader = live;
-            }
-        }
+        RDK::UControllerDataReader* reader = env->GetDataReader(
+            serie->nameComponent.toStdString(),
+            serie->nameProperty.toStdString(),
+            serie->Jx < 0 ? 0 : serie->Jx,
+            serie->Jy < 0 ? 0 : serie->Jy);
         if (!reader)
             continue;
 
@@ -557,6 +671,7 @@ void UWatchChart::updateAxes(double x_min, double x_max, double y_min, double y_
     {
         restoreInitialAxesState();
         setInteractionTrackLatest(true);
+        emit viewportChanged();
         emit UpdateTabGuiSignal(false);
         return;
     }
@@ -573,13 +688,14 @@ void UWatchChart::updateAxes(double x_min, double x_max, double y_min, double y_
     setAxisYmin(y_min);
     setAxisYmax(y_max);
 
+    emit viewportChanged();
     emit UpdateTabGuiSignal(false);
 }
 
 
 QString UWatchChart::getChartTitle()
 {
-    return chart->title();
+    return m_chartTitle;
 }
 
 UWatchSerie *UWatchChart::getSerie(int index)
@@ -710,23 +826,52 @@ void UWatchChart::slotCustomMenuRequested(QPoint pos)
 {
     QMenu * menu = new QMenu(this);
 
-    QAction * addSeiesAction =      new QAction(tr("Add series"), this);
+    QAction * quickAddAction =      new QAction(tr("Quick add Y(t)…"), this);
+    QAction * addSeiesAction =      new QAction(tr("Add series (advanced)…"), this);
     QAction * seriesOptionAction =  new QAction(tr("Series settings"), this);
     QAction * chartOptionAction =   new QAction(tr("Chart settings"), this);
+    seriesOptionAction->setCheckable(true);
+    chartOptionAction->setCheckable(true);
+    if (WatchTab && WatchTab->isInspectorVisible())
+    {
+        seriesOptionAction->setChecked(
+            WatchTab->currentInspectorPage() == PlotInspectorPage::Series);
+        chartOptionAction->setChecked(
+            WatchTab->currentInspectorPage() == PlotInspectorPage::Chart);
+    }
+    QAction * duplicateAction =     new QAction(tr("Duplicate panel"), this);
+    QAction * hideAction =          new QAction(tr("Hide panel"), this);
+    QAction * deleteAction =        new QAction(tr("Delete panel"), this);
+    QAction * expandAction =        new QAction(tr("Expand"), this);
     QAction * saveAsAction =        new QAction(tr("Save chart…"), this);
     QAction * quickSaveAction =     new QAction(tr("Quick save chart"), this);
     QAction * restoreAxesAction =   new QAction(tr("Restore Axes"), this);
 
+    connect(quickAddAction, &QAction::triggered, this, [this]() {
+        emit chartActivated(chartIndex);
+        if (WatchTab)
+            WatchTab->openQuickAddDialog(chartIndex);
+    });
     connect(addSeiesAction, &QAction::triggered, this, &UWatchChart::addSeriesSlot);
     connect(seriesOptionAction, &QAction::triggered, this, &UWatchChart::seriesOptionSlot);
     connect(chartOptionAction, &QAction::triggered, this, &UWatchChart::chartOptionSlot);
+    connect(duplicateAction, &QAction::triggered, this, [this]() { emit duplicatePanelRequested(chartIndex); });
+    connect(hideAction, &QAction::triggered, this, [this]() { emit hidePanelRequested(chartIndex); });
+    connect(deleteAction, &QAction::triggered, this, [this]() { emit deletePanelRequested(chartIndex); });
+    connect(expandAction, &QAction::triggered, this, &UWatchChart::onModeExpand);
     connect(saveAsAction, &QAction::triggered, this, &UWatchChart::saveChartAsSlot);
     connect(quickSaveAction, &QAction::triggered, this, &UWatchChart::quickSaveChartSlot);
     connect(restoreAxesAction, &QAction::triggered, this, &UWatchChart::restoreAxes);
 
+    menu->addAction(quickAddAction);
     menu->addAction(addSeiesAction);
     menu->addAction(seriesOptionAction);
     menu->addAction(chartOptionAction);
+    menu->addSeparator();
+    menu->addAction(duplicateAction);
+    menu->addAction(hideAction);
+    menu->addAction(deleteAction);
+    menu->addAction(expandAction);
     menu->addSeparator();
     menu->addAction(saveAsAction);
     menu->addAction(quickSaveAction);
@@ -742,13 +887,11 @@ void UWatchChart::addSeriesSlot()
 
 void UWatchChart::seriesOptionSlot()
 {
-    emit chartActivated(chartIndex);
     emit openSettingsPanel(chartIndex, true);
 }
 
 void UWatchChart::chartOptionSlot()
 {
-    emit chartActivated(chartIndex);
     emit openSettingsPanel(chartIndex, false);
 }
 
@@ -766,6 +909,18 @@ void UWatchChart::setSelected(bool selected)
 void UWatchChart::paintEvent(QPaintEvent* event)
 {
     QWidget::paintEvent(event);
+
+    if (m_denseChrome && m_titleVisible && chart && !chart->title().isEmpty())
+    {
+        QPainter painter(this);
+        painter.setPen(palette().color(QPalette::WindowText));
+        QFont f = painter.font();
+        f.setPointSize(qMax(7, f.pointSize() - 1));
+        f.setBold(true);
+        painter.setFont(f);
+        const QRect headerRect(6, 2, width() - 12, 16);
+        painter.drawText(headerRect, Qt::AlignLeft | Qt::AlignVCenter, chart->title());
+    }
 
     const bool multiChart = WatchTab && WatchTab->countGraphs() > 1;
     if (!multiChart)
@@ -811,7 +966,7 @@ void UWatchChart::quickSaveChartSlot()
 
 QString UWatchChart::sanitizedTitleForFile() const
 {
-    QString title = chart ? chart->title() : QStringLiteral("chart");
+    QString title = m_chartTitle;
     for (QChar& c : title)
     {
         if (QStringLiteral("\\/:*?\"<>|").contains(c))
@@ -825,15 +980,32 @@ QString UWatchChart::sanitizedTitleForFile() const
 
 bool UWatchChart::exportImage(const QString& path) const
 {
-    if (!chartView || path.isEmpty())
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly))
         return false;
+    return renderImage(file, QFileInfo(path).suffix().toLower()) && file.commit();
+}
 
-    const QFileInfo fi(path);
-    const QString suffix = fi.suffix().toLower();
+bool UWatchChart::exportNewImage(const QString& path) const
+{
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+        return false;
+    const bool written = renderImage(file, QFileInfo(path).suffix().toLower()) && file.flush();
+    file.close();
+    if (!written)
+        file.remove();
+    return written;
+}
+
+bool UWatchChart::renderImage(QIODevice& output, const QString& suffix) const
+{
+    if (!chartView)
+        return false;
     if (suffix == QLatin1String("svg"))
     {
         QSvgGenerator generator;
-        generator.setFileName(path);
+        generator.setOutputDevice(&output);
         const QSize sz = chartView->size().expandedTo(QSize(64, 64));
         generator.setSize(sz);
         generator.setViewBox(QRect(QPoint(0, 0), sz));
@@ -843,8 +1015,7 @@ bool UWatchChart::exportImage(const QString& path) const
         if (!painter.begin(&generator))
             return false;
         chartView->render(&painter);
-        painter.end();
-        return QFileInfo::exists(path);
+        return painter.end() && output.pos() > 0;
     }
 
     const QPixmap shot = chartView->grab();
@@ -855,7 +1026,7 @@ bool UWatchChart::exportImage(const QString& path) const
         format = "JPEG";
     else if (suffix == QLatin1String("bmp"))
         format = "BMP";
-    return shot.save(path, format);
+    return shot.save(&output, format);
 }
 
 void UWatchChart::setExpandActionVisible(bool visible)
@@ -891,16 +1062,11 @@ void UWatchChart::onModeExpand()
 
 void UWatchChart::setVizKind(NMSDK::Plot::VizKind kind)
 {
+    const bool defaultTimeAxis = !NMSDK::Plot::isXYFamily(vizKind)
+        && NMSDK::Plot::isXYFamily(kind) && getAxisXName() == QStringLiteral("time, sec");
     vizKind = kind;
-    for (int i = 0; i < series.size(); ++i)
-    {
-        if (series[i]
-            && series[i]->vizKind == NMSDK::Plot::VizKind::TimeSeries
-            && (kind == NMSDK::Plot::VizKind::XYLine || kind == NMSDK::Plot::VizKind::XYScatter))
-        {
-            // Keep existing time series as-is; panel-level viz is a default for new series.
-        }
-    }
+    if (defaultTimeAxis)
+        setAxisXname(QStringLiteral("X"));
 }
 
 bool UWatchChart::isLegendVisible() const
@@ -923,10 +1089,8 @@ bool UWatchChart::isTitleVisible() const
 void UWatchChart::setTitleVisible(bool visible)
 {
     m_titleVisible = visible;
-    if (!chart)
-        return;
-    if (!visible)
-        chart->setTitle(QString());
+    if (chart)
+        chart->setTitle(visible ? m_chartTitle : QString());
 }
 
 void UWatchChart::setInteractionTrackLatest(bool track)
@@ -968,6 +1132,7 @@ void UWatchChart::resetViewport()
     isAxisXtrackable = true;
     if (actTrack)
         actTrack->setChecked(true);
+    emit viewportChanged();
     emit UpdateTabGuiSignal(false);
 }
 
@@ -1006,6 +1171,8 @@ void UWatchChart::connectSerieTooltip(UWatchSerie* serie)
                           .arg(serie->name())
                           .arg(point.x(), 0, 'g', 6)
                           .arg(point.y(), 0, 'g', 6);
+        if (!serie->isOnline)
+            tip += tr("\nSource unavailable");
         tip += QStringLiteral("\nY: %1.%2[%3,%4]")
                    .arg(serie->nameComponent, serie->nameProperty)
                    .arg(serie->Jx)
@@ -1028,9 +1195,12 @@ void UWatchChart::connectSerieTooltip(UWatchSerie* serie)
 NMSDK::Plot::PlotPanel UWatchChart::toPlotPanel() const
 {
     NMSDK::Plot::PlotPanel panel;
-    panel.id = QStringLiteral("graph_%1").arg(chartIndex);
+    panel.id = m_panelId.isEmpty()
+                   ? QStringLiteral("graph_%1").arg(chartIndex)
+                   : m_panelId;
+    panel.visible = m_panelVisible;
     panel.viz = vizKind;
-    panel.title = chart ? chart->title() : QString();
+    panel.title = m_chartTitle;
     panel.axisXName = axisX ? axisX->titleText() : QString();
     panel.axisYName = axisY ? axisY->titleText() : QString();
     panel.axisYMin = axisY ? axisY->min() : -1.0;
@@ -1040,6 +1210,8 @@ NMSDK::Plot::PlotPanel UWatchChart::toPlotPanel() const
     panel.axisXRange = axisXrange;
     panel.legendVisible = m_legendVisible;
     panel.titleVisible = m_titleVisible;
+    panel.fixedYRange = m_fixedYRange;
+    panel.fixedXRange = m_fixedXRange;
     panel.trackLatest = isAxisXtrackable;
     if (chartView && chartView->dragMode() == QGraphicsView::ScrollHandDrag)
         panel.interaction = NMSDK::Plot::InteractionMode::Pan;
@@ -1050,13 +1222,26 @@ NMSDK::Plot::PlotPanel UWatchChart::toPlotPanel() const
     for (int i = 0; i < series.size(); ++i)
     {
         if (series[i])
-            panel.series.push_back(series[i]->toPlotSeries());
+        {
+            NMSDK::Plot::PlotSeries ps = series[i]->toPlotSeries();
+            if (ps.id.isEmpty())
+                ps.id = NMSDK::Plot::makePlotObjectId(QStringLiteral("serie"));
+            ps.enabled = series[i]->isVisible();
+            panel.series.push_back(ps);
+        }
     }
     return panel;
 }
 
 void UWatchChart::applyPlotPanelMeta(const NMSDK::Plot::PlotPanel& panel)
 {
+    if (!panel.id.isEmpty())
+        m_panelId = panel.id;
+    else
+        ensurePanelId();
+    m_panelVisible = panel.visible;
+    m_fixedYRange = panel.fixedYRange;
+    m_fixedXRange = panel.fixedXRange;
     setVizKind(panel.viz);
     setChartTitle(panel.title);
     setAxisXname(panel.axisXName);
@@ -1083,3 +1268,87 @@ void UWatchChart::applyPlotPanelMeta(const NMSDK::Plot::PlotPanel& panel)
     fixInitialAxesState();
 }
 
+void UWatchChart::triggerModePan()
+{
+    onModePan();
+}
+
+void UWatchChart::triggerModeBoxZoom()
+{
+    onModeBoxZoom();
+}
+
+void UWatchChart::triggerModeTrack()
+{
+    onModeTrack();
+}
+
+void UWatchChart::triggerModeReset()
+{
+    onModeReset();
+}
+
+void UWatchChart::triggerModeExpand()
+{
+    onModeExpand();
+}
+
+bool UWatchChart::isModePanChecked() const
+{
+    return actPan && actPan->isChecked();
+}
+
+bool UWatchChart::isModeBoxZoomChecked() const
+{
+    return actBoxZoom && actBoxZoom->isChecked();
+}
+
+bool UWatchChart::isModeTrackChecked() const
+{
+    return actTrack && actTrack->isChecked();
+}
+
+bool UWatchChart::eventFilter(QObject* watched, QEvent* event)
+{
+    if (chartView && watched == chartView->viewport())
+    {
+        if (event->type() == QEvent::DragEnter)
+        {
+            auto* e = static_cast<QDragEnterEvent*>(event);
+            if (e->mimeData()
+                && e->mimeData()->hasFormat(NMSDK::Plot::WatchPropertyDndPayload::mimeType()))
+            {
+                e->acceptProposedAction();
+                return true;
+            }
+        }
+        if (event->type() == QEvent::DragMove)
+        {
+            auto* e = static_cast<QDragMoveEvent*>(event);
+            if (e->mimeData()
+                && e->mimeData()->hasFormat(NMSDK::Plot::WatchPropertyDndPayload::mimeType()))
+            {
+                e->acceptProposedAction();
+                return true;
+            }
+        }
+        if (event->type() == QEvent::Drop)
+        {
+            auto* e = static_cast<QDropEvent*>(event);
+            NMSDK::Plot::WatchPropertyDragRef ref;
+            if (WatchTab && NMSDK::Plot::WatchPropertyDndPayload::decode(e->mimeData(), ref))
+            {
+                emit chartActivated(chartIndex);
+                WatchTab->quickAddTimeSeries(chartIndex,
+                                             ref.component,
+                                             ref.property,
+                                             ref.jx,
+                                             ref.jy,
+                                             ref.channel);
+                e->acceptProposedAction();
+                return true;
+            }
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}

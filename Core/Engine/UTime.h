@@ -40,6 +40,11 @@ ULongTime Time;
 // Текущее время модели в секундах
 double DoubleTime;
 
+// Fractional microseconds are retained as a rational phase at fixed frequency.
+bool FractionalModelTime=false;
+ULongTime Phase=0;
+ULongTime PhaseRate=0;
+
 // Реальное время в микросекундах
 ULongTime RealTime;
 
@@ -105,6 +110,8 @@ inline const double& GetDoubleTime(void) const { return DoubleTime; }
 
 // Устанавливает текущее время модели
 bool SetTime(ULongTime value);
+bool GetFractionalModelTime() const { return FractionalModelTime; }
+void SetFractionalModelTime(bool enabled);
 
 // Увеличивает время модели на заданную величину
 bool IncreaseModelTime(ULongTime value);
