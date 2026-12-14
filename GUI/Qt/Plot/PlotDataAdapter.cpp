@@ -1,4 +1,5 @@
 #include "PlotDataAdapter.h"
+#include "TimeSeriesEnvelope.h"
 
 #include "../../Core/Engine/UController.h"
 #include "../../Core/Engine/UEnvironment.h"
@@ -54,44 +55,57 @@ static QVector<QPointF> sortedByAscendingX(const QVector<QPointF>& ring)
 
 QVector<QPointF> sampleTimeSeries(RDK::UEnvironment* env,
                                   const PlotSeries& series,
-                                  double yOffset)
+                                  double yOffset,
+                                  double viewMin,
+                                  double viewMax)
 {
-    QVector<QPointF> points;
     RDK::UControllerDataReader* reader = getPropertyReader(env, series.binding.y.prop);
     if (!reader)
-        return points;
+        return {};
+    return timeSeriesEnvelope(reader->XData, reader->YData, yOffset, viewMin, viewMax);
+}
 
-    // Pass-through: reader owns history (TimeInterval / NumPoints). Do not trim by
-    // windowSize or TimeInterval again — that competed with Track and clipped ends.
-    const std::list<double>& XData = reader->XData;
-    const std::list<double>& YData = reader->YData;
-    const int n = static_cast<int>(qMin(XData.size(), YData.size()));
-    if (n <= 0)
-        return points;
+QVector<QPointF> decimatePointsEnvelope(const QVector<QPointF>& src, int drawBudget)
+{
+    const int n = src.size();
+    if (n <= drawBudget || drawBudget < 2)
+        return src;
 
-    // Draw-budget decimation only; always keep first and last samples.
-    constexpr int kDrawBudget = 8000;
-    points.reserve(n > kDrawBudget ? kDrawBudget + 1 : n);
-    if (n <= kDrawBudget)
+    QVector<QPointF> points;
+    points.reserve(drawBudget + 2);
+    const int bucketCount = qMax(1, drawBudget / 2);
+    const int bucketSize = (n + bucketCount - 1) / bucketCount;
+    for (int b = 0; b < bucketCount; ++b)
     {
-        auto itx = XData.begin();
-        auto ity = YData.begin();
-        for (int i = 0; i < n; ++i, ++itx, ++ity)
-            points.push_back(QPointF(*itx, *ity + yOffset));
-    }
-    else
-    {
-        const int step = (n + kDrawBudget - 1) / kDrawBudget;
-        auto itx = XData.begin();
-        auto ity = YData.begin();
-        for (int i = 0; i < n; ++i, ++itx, ++ity)
+        const int start = b * bucketSize;
+        if (start >= n)
+            break;
+        const int end = qMin(n, start + bucketSize);
+        int minIdx = start;
+        int maxIdx = start;
+        for (int i = start + 1; i < end; ++i)
         {
-            if (i == 0 || i == n - 1 || (i % step) == 0)
-                points.push_back(QPointF(*itx, *ity + yOffset));
+            if (src[i].y() < src[minIdx].y())
+                minIdx = i;
+            if (src[i].y() > src[maxIdx].y())
+                maxIdx = i;
         }
-        if (points.size() >= 2 && points[points.size() - 2] == points.last())
-            points.remove(points.size() - 2);
+        if (minIdx <= maxIdx)
+        {
+            points.push_back(src[minIdx]);
+            if (maxIdx != minIdx)
+                points.push_back(src[maxIdx]);
+        }
+        else
+        {
+            points.push_back(src[maxIdx]);
+            if (maxIdx != minIdx)
+                points.push_back(src[minIdx]);
+        }
     }
+    const QPointF last = src.last();
+    if (points.isEmpty() || points.last() != last)
+        points.push_back(last);
     return points;
 }
 
