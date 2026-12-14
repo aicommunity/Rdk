@@ -141,6 +141,7 @@ public:
 
     /// Export chart view to PNG/JPEG/SVG by path suffix. Returns false on failure.
     bool exportImage(const QString& path) const;
+    bool exportNewImage(const QString& path) const;
     QString sanitizedTitleForFile() const;
 
     void setExpandActionVisible(bool visible);
@@ -195,6 +196,7 @@ public:
 
 
 private:
+    bool renderImage(QIODevice& output, const QString& suffix) const;
     Ui::UWatchChart *ui;
 
     //все график, оси, скороллбар и их расположение
@@ -220,6 +222,7 @@ private:
 
     NMSDK::Plot::VizKind vizKind = NMSDK::Plot::VizKind::TimeSeries;
     bool m_legendVisible = true;
+    QString m_chartTitle;
     bool m_titleVisible = true;
     bool m_selected = false;
     bool m_panelVisible = true;
@@ -272,6 +275,7 @@ private slots:
 signals:
     void addSerieSignal(int someIndex);
     void UpdateTabGuiSignal(bool force_update);
+    void viewportChanged();
     void openSettingsPanel(int chartIndex, bool seriesPage);
     void chartActivated(int chartIndex);
     void expandToggleRequested(int chartIndex);

@@ -1,4 +1,5 @@
 #include "UModernDiagramLinkItem.h"
+#include "UModernDiagramLinkPath.h"
 #include "UModernDiagramWidget.h" // Для доступа к Port, PortCategory и UModernDiagramWidget
 #include "UModernDiagramNodeItem.h"
 #include "UModernDiagramExternalSourceItem.h"
@@ -243,6 +244,10 @@ void UModernDiagramLinkItem::updateGeometry(const QPointF& cursorOverride)
         return;
     }
 
+    if (m_dst && m_dst == m_src && !m_isTemp) {
+        setPath(ModernDiagram::linkPath(start,end,QRectF(),QRectF()));
+        return;
+    }
     applyRoute(start, end, false);
 }
 

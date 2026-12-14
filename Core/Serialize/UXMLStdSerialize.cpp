@@ -267,12 +267,14 @@ USerStorageXML& operator << (USerStorageXML& storage, const std::vector<double> 
   {
    if(i > 0)
     result += " ";
+   ForceCDecimalPointInPlace(buffer, len);
    result.append(buffer, len);
   }
   else
   {
    // Fallback на stringstream в случае ошибки
    std::stringstream stream;
+   stream.imbue(std::locale::classic());
    stream << std::setprecision(17) << data[i];
    if(i > 0)
     result += " ";
@@ -287,63 +289,11 @@ USerStorageXML& operator << (USerStorageXML& storage, const std::vector<double> 
 
 USerStorageXML& operator >> (USerStorageXML& storage, std::vector<double> &data)
 {
- if(storage.GetNodeAttribute("Type") == "std::vector")
- {
-  int size=0;
-  size=RDK::atoi(storage.GetNodeAttribute("Size"));
-
-  if(size <= 0)
-  {
-   data.resize(0);
-   return storage;
-  }
-  data.resize(size);
-
-  for(int i=0;i<size;i++)
-  {
-   if(!storage.SelectNode("elem",i))
-	return storage;
-   double element;
-   operator >>(storage,element);
-   data[i]=element;
-   storage.SelectUp();
-  }
- }
- else
- {
-  int size=RDK::atoi(storage.GetNodeAttribute("Size"));
-  data.resize(size);
-
-  if(size>0)
-  {
-   // Оптимизированная десериализация - прямой парсинг строки
-   std::string text = storage.GetNodeText();
-   for(char &ch : text)
-   {
-    if(ch == ',')
-     ch = '.';
-   }
-   const char* start = text.c_str();
-   const char* end = start + text.length();
-   
-   for(int i=0;i<size && start < end;i++)
-   {
-    // Пропускаем пробелы
-    while(start < end && (*start == ' ' || *start == '\t' || *start == '\n' || *start == '\r'))
-     start++;
-    
-    if(start >= end)
-     break;
-    
-    // Используем strtod для максимальной точности
-    char* next;
-    data[i] = std::strtod(start, &next);
-    if(next == start)
-     break; // Ошибка парсинга
-    start = next;
-   }
-  }
- }
+ int count=0;
+ std::vector<double> values;
+ if(ParseXmlNumber(storage.GetNodeAttribute("Size"),count) &&
+    ReadXmlNumbers(storage,count,values))
+  data.swap(values);
  return storage;
 }
 
@@ -390,58 +340,11 @@ USerStorageXML& operator << (USerStorageXML& storage, const std::vector<int> &da
 
 USerStorageXML& operator >> (USerStorageXML& storage, std::vector<int> &data)
 {
- if(storage.GetNodeAttribute("Type") == "std::vector")
- {
-  int size=0;
-  size=RDK::atoi(storage.GetNodeAttribute("Size"));
-
-  if(size <= 0)
-  {
-   data.resize(0);
-   return storage;
-  }
-  data.resize(size);
-
-  for(int i=0;i<size;i++)
-  {
-   if(!storage.SelectNode("elem",i))
-	return storage;
-   int element;
-   operator >>(storage,element);
-   data[i]=element;
-   storage.SelectUp();
-  }
- }
- else
- {
-  int size=RDK::atoi(storage.GetNodeAttribute("Size"));
-  data.resize(size);
-
-  if(size>0)
-  {
-   // Оптимизированная десериализация - прямой парсинг строки
-   std::string text = storage.GetNodeText();
-   const char* start = text.c_str();
-   const char* end = start + text.length();
-   
-   for(int i=0;i<size && start < end;i++)
-   {
-    // Пропускаем пробелы
-    while(start < end && (*start == ' ' || *start == '\t' || *start == '\n' || *start == '\r'))
-     start++;
-    
-    if(start >= end)
-     break;
-    
-    // Используем strtol для быстрого парсинга
-    char* next;
-    data[i] = (int)std::strtol(start, &next, 10);
-    if(next == start)
-     break; // Ошибка парсинга
-    start = next;
-   }
-  }
- }
+ int count=0;
+ std::vector<int> values;
+ if(ParseXmlNumber(storage.GetNodeAttribute("Size"),count) &&
+    ReadXmlNumbers(storage,count,values))
+  data.swap(values);
  return storage;
 }
 

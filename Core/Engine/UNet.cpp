@@ -919,7 +919,11 @@ bool UNet::LoadComponent(RDK::USerStorageXML *serstorage, bool links, void* diag
 	 continue;
 	}
 	
-	UEPtr<UNet> newcont=dynamic_pointer_cast<UNet>(storage->TakeObject(id));
+	// An embedded component already belongs to this container. Restore the
+	// same instance that will be used by Build and Calculate.
+	auto embedded=FindStaticComponent(name,nodename);
+	UEPtr<UNet> newcont=embedded ? dynamic_pointer_cast<UNet>(embedded)
+	                           : dynamic_pointer_cast<UNet>(storage->TakeObject(id));
 	if(!newcont)
 	{
 	 std::string full_name;
@@ -936,7 +940,7 @@ bool UNet::LoadComponent(RDK::USerStorageXML *serstorage, bool links, void* diag
 	 continue;
 	}
 	
-	if(FindStaticComponent(name,nodename) == 0) // Это НЕ уже существующий статический компонент
+	if(!embedded)
 	{
 	 if(AddComponent(static_pointer_cast<UContainer>(newcont)) == ForbiddenId)
 	 {
@@ -1109,7 +1113,11 @@ bool UNet::LoadComponentProperties(RDK::USerStorageXML *serstorage)
    }
   }
 
-  serstorage->SelectNode("Components");
+  // A property overlay may omit children. Keep the cursor on this node
+  // so the caller can return to the sibling list exactly once.
+  if(!serstorage->SelectNode("Components"))
+   return true;
+
   for(int i=0;i<GetNumComponents();i++)
   {
    if(!serstorage->SelectNode(GetComponentByIndex(i)->GetName()))

@@ -1,4 +1,5 @@
 #include "PlotDocument.h"
+#include <utility>
 
 #include "../../Core/Math/UWatchablePropertyTypes.h"
 #include "../../Core/Serialize/USerStorageXML.h"
@@ -155,35 +156,42 @@ void savePlotDocument(RDK::USerStorageXML& xml, const PlotDocument& doc)
     }
 }
 
-bool loadPlotDocument(RDK::USerStorageXML& xml, PlotDocument& doc)
+bool loadPlotDocument(RDK::USerStorageXML& xml, PlotDocument& destination)
 {
-    doc = PlotDocument();
+    PlotDocument doc;
+    const int nodes = xml.GetNumNodes();
     doc.schemaVersion = xml.ReadInteger("schemaVersion", 1);
     doc.gridCols = xml.ReadInteger("GridColCount", 1);
     doc.gridRows = xml.ReadInteger("GridRowCount", 1);
-    doc.denseGrid = xml.ReadInteger("DenseGrid", doc.gridRows * doc.gridCols > 1 ? 1 : 0) != 0;
+    if (doc.gridRows < 1 || doc.gridCols < 1)
+        return false;
+    doc.denseGrid = xml.ReadInteger("DenseGrid", doc.gridRows > 1 || doc.gridCols > 1 ? 1 : 0) != 0;
 
     const int colSplitCount = xml.ReadInteger("ColSplitterCount", 0);
+    if (colSplitCount < 0 || colSplitCount > nodes) return false;
     for (int i = 0; i < colSplitCount; ++i)
         doc.colSplitterSizes.push_back(xml.ReadInteger("ColSplitter_" + RDK::sntoa(i), 0));
     const int rowSplitRows = xml.ReadInteger("RowSplitterRowCount", 0);
+    if (rowSplitRows < 0 || rowSplitRows > nodes) return false;
     doc.rowSplitterSizes.resize(rowSplitRows);
     for (int r = 0; r < rowSplitRows; ++r)
     {
         const int n = xml.ReadInteger("RowSplitterCount_" + RDK::sntoa(r), 0);
+        if (n < 0 || n > nodes) return false;
         for (int c = 0; c < n; ++c)
             doc.rowSplitterSizes[r].push_back(
                 xml.ReadInteger("RowSplitter_" + RDK::sntoa(r) + "_" + RDK::sntoa(c), 0));
     }
 
     const int graphCount = xml.ReadInteger("GraphCount", 0);
-    if (graphCount <= 0)
+    if (graphCount <= 0 || graphCount > nodes)
         return false;
 
     doc.panels.reserve(graphCount);
     for (int graphIndex = 0; graphIndex < graphCount; ++graphIndex)
     {
-        xml.SelectNodeForce("graph_" + RDK::sntoa(graphIndex));
+        if (!xml.SelectNode("graph_" + RDK::sntoa(graphIndex)))
+            return false;
         PlotPanel panel;
         const QString loadedId =
             QString::fromStdString(xml.ReadString("PanelId", ""));
@@ -217,9 +225,18 @@ bool loadPlotDocument(RDK::USerStorageXML& xml, PlotDocument& doc)
             panel.trackLatest = false;
 
         const int seriesCount = xml.ReadInteger("SeriesCount", 0);
+        if (seriesCount < 0 || seriesCount > xml.GetNumNodes())
+        {
+            xml.SelectUp();
+            return false;
+        }
         for (int serieIndex = 0; serieIndex < seriesCount; ++serieIndex)
         {
-            xml.SelectNodeForce("serie_" + RDK::sntoa(serieIndex));
+            if (!xml.SelectNode("serie_" + RDK::sntoa(serieIndex)))
+            {
+                xml.SelectUp();
+                return false;
+            }
             PlotSeries serie;
             const QString loadedSerieId =
                 QString::fromStdString(xml.ReadString("SerieId", ""));
@@ -289,6 +306,7 @@ bool loadPlotDocument(RDK::USerStorageXML& xml, PlotDocument& doc)
     }
 
     doc.schemaVersion = PlotDocument::CurrentSchemaVersion;
+    destination = std::move(doc);
     return true;
 }
 

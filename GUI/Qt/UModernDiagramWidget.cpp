@@ -1874,7 +1874,7 @@ UModernDiagramNodeItem* UModernDiagramWidget::resolveNodeByIdOnDiagram(const QSt
         return it.value();
 
     // Full model-root ids (paths_from_model_root) must strip the current scope first.
-    // Taking the first global segment (e.g. "NeuronTimeLearnerBranch") never matches
+    // Taking the first global segment (e.g. "Network") never matches
     // visible children like ExcChannel / Dendrite1_85.
     const QString top = UModernDiagramScopePath::topChildName(
         id, m_componentName, scopeShortName());
@@ -2599,7 +2599,7 @@ void UModernDiagramWidget::buildExternalIncomingLinks()
 
     if(!m_componentName.isEmpty())
     {
-        // Personal/external links of the scope container (e.g. PGenerator -> AxoneChain3.Input).
+        // Personal/external links of the scope container (e.g. PGenerator -> Cell3.Input).
         appendExternalIncomingLinksFromXml(
             personalLinksXmlFromModelScope(channel, m_componentName, parentScopeName(), true),
             stackCounter,

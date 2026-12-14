@@ -6,6 +6,7 @@
 #include <QMessageBox>
 #include <QDir>
 #include <QDateTime>
+#include <QPointer>
 
 #include "NmsdkQtCompat.h"
 #include "UWatchTab.h"
@@ -17,6 +18,8 @@ namespace Ui { class UWatch; }
 QT_END_NAMESPACE
 
 NMSDK_QT_CHARTS_USE_NS
+
+class QScreen;
 
 //////////////////////////////////////////////////////////////////////////////
 // Отдельное окно для отображения графиков по заданному источнику данных
@@ -38,6 +41,7 @@ public:
     QString watchTabTitle(int index) const;
     int indexOfWatchTab(const UWatchTab *tab) const;
     bool movePanelBetweenTabs(UWatchTab *source, int panelIndex, int destinationTabIndex);
+    void scheduleScreenFit();
 
     // Обновление интерфейса
     virtual void AUpdateInterface(void);
@@ -72,6 +76,9 @@ public:
     // Обновление темы - применяет стили ко всем табам и графикам
     void updateTheme();
 
+protected:
+    bool event(QEvent* event) override;
+
 private slots:
     void on_actionCreate_tab_triggered();
     void on_actionLayout_settings_triggered();
@@ -94,6 +101,13 @@ private:
     void createTab();
     void deleteTab(int index);
     void syncInspectorActions();
+    void fitToScreen();
+
+    QPointer<QScreen> m_fitScreen;
+    QMetaObject::Connection m_screenChanged;
+    QMetaObject::Connection m_workAreaChanged;
+    QMetaObject::Connection m_dpiChanged;
+    bool m_screenFitScheduled = false;
 
     Ui::UWatch *ui;
 };

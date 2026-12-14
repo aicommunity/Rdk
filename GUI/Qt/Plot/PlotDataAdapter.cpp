@@ -1,4 +1,5 @@
 #include "PlotDataAdapter.h"
+#include "TimeSeriesEnvelope.h"
 
 #include "../../Core/Engine/UController.h"
 #include "../../Core/Engine/UEnvironment.h"
@@ -54,82 +55,14 @@ static QVector<QPointF> sortedByAscendingX(const QVector<QPointF>& ring)
 
 QVector<QPointF> sampleTimeSeries(RDK::UEnvironment* env,
                                   const PlotSeries& series,
-                                  double yOffset)
+                                  double yOffset,
+                                  double viewMin,
+                                  double viewMax)
 {
-    QVector<QPointF> points;
     RDK::UControllerDataReader* reader = getPropertyReader(env, series.binding.y.prop);
     if (!reader)
-        return points;
-
-    // Pass-through: reader owns history (TimeInterval / NumPoints). Do not trim by
-    // windowSize or TimeInterval again — that competed with Track and clipped ends.
-    const std::list<double>& XData = reader->XData;
-    const std::list<double>& YData = reader->YData;
-    const int n = static_cast<int>(qMin(XData.size(), YData.size()));
-    if (n <= 0)
-        return points;
-
-    // Draw-budget decimation with min/max envelope per bucket to preserve peaks.
-    constexpr int kDrawBudget = 8000;
-    points.reserve(n > kDrawBudget ? kDrawBudget + 2 : n);
-    if (n <= kDrawBudget)
-    {
-        auto itx = XData.begin();
-        auto ity = YData.begin();
-        for (int i = 0; i < n; ++i, ++itx, ++ity)
-            points.push_back(QPointF(*itx, *ity + yOffset));
-    }
-    else
-    {
-        // Min/max envelope: two points per bucket preserve short peaks.
-        const int bucketCount = qMax(1, kDrawBudget / 2);
-        const int bucketSize = (n + bucketCount - 1) / bucketCount;
-        QVector<double> xs;
-        QVector<double> ys;
-        xs.reserve(n);
-        ys.reserve(n);
-        {
-            auto itx = XData.begin();
-            auto ity = YData.begin();
-            for (int i = 0; i < n; ++i, ++itx, ++ity)
-            {
-                xs.push_back(*itx);
-                ys.push_back(*ity + yOffset);
-            }
-        }
-        for (int b = 0; b < bucketCount; ++b)
-        {
-            const int start = b * bucketSize;
-            if (start >= n)
-                break;
-            const int end = qMin(n, start + bucketSize);
-            int minIdx = start;
-            int maxIdx = start;
-            for (int i = start + 1; i < end; ++i)
-            {
-                if (ys[i] < ys[minIdx])
-                    minIdx = i;
-                if (ys[i] > ys[maxIdx])
-                    maxIdx = i;
-            }
-            if (minIdx <= maxIdx)
-            {
-                points.push_back(QPointF(xs[minIdx], ys[minIdx]));
-                if (maxIdx != minIdx)
-                    points.push_back(QPointF(xs[maxIdx], ys[maxIdx]));
-            }
-            else
-            {
-                points.push_back(QPointF(xs[maxIdx], ys[maxIdx]));
-                if (maxIdx != minIdx)
-                    points.push_back(QPointF(xs[minIdx], ys[minIdx]));
-            }
-        }
-        const QPointF last(xs.last(), ys.last());
-        if (points.isEmpty() || points.last() != last)
-            points.push_back(last);
-    }
-    return points;
+        return {};
+    return timeSeriesEnvelope(reader->XData, reader->YData, yOffset, viewMin, viewMax);
 }
 
 QVector<QPointF> decimatePointsEnvelope(const QVector<QPointF>& src, int drawBudget)

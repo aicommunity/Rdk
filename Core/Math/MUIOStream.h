@@ -13,6 +13,11 @@ See file license.txt for more information
 #define MUIOStreamH
 
 #include <iostream>
+#include <sstream>
+#include <locale>
+#include <limits>
+#include <type_traits>
+#include <cmath>
 #include "MVector.h"
 //#include "MDyad.h"
 //#include "MTensor.h"
@@ -26,76 +31,69 @@ namespace RDK {
 
 //namespace IO {
 
-// Вывод частного случая MVector в поток
-template<typename CharT, typename T>
-std::basic_ostream<CharT>& operator << (std::basic_ostream<CharT>& stream, const MVector<T,3> &data)
-{
- stream<<CharT('{')<<data(0)<<CharT(',')<<data(1)<<CharT(',')<<data(2)<<CharT('}');
- return stream;
-}
-
-// Ввод из потока
-template<typename CharT, typename T>
-std::basic_istream<CharT>& operator >> (std::basic_istream<CharT>& stream, MVector<T,3> &data)
-{
- typename std::basic_istream<CharT>::sentry sentry(stream);
- if(!sentry)return stream;
- CharT ch;
- if(!stream.get(ch) || ch!=CharT('{'))
- {stream.setstate(std::ios_base::failbit);return stream;}
- MVector<T,3> parsed;
- for(int i=0;i<3;++i)
- {
-  if(i)
-  {
-   stream>>std::ws;
-   if(!stream.get(ch) || ch!=CharT(','))
-   {stream.setstate(std::ios_base::failbit);return stream;}
-  }
-  if(!(stream>>parsed(i)))return stream;
- }
- stream>>std::ws;
- if(!stream.get(ch) || ch!=CharT('}'))
- {stream.setstate(std::ios_base::failbit);return stream;}
- data=parsed;
- return stream;
-}
-
-// Вывод общего случая MVector в поток
-template<typename CharT, typename T, int Rows>
+// Braces and commas are part of the interchange syntax. Use a decimal
+// point for coordinates even when the caller uses a decimal-comma locale.
+template<typename CharT, typename T, unsigned Rows>
 std::basic_ostream<CharT>& operator << (std::basic_ostream<CharT>& stream, const MVector<T,Rows> &data)
 {
- stream<<"{";
- for(unsigned i=0;i<Rows;i++)
+ std::basic_ostringstream<CharT> text;
+ text.imbue(std::locale::classic());
+ text.flags(stream.flags());
+ text.precision(stream.precision());
+ text<<CharT('{');
+ for(unsigned i=0;i<Rows;++i)
  {
-  stream<<data.Data1D[i];
-  if(i<Rows-1)
-   stream<<",";
+  if(i) text<<CharT(',');
+  if constexpr(std::is_integral_v<T> && sizeof(T)==1 && !std::is_same_v<T,bool>)
+   text<<static_cast<int>(data(i));
+  else
+   text<<data(i);
  }
- stream<<"}";
-
+ text<<CharT('}');
+ if(!text) stream.setstate(std::ios_base::failbit);
+ else stream<<text.str();
  return stream;
 }
 
-// Ввод из потока
-template<typename CharT, typename T, int Rows>
+template<typename CharT, typename T, unsigned Rows>
 std::basic_istream<CharT>& operator >> (std::basic_istream<CharT>& stream, MVector<T,Rows> &data)
 {
- CharT ch;
- ch=stream.get();
- if(ch != '{')
+ typename std::basic_istream<CharT>::sentry sentry(stream);
+ if(!sentry) return stream;
+ // Do not change the locale of the shared stream buffer or the caller.
+ std::basic_istream<CharT> in(stream.rdbuf());
+ static_cast<std::ios_base&>(in).imbue(std::locale::classic());
+ in.flags(stream.flags() | std::ios_base::skipws);
+ auto expect=[&](CharT token) {
+  CharT ch;
+  return (in>>ch) && ch==token;
+ };
+ auto fail=[&]() -> std::basic_istream<CharT>& {
+  stream.setstate(in.rdstate() | std::ios_base::failbit);
   return stream;
-
- ch=stream.get();
- if(ch == '}')
-  return stream;
- else
-  stream.unget();
-
- for(unsigned i=0;i<Rows;i++)
-  stream>>data.Data1D[i];
-
- ch=stream.get();
+ };
+ if(!expect(CharT('{'))) return fail();
+ MVector<T,Rows> parsed;
+ for(unsigned i=0;i<Rows;++i)
+ {
+  if(i && !expect(CharT(','))) return fail();
+  if constexpr(std::is_unsigned_v<T>)
+  {
+   in>>std::ws;
+   if(in.peek()==CharT('-')) return fail();
+  }
+  if constexpr(std::is_integral_v<T> && sizeof(T)==1 && !std::is_same_v<T,bool>)
+  {
+   int v;
+   if(!(in>>v) || v<(std::numeric_limits<T>::min)() || v>(std::numeric_limits<T>::max)()) return fail();
+   parsed(i)=static_cast<T>(v);
+  }
+  else if(!(in>>parsed(i))) return fail();
+  if constexpr(std::is_floating_point_v<T>)
+   if(!std::isfinite(parsed(i))) return fail();
+ }
+ if(!expect(CharT('}'))) return fail();
+ data=parsed;
  return stream;
 }
 /*

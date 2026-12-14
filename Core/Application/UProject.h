@@ -69,6 +69,7 @@ double MaxCalculationModelTime;
 /// Флаг включения использования индидвидуальных параметров TimeStep для
 /// каждого компонента
 bool UseIndTimeStepFlag;
+bool FractionalModelTime=false;
 
 TProjectChannelConfig(void);
 TProjectChannelConfig(const TProjectChannelConfig& copy);

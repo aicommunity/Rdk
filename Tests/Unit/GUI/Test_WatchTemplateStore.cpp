@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <QFile>
 #include <QTemporaryDir>
 
 TEST(WatchTemplateStore, RoundTripEmptyPanels)
@@ -66,4 +67,31 @@ TEST(WatchTemplateStore, RoundTripStableSeriesIds)
     ASSERT_EQ(loaded.panels.size(), 1);
     ASSERT_EQ(loaded.panels.first().series.size(), 1);
     EXPECT_EQ(loaded.panels.first().series.first().id, QStringLiteral("serie_stable"));
+}
+
+TEST(WatchTemplateStore, RejectsIncompletePanelsWithoutChangingTheCurrentTab)
+{
+    using namespace NMSDK::Plot;
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString path = tmp.filePath(QStringLiteral("partial.watch.xml"));
+    PlotDocument doc;
+    doc.gridCols = 3;
+    QString error;
+    EXPECT_FALSE(loadWatchTemplateFile(path, doc, &error));
+    EXPECT_FALSE(error.isEmpty());
+    for (const QByteArray content : {
+            QByteArray("<GraphCount>1</GraphCount>"),
+            QByteArray("<GraphCount>1</GraphCount><graph_0><SeriesCount>1</SeriesCount></graph_0>"),
+            QByteArray("<RowSplitterRowCount>-1</RowSplitterRowCount><GraphCount>1</GraphCount><graph_0/>")})
+    {
+        QFile f(path);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        f.write("<WatchTemplate>" + content + "</WatchTemplate>");
+        f.close();
+        error.clear();
+        EXPECT_FALSE(loadWatchTemplateFile(path, doc, &error));
+        EXPECT_FALSE(error.isEmpty());
+        EXPECT_EQ(doc.gridCols, 3);
+    }
 }

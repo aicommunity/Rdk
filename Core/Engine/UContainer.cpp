@@ -1596,11 +1596,11 @@ bool UContainer::ChangeComponentPosition(int index, int step)
  if(step == 0)
   return true;
 
- // Clamp the mathematical destination before narrowing. A valid index plus
- // an arbitrary int step can overflow int even though the final position is
- // always inside the child vector.
- const long long destination=static_cast<long long>(index)+step;
- const int result=destination<0?0:(destination>=NumComponents?NumComponents-1:static_cast<int>(destination));
+ // Bound the offset first so even an extreme step has a valid destination.
+ const int last=NumComponents-1;
+ const int result=step < -index ? 0 : step > last-index ? last : index+step;
+ if(result==index)
+  return true;
 
  UEPtr<UContainer> comp=PComponents[index];
  if(result>index)
@@ -1638,11 +1638,8 @@ bool UContainer::SetComponentPosition(int index, int new_position)
 {
  if(index<0 || index>=NumComponents)
   return false;
- // Saturate the absolute position first; INT_MIN-index must not overflow.
- if(new_position<0)new_position=0;
- if(new_position>=NumComponents)new_position=NumComponents-1;
- const int step=new_position-index;
- return ChangeComponentPosition(index, step);
+ const int target=new_position<0 ? 0 : new_position>=NumComponents ? NumComponents-1 : new_position;
+ return ChangeComponentPosition(index,target-index);
 }
 
 bool UContainer::SetComponentPosition(const NameT &name, int new_position)

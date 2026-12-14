@@ -109,24 +109,22 @@ bool SamePortableXmlNode(const XMLNode &first,const XMLNode &second,
 /// Parse float from XML wire format: accept '.' and legacy locale ',' decimals.
 double ParseXmlFloat(const char *text, double default_value)
 {
- if(!text || !*text)
-  return default_value;
+ return ParseFloatLocaleIndependent(text, default_value);
+}
 
- std::string normalized(text);
- for(char &ch : normalized)
- {
-  if(ch == ',')
-   ch = '.';
- }
- const char *previous = std::setlocale(LC_NUMERIC, nullptr);
- const std::string previousLocale = previous ? previous : "C";
- std::setlocale(LC_NUMERIC, "C");
- char *end = nullptr;
- const double value = std::strtod(normalized.c_str(), &end);
- std::setlocale(LC_NUMERIC, previousLocale.c_str());
- if(end == normalized.c_str())
-  return default_value;
- return value;
+// parseString does not consume the UTF-8 signature before a declaration.
+const std::string &XmlWithoutBom(const std::string &str, std::string &buffer)
+{
+ if(str.compare(0,3,"\xef\xbb\xbf")!=0)
+  return str;
+ buffer.assign(str,3,std::string::npos);
+ return buffer;
+}
+
+// The parser can return an unnamed container for a list of components.
+bool HasXmlContent(const XMLNode &node)
+{
+ return !node.isEmpty() && (node.getName() || node.nChildNode()>0);
 }
 
 } // namespace
@@ -214,20 +212,12 @@ bool USerStorageXML::Load(const std::string &str, const std::string &root)
  InvalidateNodeCache();
  CurrentNode.deleteNodeContent();
  RootNode.deleteNodeContent();
- // XMLNode::parseString does not reliably recognize a declaration after a
- // UTF-8 BOM (unlike its file/encoding helpers). Treat the BOM as an encoding
- // signature, never as document text. Leave ordinary input allocation-free.
  std::string withoutBom;
- const std::string *xml=&str;
- if(str.compare(0,3,"\xef\xbb\xbf")==0)
- {
-  withoutBom=str.substr(3);
-  xml=&withoutBom;
- }
+ const std::string &xml=XmlWithoutBom(str,withoutBom);
 #ifdef RDK_UNICODE_RUN
- RootNode=XMLNode::parseString(widen(*xml,Locale,WBuffer).c_str(),widen(root,Locale,WBuffer2).c_str());
+ RootNode=XMLNode::parseString(widen(xml,Locale,WBuffer).c_str(),widen(root,Locale,WBuffer2).c_str());
 #else
- RootNode=XMLNode::parseString(xml->c_str(),root.c_str());
+ RootNode=XMLNode::parseString(xml.c_str(),root.c_str());
 #endif
  if(RootNode.isEmpty())
   return false;
@@ -238,26 +228,37 @@ bool USerStorageXML::Load(const std::string &str, const std::string &root)
 
 bool USerStorageXML::LoadToNode(const std::string &str, const std::string &root, bool node_clear)
 {
+ if(CurrentNode.isEmpty())
+  return false;
+ std::string withoutBom;
+ const std::string &xml=XmlWithoutBom(str,withoutBom);
+ XMLResults status{};
+#ifdef RDK_UNICODE_RUN
+ XMLNode child=XMLNode::parseString(widen(xml,Locale,WBuffer).c_str(),widen(root,Locale,WBuffer2).c_str(),&status);
+#else
+ XMLNode child=XMLNode::parseString(xml.c_str(),root.c_str(),&status);
+#endif
+ if(status.error!=eXMLErrorNone || !HasXmlContent(child))
+  return false;
  InvalidateNodeCache();
  if(node_clear)
   DelNodeInternalContent();
-#ifdef RDK_UNICODE_RUN
- CurrentNode.addChild(XMLNode::parseString(widen(str,Locale,WBuffer).c_str(),widen(root,Locale,WBuffer2).c_str()));
-#else
- CurrentNode.addChild(XMLNode::parseString(str.c_str(),root.c_str()));
-#endif
- if(CurrentNode.isEmpty())
-  return false;
-
+ CurrentNode.addChild(child);
  return true;
 }
 
 bool USerStorageXML::LoadToNode(USerStorageXML &node, bool node_clear)
 {
+ if(CurrentNode.isEmpty() || !HasXmlContent(node.RootNode))
+  return false;
+ // The source may be the destination itself.
+ XMLNode copy=node.RootNode.deepCopy();
+ if(copy.isEmpty())
+  return false;
  InvalidateNodeCache();
  if(node_clear)
   DelNodeInternalContent();
- CurrentNode.addChild(node.RootNode.deepCopy());
+ CurrentNode.addChild(copy);
  return true;
 }
 
@@ -269,28 +270,23 @@ bool USerStorageXML::LoadToNode(USerStorageXML &&node, bool node_clear)
 
 bool USerStorageXML::LoadFieldsToNode(USerStorageXML &node, bool node_clear)
 {
+ if(CurrentNode.isEmpty() || !HasXmlContent(node.RootNode))
+  return false;
+ // Read the root directly so the source cursor and its cache stay intact.
+ const int count=node.RootNode.nChildNode();
+ std::vector<XMLNode> fields;
+ fields.reserve(count);
+ for(int i=0;i<count;++i)
+ {
+  fields.push_back(node.RootNode.getChildNode(i).deepCopy());
+  if(fields.back().isEmpty())
+   return false;
+ }
  InvalidateNodeCache();
  if(node_clear)
   DelNodeInternalContent();
- 
- // Оптимизация: сохраняем текущий узел node, чтобы не терять позицию
- XMLNode savedNode = node.CurrentNode;
- node.SelectRoot();
- 
- int numNodes = node.GetNumNodes();
- for(int i=0;i<numNodes;i++)
- {
-  XMLNode child = node.CurrentNode.getChildNode(i);
-  if(!child.isEmpty())
-   CurrentNode.addChild(child.deepCopy());
- }
- 
- // Восстанавливаем позицию в исходном узле
- node.CurrentNode = savedNode;
- node.InvalidateNodeCache();
- 
- // Инвалидируем кэш при изменении узла
- InvalidateNodeCache();
+ for(const auto &field:fields)
+  CurrentNode.addChild(field);
  return true;
 }
 
@@ -368,8 +364,7 @@ bool USerStorageXML::LoadFromFile(const std::string &file_name, const std::strin
  if(!res)
   return false;
 
- Load(result,root);
- return true;
+ return Load(result,root);
 };
 
 // Обновить файл на диске
@@ -787,7 +782,8 @@ int USerStorageXML::ReadInteger(const std::string &name, int default_value)
  if(!SelectNode(name))
   return default_value;
 
- int res=atoi(GetNodeText());
+ auto res=default_value;
+ ParseXmlNumber(GetNodeText(),res);
 
  SelectUp();
  return res;
@@ -798,7 +794,8 @@ int USerStorageXML::ReadInteger(const std::string &name, int node_index, int def
  if(!SelectNode(name,node_index))
   return default_value;
 
- int res=atoi(GetNodeText());
+ auto res=default_value;
+ ParseXmlNumber(GetNodeText(),res);
 
  SelectUp();
  return res;
@@ -809,7 +806,8 @@ int USerStorageXML::ReadInteger(int node_index, int default_value)
  if(!SelectNode(node_index))
   return default_value;
 
- int res=atoi(GetNodeText());
+ auto res=default_value;
+ ParseXmlNumber(GetNodeText(),res);
 
  SelectUp();
  return res;
@@ -820,7 +818,8 @@ unsigned int USerStorageXML::ReadUnsigned(const std::string &name, unsigned int 
  if(!SelectNode(name))
   return default_value;
 
- unsigned int res=static_cast<unsigned int>(std::strtoull(GetNodeText().c_str(),nullptr,10));
+ auto res=default_value;
+ ParseXmlNumber(GetNodeText(),res);
 
  SelectUp();
  return res;
@@ -831,7 +830,8 @@ unsigned int USerStorageXML::ReadUnsigned(const std::string &name, int node_inde
  if(!SelectNode(name,node_index))
   return default_value;
 
- unsigned int res=static_cast<unsigned int>(std::strtoull(GetNodeText().c_str(),nullptr,10));
+ auto res=default_value;
+ ParseXmlNumber(GetNodeText(),res);
 
  SelectUp();
  return res;
@@ -842,7 +842,8 @@ unsigned int USerStorageXML::ReadUnsigned(int node_index, unsigned int default_v
  if(!SelectNode(node_index))
   return default_value;
 
- unsigned int res=static_cast<unsigned int>(std::strtoull(GetNodeText().c_str(),nullptr,10));
+ auto res=default_value;
+ ParseXmlNumber(GetNodeText(),res);
 
  SelectUp();
  return res;
@@ -886,7 +887,8 @@ bool USerStorageXML::ReadBool(const std::string &name, bool default_value)
  if(!SelectNode(name))
   return default_value;
 
- int res=atoi(GetNodeText());
+ auto res=default_value;
+ ParseXmlNumber(GetNodeText(),res);
 
  SelectUp();
  return res;
@@ -897,7 +899,8 @@ bool USerStorageXML::ReadBool(const std::string &name, int node_index, bool defa
  if(!SelectNode(name,node_index))
   return default_value;
 
- int res=atoi(GetNodeText());
+ auto res=default_value;
+ ParseXmlNumber(GetNodeText(),res);
 
  SelectUp();
  return res;
@@ -908,7 +911,8 @@ bool USerStorageXML::ReadBool(int node_index, bool default_value)
  if(!SelectNode(node_index))
   return default_value;
 
- int res=atoi(GetNodeText());
+ auto res=default_value;
+ ParseXmlNumber(GetNodeText(),res);
 
  SelectUp();
  return res;

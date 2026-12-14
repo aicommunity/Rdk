@@ -36,13 +36,17 @@ QString sharedWatchTemplatesRoot()
     const QString appDir = QCoreApplication::applicationDirPath();
     QDir d(appDir);
     // .../Bin/Platform/Linux -> .../Bin/WatchTemplates
-    if (d.cdUp() && d.cdUp())
+    if (d.cdUp() && d.dirName().compare(QStringLiteral("Platform"), Qt::CaseInsensitive) == 0
+        && d.cdUp())
     {
         const QString candidate = d.absoluteFilePath(QStringLiteral("WatchTemplates"));
-        if (QDir(candidate).exists() || QDir().mkpath(candidate))
+        if (QDir(candidate).exists())
             return candidate + QLatin1Char('/');
     }
-    return {};
+    // A standalone CMake build deploys the catalog next to the executable.
+    // Looking up templates must not create directories above the build tree.
+    const QString local = QDir(appDir).absoluteFilePath(QStringLiteral("WatchTemplates"));
+    return QDir(local).exists() ? local + QLatin1Char('/') : QString();
 }
 
 QStringList listWatchTemplateNames(const QString& dir)
