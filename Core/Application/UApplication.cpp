@@ -1296,7 +1296,10 @@ bool UApplication::Init(void)
 {
  std::string font_path=extract_file_path(ApplicationFileName);
  Core_SetSystemDir(font_path.c_str());
- SetWorkDirectory(font_path);
+ // A caller may select a separate writable working directory before startup.
+ // The system/resource directory still belongs to the actual executable.
+ if(WorkDirectory.empty())
+  SetWorkDirectory(font_path);
  CurrentLogSessionStart = std::time(nullptr);
  // Инициализируем кэш имени приложения для логов
  GetLogFileBaseName();
@@ -2327,6 +2330,8 @@ try{
 
    // TODO: Реалиовать загрузку описаний классов
    // Загрузка описаний классов
+   // Apply the channel policy before model/image construction and XML Load.
+   GetEnvironmentLock()->SetUseIndTimeStepFlag(channel_config.UseIndTimeStepFlag);
    Model_SetDefaultTimeStep(channel_config.DefaultTimeStep);
    Log_SetDebugMode(config.DebugMode);
    Log_SetDebugSysEventsMask(config.DebugSysEventsMask);
@@ -2973,6 +2978,7 @@ bool UApplication::CloneChannel(int source_id, int cloned_id)
   else
    Env_SetPredefinedStructure(cloned_channel.PredefinedStructure);
 
+   GetEnvironmentLock()->SetUseIndTimeStepFlag(cloned_channel.UseIndTimeStepFlag);
    Model_SetDefaultTimeStep(cloned_channel.DefaultTimeStep);
    Log_SetDebugMode(config.DebugMode);
    Log_SetDebugSysEventsMask(config.DebugSysEventsMask);
@@ -3028,7 +3034,8 @@ bool UApplication::CloneChannel(int source_id, int cloned_id)
 
  if(Model_Check())
  {
-  Model_SetGlobalTimeStep("",cloned_channel.GlobalTimeStep);
+  if(!cloned_channel.UseIndTimeStepFlag)
+   Model_SetGlobalTimeStep("",cloned_channel.GlobalTimeStep);
   if(cloned_channel.InitAfterLoad)
    MEnv_Init(cloned_id);
   if(cloned_channel.ResetAfterLoad)
