@@ -7,6 +7,28 @@
 
 using namespace RDK;
 
+TEST(UEPtrAssignment, ConstTemporaryAndDerivedBindingsRemainNonOwning)
+{
+    struct Base { virtual ~Base() = default; };
+    struct Derived : Base {};
+    struct Bindings { UEPtr<Base> receiver; };
+    Derived instance;
+    const UEPtr<Derived> source(&instance);
+    Bindings target;
+    target.receiver = source;
+    EXPECT_EQ(target.receiver.Get(), static_cast<Base*>(&instance));
+    const Bindings snapshot = target;
+    target = Bindings{};
+    EXPECT_EQ(target.receiver.Get(), nullptr);
+    target = snapshot;
+    EXPECT_EQ(target.receiver.Get(), static_cast<Base*>(&instance));
+    target.receiver = UEPtr<Derived>(&instance);
+    EXPECT_EQ(target.receiver.Get(), static_cast<Base*>(&instance));
+    target.receiver = UEPtr<Base>();
+    EXPECT_EQ(target.receiver.Get(), nullptr);
+    EXPECT_EQ(source.Get(), &instance);
+}
+
 namespace {
 struct OperationReporter : UModule {
     void Report(const std::string& operation,const std::string& reason) {RecordOperationFailure(operation,reason);}
