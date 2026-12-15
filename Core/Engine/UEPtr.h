@@ -2,6 +2,7 @@
 #define UEPTR_H
 
 #include "../Utilities/UPtr.h"
+#include <type_traits>
 //#include "UEnvException.h"
 
 namespace RDK {
@@ -121,7 +122,13 @@ T* Get(void) const;
 // --------------------------
 // Операторы
 // --------------------------
-UEPtr<T>& operator = (UEPtr<T> &p);
+UEPtr<T>& operator = (const UEPtr<T> &p);
+
+// Prefer direct derived-to-base pointer assignment over the two competing
+// implicit conversions through UEPtr<T> and T*. Ownership is unchanged.
+template<typename Y>
+typename std::enable_if<std::is_convertible<Y*, T*>::value, UEPtr<T>&>::type
+operator = (const UEPtr<Y> &p) { PData=p.Get(); return *this; }
 
 UEPtr<T>& operator = (T *p);
 
@@ -181,7 +188,7 @@ T* UEPtr<T>::Get(void) const
 // Операторы
 // --------------------------
 template<typename T>
-UEPtr<T>& UEPtr<T>::operator = (UEPtr<T> &p)
+UEPtr<T>& UEPtr<T>::operator = (const UEPtr<T> &p)
 {
  PData=p.PData;
  return *this;
