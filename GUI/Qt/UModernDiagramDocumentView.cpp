@@ -46,6 +46,7 @@ UModernDiagramDocumentView::UModernDiagramDocumentView(QWidget* parent)
 void UModernDiagramDocumentView::loadLevel(const UDiagramDocument& doc,const QString& scope,
                                            const QSet<QString>& pinned) {
     start.clear();
+    mapRect={};
     level=scope;
     fixed=pinned;
     nodes.clear();
@@ -280,6 +281,8 @@ QRectF UModernDiagramDocumentView::extent() const{
     return scene()->itemsBoundingRect().adjusted(-20,-20,20,20);
 }
 void UModernDiagramDocumentView::restore(double scale,QPointF center){
+    // A click can arrive after Fit but before the next paint.
+    mapRect={};
     setTransform(QTransform::fromScale(scale,scale));
     centerOn(center);
     if(zoomChanged) zoomChanged();
@@ -294,6 +297,7 @@ void UModernDiagramDocumentView::fit(bool overview){
 void UModernDiagramDocumentView::zoom(double factor){
     double old=transform().m11();
     double change=qBound(.05,old*factor,5.)/old;
+    mapRect={};
     scale(change,change);
     if(zoomChanged) zoomChanged();
 }
@@ -310,7 +314,7 @@ void UModernDiagramDocumentView::mousePressEvent(QMouseEvent* e){
     // The first click of a right double-click must not select a component
     // (selection can switch the signal being inspected in the host).
     if(e->button()!=Qt::LeftButton || nodes.isEmpty()){e->accept();return;}
-    if(mapRect.contains(e->pos())){
+    if(mapRect.contains(e->pos()) && pathAt(e->pos()).isEmpty()){
         centerOn(mapTransform.inverted().map(QPointF(e->pos())));
         e->accept();return;
     }
@@ -344,7 +348,7 @@ void UModernDiagramDocumentView::mouseDoubleClickEvent(QMouseEvent* e){
         if(upRequested)upRequested();
         return;
     }
-    if(e->button()!=Qt::LeftButton || mapRect.contains(e->pos()))return;
+    if(e->button()!=Qt::LeftButton)return;
     const auto path=pathAt(e->pos());
     if(!path.isEmpty() && opened)opened(path);
 }
@@ -353,10 +357,15 @@ void UModernDiagramDocumentView::drawForeground(QPainter* painter,const QRectF& 
     mapRect={};
     auto r=extent(),visible=mapToScene(viewport()->rect()).boundingRect();
     if(visible.contains(r)||viewport()->height()<200||viewport()->width()<400||nodes.isEmpty())return;
+    // Keep a fixed anchor. In a split view the inset can otherwise cover
+    // both the name and the clickable centre of a component.
+    const QRect inset(viewport()->width()-144,10,134,82);
+    const auto covered=mapToScene(inset.adjusted(-3,-3,3,3)).boundingRect();
+    for(auto n:nodes)if(covered.intersects(n->sceneBoundingRect()))return;
+    mapRect=inset;
     painter->save();
     painter->resetTransform();
     double s=qMin(124./r.width(),72./r.height());
-    mapRect=QRectF(viewport()->width()-144,10,134,82);
     mapTransform=QTransform::fromTranslate(mapRect.center().x(),mapRect.center().y());
     mapTransform.scale(s,s).translate(-r.center().x(),-r.center().y());
     painter->setClipRect(mapRect);
