@@ -291,28 +291,6 @@ void UStyleManager::applySystemUiFonts(QApplication* app)
     if(uiFont.pointSizeF() <= 0 && uiFont.pixelSize() <= 0)
         uiFont = app->font();
 
-#ifdef Q_OS_WIN
-    // Soft-cap oversized Windows UI fonts so compact chrome stays usable.
-    qreal scale = 1.0;
-    if(QScreen* screen = QGuiApplication::primaryScreen())
-    {
-        scale = qMax(screen->logicalDotsPerInchX() / 96.0, screen->devicePixelRatio());
-    }
-    constexpr qreal kScaleCapThreshold = 1.25;
-    constexpr qreal kMaxPointSize = 12.0;
-    if(scale >= kScaleCapThreshold && uiFont.pointSizeF() > kMaxPointSize)
-    {
-        static bool logged = false;
-        if(!logged)
-        {
-            qDebug() << "UStyleManager: capping UI font from" << uiFont.pointSizeF()
-                     << "pt to" << kMaxPointSize << "pt (scale" << scale << ")";
-            logged = true;
-        }
-        uiFont.setPointSizeF(kMaxPointSize);
-    }
-#endif
-
     app->setFont(uiFont);
 
     if(!m_titleFontPolisher)
@@ -546,4 +524,3 @@ QStringList UStyleManager::getAvailableThemes() const
 {
     return QStringList() << "Modern Light" << "Modern Dark";
 }
-
