@@ -8,7 +8,8 @@ UQuickLinkDialog::UQuickLinkDialog(QWidget *parent, const QString& componentName
     , m_application(app)
 {
     setWindowTitle(tr("Quick Link - Create Connection"));
-    setMinimumSize(800, 500);
+    resize(800,500);
+    setMinimumSize(440,300);
 
     // Создаем основной layout
     QVBoxLayout* mainLayout = new QVBoxLayout(this);
@@ -17,6 +18,7 @@ UQuickLinkDialog::UQuickLinkDialog(QWidget *parent, const QString& componentName
 
     // Заголовок
     QLabel* headerLabel = new QLabel(tr("Select output (source) and input (target) to create a link:"));
+    headerLabel->setWordWrap(true);
     mainLayout->addWidget(headerLabel);
 
     // Splitter для двух деревьев
@@ -346,4 +348,3 @@ bool UQuickLinkDialog::areTypesCompatible(unsigned int outputType, unsigned int 
     // В будущем можно добавить проверку типов данных
     return (outputType & ptOutput) && (inputType & ptInput);
 }
-

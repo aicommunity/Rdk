@@ -1,3 +1,4 @@
+#include "UiDensity.h"
 #include "UComponentPropertySelectionWidget.h"
 #include "ui_UComponentPropertySelectionWidget.h"
 
@@ -34,16 +35,16 @@ UComponentPropertySelectionWidget::~UComponentPropertySelectionWidget()
 
 void UComponentPropertySelectionWidget::readSettings(QString file, QString group)
 {
-    QSettings settings(file, QSettings::IniFormat);
-    settings.beginGroup(group);
+    auto settings=NMSDK::Gui::preferences();
+    NMSDK::Gui::beginWidgetPreferences(settings,file,group);
     restoreGeometry(settings.value("geometry").toByteArray());
     settings.endGroup();
 }
 
 void UComponentPropertySelectionWidget::writeSettings(QString file, QString group)
 {
-    QSettings settings(file, QSettings::IniFormat);
-    settings.beginGroup(group);
+    auto settings=NMSDK::Gui::preferences();
+    NMSDK::Gui::beginWidgetPreferences(settings,file,group);
     settings.setValue("geometry", saveGeometry());
     settings.endGroup();
 }

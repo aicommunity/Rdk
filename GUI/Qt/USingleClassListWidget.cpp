@@ -1,3 +1,4 @@
+#include "UiDensity.h"
 #include "USingleClassListWidget.h"
 #include "ui_USingleClassListWidget.h"
 
@@ -104,10 +105,8 @@ void USingleClassListWidget::ASaveParameters()
 {
     if(!application) return;
 
-    QSettings settings(QString::fromLocal8Bit(
-                         application->GetProjectPath().c_str())+"settings.qt",
-                       QSettings::IniFormat);
-    settings.beginGroup(accessibleName());
+    auto settings=NMSDK::Gui::preferences();
+    NMSDK::Gui::beginWidgetPreferences(settings,QString::fromLocal8Bit(application->GetProjectPath().c_str())+"settings.qt",accessibleName());
     settings.setValue("splitterState", ui->splitter->saveState());
     settings.setValue("treeWidgetParameters", ui->treeWidgetParameters->header()->saveState());
 
@@ -118,10 +117,8 @@ void USingleClassListWidget::ALoadParameters()
 {
     if(!application) return;
 
-    QSettings settings(QString::fromLocal8Bit(
-                         application->GetProjectPath().c_str())+"settings.qt",
-                       QSettings::IniFormat);
-    settings.beginGroup(accessibleName());
+    auto settings=NMSDK::Gui::preferences();
+    NMSDK::Gui::beginWidgetPreferences(settings,QString::fromLocal8Bit(application->GetProjectPath().c_str())+"settings.qt",accessibleName());
     ui->splitter->restoreState(settings.value("splitterState").toByteArray());
     ui->treeWidgetParameters->header()->restoreState(settings.value("treeWidgetParameters").toByteArray());
     settings.endGroup();
@@ -271,6 +268,3 @@ void USingleClassListWidget::addComponentSons(RDK::UEPtr<RDK::UContainer> cont, 
         }
     }
 }
-
-
-

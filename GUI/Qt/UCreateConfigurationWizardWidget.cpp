@@ -53,7 +53,7 @@ UCreateConfigurationWizardWidget::UCreateConfigurationWizardWidget(QWidget *pare
 
   // Создаем кнопку переключения режимов
   toggleEditButton = new QPushButton(tr("Edit"), this);
-  toggleEditButton->setMaximumWidth(100);
+  toggleEditButton->setSizePolicy(QSizePolicy::Minimum,QSizePolicy::Fixed);
 
   // Создаем layout для виджета markdown с кнопкой
   QVBoxLayout* markdownLayout = new QVBoxLayout(ui->widgetMarkdownViewer);
@@ -988,6 +988,11 @@ void UCreateConfigurationWizardWidget::selectDebugEventsChannel(int state)
 void UCreateConfigurationWizardWidget::showEvent(QShowEvent *ev)
 {
  QWizard::showEvent(ev);
+ for(auto role:{QWizard::BackButton,QWizard::NextButton,QWizard::FinishButton,QWizard::CancelButton})
+     if(auto* action=button(role)){
+         action->ensurePolished();
+         action->setMinimumHeight(qMax(action->fontMetrics().height()+8,action->sizeHint().height()));
+     }
  UpdateInterface();
 }
 
