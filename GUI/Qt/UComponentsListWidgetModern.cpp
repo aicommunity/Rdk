@@ -929,7 +929,8 @@ void UComponentsListWidgetModern::ALoadParameters()
     }
 
     if(nameW <= 0)
-        nameW = ui->treeWidgetParameters->header()->sectionSize(0);
+        nameW = qMax(kMinNameColumnWidth,qMin(240,
+            fontMetrics().averageCharWidth()*20+48));
     if(valueW <= 0)
         valueW = ui->treeWidgetParameters->header()->sectionSize(1);
     if(typeW <= 0)
@@ -3421,7 +3422,9 @@ void UComponentsListWidgetModern::setupColumnWidthSync()
         QHeaderView* header = tree->header();
         // Иначе last section всегда «съедает» сохранённую ширину Value/Type при layout
         header->setStretchLastSection(false);
-        tree->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        tree->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        tree->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+        header->setMinimumSectionSize(qMax(54,tree->fontMetrics().horizontalAdvance("0.00000")+12));
         // Name — Interactive (пользователь меняет ширину); Value — Stretch (остаток)
         if(tree->columnCount() > 0)
         {
@@ -3527,7 +3530,9 @@ void UComponentsListWidgetModern::applySharedColumnWidths(int nameWidth, int val
         QHeaderView* header = tree->header();
         const QSignalBlocker blocker(header);
         header->setStretchLastSection(false);
-        tree->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        tree->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        tree->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+        header->setMinimumSectionSize(qMax(54,tree->fontMetrics().horizontalAdvance("0.00000")+12));
         if(tree->columnCount() > 0)
         {
             header->setSectionResizeMode(0, QHeaderView::Interactive);
