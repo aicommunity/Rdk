@@ -1,3 +1,6 @@
+#include <QScrollArea>
+#include "UiDensity.h"
+#include <QTimer>
 #include "UWatchTab.h"
 #include "UWatch.h"
 #include "ui_UWatchTab.h"
@@ -50,7 +53,12 @@ UWatchTab::UWatchTab(QWidget *parent, RDK::UApplication* app) :
     auto* chartsLayout = new QHBoxLayout(chartsHost);
     chartsLayout->setContentsMargins(0, 0, 0, 0);
     chartsLayout->setSpacing(0);
-    columnLayout->addWidget(chartsHost, 1);
+    auto* scroll=new QScrollArea(chartsColumn);
+    scroll->setObjectName("watchGridScroll");
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidget(chartsHost);
+    columnLayout->addWidget(scroll,1);
     ensureSharedModeBar();
     mainSplitter->addWidget(chartsColumn);
     ui->horizontalLayout->addWidget(mainSplitter);
@@ -66,7 +74,8 @@ UWatchTab::UWatchTab(QWidget *parent, RDK::UApplication* app) :
     auto* escCollapse = new QShortcut(QKeySequence(Qt::Key_Escape), this);
     escCollapse->setContext(Qt::WidgetWithChildrenShortcut);
     connect(escCollapse, &QShortcut::activated, this, [this]() {
-        if (m_expandedIndex >= 0)
+        if (isInspectorVisible()) hideInspector();
+        else if (m_expandedIndex >= 0)
             collapseExpandedChart();
     });
     auto* undoShortcut = new QShortcut(QKeySequence::Undo, this);
@@ -98,6 +107,15 @@ void UWatchTab::createGraph()
     graph.push_back(new NMSDK::Plot::PlotSurface(this));
     graph.last()->setChartIndex(graph.count()-1);
     graph.last()->ensurePanelId();
+    auto scheduleAxes=[this]{
+        if(property("axisUpdateQueued").toBool())return;
+        setProperty("axisUpdateQueued",true);
+        QTimer::singleShot(0,this,[this]{setProperty("axisUpdateQueued",false);updateSharedAxes();});
+    };
+    connect(graph.last()->axisX,&QValueAxis::rangeChanged,this,scheduleAxes);
+    connect(graph.last()->axisX,&QValueAxis::titleTextChanged,this,scheduleAxes);
+    connect(graph.last()->axisY,&QValueAxis::rangeChanged,this,scheduleAxes);
+    connect(graph.last()->axisY,&QValueAxis::titleTextChanged,this,scheduleAxes);
     graph.last()->setChartTitle(tr("Grid graph %1").arg(graph.count()));
     connect(graph.last(), &UWatchChart::viewportChanged, this, [this]() {
         UpdateInterface(true);
@@ -495,6 +513,7 @@ void UWatchTab::collapseExpandedChart()
     if (m_expandedIndex < 0)
         return;
     m_expandedIndex = -1;
+    refreshPresentation();
     for (int i = 0; i < graph.count(); ++i)
     {
         if (!graph[i])
@@ -528,6 +547,7 @@ void UWatchTab::toggleExpandChart(int chartIndex)
     }
 
     m_expandedIndex = chartIndex;
+    refreshPresentation();
     setActiveChart(chartIndex);
     for (int i = 0; i < graph.count(); ++i)
     {
@@ -748,17 +768,28 @@ void UWatchTab::updateInspectorSplitterSizes(bool show)
 {
     if (!mainSplitter || !settingsPanel)
         return;
-    if (show)
-    {
-        settingsPanel->show();
-        const int total = qMax(mainSplitter->width(), 400);
-        const int panelW = 360;
-        mainSplitter->setSizes({qMax(1, total - panelW), panelW});
-    }
-    else
-    {
+    const int total=mainSplitter->width();
+    const int preferred=qBound(280,NMSDK::Gui::preferences().value("Ui/v1/Inspector/Width",360).toInt(),520);
+    if(!show){
         settingsPanel->hide();
-        mainSplitter->setSizes({1, 0});
+        return;
+    }
+    const int panelW=qMin(preferred,total);
+    if(total<preferred+320){
+        if(settingsPanel->parentWidget()!=this)settingsPanel->setParent(this);
+        settingsPanel->setMinimumWidth(qMin(280,panelW));
+        const int offset=m_sharedModeBar && m_sharedModeBar->isVisible()?m_sharedModeBar->height():0;
+        settingsPanel->setGeometry(width()-panelW,offset,panelW,qMax(1,height()-offset));
+        settingsPanel->show();
+        settingsPanel->raise();
+    }else{
+        if(settingsPanel->parentWidget()!=mainSplitter){
+            mainSplitter->addWidget(settingsPanel);
+            mainSplitter->setCollapsible(1,false);
+        }
+        settingsPanel->setMinimumWidth(280);
+        settingsPanel->show();
+        mainSplitter->setSizes({total-panelW-mainSplitter->handleWidth(),panelW});
     }
 }
 
@@ -792,7 +823,12 @@ void UWatchTab::ensureSettingsPanel()
     mainSplitter->addWidget(settingsPanel);
     mainSplitter->setStretchFactor(0, 1);
     mainSplitter->setStretchFactor(1, 0);
-    mainSplitter->setCollapsible(1, true);
+    mainSplitter->setCollapsible(1, false);
+    mainSplitter->setOpaqueResize(false);
+    connect(mainSplitter,&QSplitter::splitterMoved,this,[this]{
+        if(settingsPanel->isVisible() && settingsPanel->parentWidget()==mainSplitter)
+            NMSDK::Gui::preferences().setValue("Ui/v1/Inspector/Width",settingsPanel->width());
+    });
     connect(settingsPanel, &PlotSettingsSidePanel::requestHide, this, &UWatchTab::hideInspector);
     connect(settingsPanel, &PlotSettingsSidePanel::pageChanged, this,
             [this](PlotInspectorPage) { emit inspectorStateChanged(); });
@@ -811,6 +847,7 @@ void UWatchTab::createSplitterGrid(int rowNumber)
     {
         rowSplitter.push_back(new QSplitter(this));
         rowSplitter.last()->setOrientation(Qt::Horizontal);
+        connect(rowSplitter.last(),&QSplitter::splitterMoved,this,[this]{updateSharedAxes();});
         colSplitter->addWidget(rowSplitter.last());
         sizes.push_back(height/rowNumber);
     }
@@ -952,7 +989,7 @@ void UWatchTab::createGridLayout(int rowNumber, int colNumber)
             graph[i]->setChartIndex(i);
     }
 
-    applyDenseMode(gridSlots > 1 || m_document.denseGrid);
+    refreshPresentation();
     if (m_activeChartIndex < 0 || m_activeChartIndex >= gridSlots)
         m_activeChartIndex = 0;
     setActiveChart(m_activeChartIndex);
@@ -1037,7 +1074,7 @@ NMSDK::Plot::PlotDocument UWatchTab::capturePlotDocument() const
     doc.schemaVersion = NMSDK::Plot::PlotDocument::CurrentSchemaVersion;
     doc.gridCols = tabColNumber;
     doc.gridRows = tabRowNumber;
-    doc.denseGrid = m_denseMode;
+    doc.denseGrid = m_document.denseGrid;
     doc.colSplitterSizes = captureColSplitterSizes();
     doc.rowSplitterSizes = captureRowSplitterSizes();
     for (int i = 0; i < graph.count(); ++i)
@@ -1177,7 +1214,7 @@ void UWatchTab::applyPlotDocument(const NMSDK::Plot::PlotDocument& doc)
     applySplitterSizes(doc);
     m_document = doc;
     m_document.schemaVersion = NMSDK::Plot::PlotDocument::CurrentSchemaVersion;
-    applyDenseMode(doc.denseGrid || (doc.gridRows * doc.gridCols > 1));
+    refreshPresentation();
     updateExpandActionsVisibility();
 }
 
@@ -1196,18 +1233,70 @@ void UWatchTab::ALoadParameters(RDK::USerStorageXML &xml)
 
 void UWatchTab::setDenseMode(bool dense)
 {
+    using namespace NMSDK::Gui;
+    UiDensityController::instance()->setPlotMode(dense?PlotDensity::Compact:PlotDensity::Detailed);
+    refreshPresentation();
+}
+
+void UWatchTab::resizeEvent(QResizeEvent* event)
+{
+    UVisualControllerWidget::resizeEvent(event);
+    refreshPresentation();
+    if(settingsPanel && !settingsPanel->isHidden())QTimer::singleShot(0,this,[this]{if(!settingsPanel->isHidden())updateInspectorSplitterSizes(true);});
+}
+
+void UWatchTab::refreshPresentation()
+{
+    using namespace NMSDK::Gui;
+    const auto mode=UiDensityController::instance()->plotMode();
+    const int cells=isChartExpanded()?1:visibleSlotCount();
+    const bool dense=mode==PlotDensity::Auto
+        ? (cells>1 || height()<800 || width()<1400 || m_document.denseGrid)
+        : mode!=PlotDensity::Detailed;
     applyDenseMode(dense);
-    syncDocumentFromCharts();
+    if(!property("axisUpdateQueued").toBool()){
+        setProperty("axisUpdateQueued",true);
+        QTimer::singleShot(0,this,[this]{setProperty("axisUpdateQueued",false);updateSharedAxes();});
+    }
+}
+
+void UWatchTab::updateSharedAxes()
+{
+    using namespace NMSDK::Gui;
+    const auto mode=UiDensityController::instance()->plotMode();
+    const bool share=!isChartExpanded() && tabColNumber>0 && tabRowNumber>1 &&
+        chartsHost->height()<=chartsHost->parentWidget()->height() &&
+        (mode==PlotDensity::Monitor || (mode==PlotDensity::Auto && tabRowNumber>=3));
+    for(int i=0;i<graph.size();++i) {
+        auto* c=graph[i];
+        if(!c)continue;
+        bool hide=false;
+        const int last=(tabRowNumber-1)*tabColNumber+(tabColNumber?i%tabColNumber:0);
+        if(share && i<last && last<graph.size() && graph[last] && !graph[last]->isHidden() && isAncestorOf(c) && isAncestorOf(graph[last])){
+            auto* ref=graph[last];
+            hide=c->getVizKind()==NMSDK::Plot::VizKind::TimeSeries && ref->getVizKind()==c->getVizKind()
+              && ref->getAxisXName()==c->getAxisXName() && c->axisX->min()==ref->axisX->min()
+              && c->axisX->max()==ref->axisX->max() && c->width()==ref->width()
+              && c->mapTo(this,QPoint()).x()==ref->mapTo(this,QPoint()).x()
+              && qAbs(c->chart->plotArea().left()-ref->chart->plotArea().left())<2
+              && qAbs(c->chart->plotArea().right()-ref->chart->plotArea().right())<2;
+        }
+        if(c->axisX->labelsVisible()==hide)c->axisX->setLabelsVisible(!hide);
+        if(c->axisX->isTitleVisible()==hide)c->axisX->setTitleVisible(!hide);
+    }
 }
 
 void UWatchTab::applyDenseMode(bool dense)
 {
     m_denseMode = dense;
-    m_document.denseGrid = dense;
+    const int fh=fontMetrics().height();
+
     for (UWatchChart* c : graph)
     {
-        if (c)
+        if (c) {
+            c->setMinimumSize(qMax(196,fh*11),qMax(126,fh*7)+(dense?0:54));
             c->setDenseChrome(dense);
+        }
     }
     if (m_sharedModeBar)
         m_sharedModeBar->setVisible(dense && countGraphs() > 0);
