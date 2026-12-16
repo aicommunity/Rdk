@@ -142,6 +142,7 @@ void UGuiShellController::requestApplicationExit()
 {
     if(m_exiting)
         return;
+    if(confirmExit && !confirmExit()) return;
     m_exiting = true;
 
     if(m_strip)
