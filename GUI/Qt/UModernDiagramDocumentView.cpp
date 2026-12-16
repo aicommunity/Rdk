@@ -307,7 +307,10 @@ QString UModernDiagramDocumentView::pathAt(QPoint p) const{
     return {};
 }
 void UModernDiagramDocumentView::mousePressEvent(QMouseEvent* e){
-    if(e->button()==Qt::LeftButton && mapRect.contains(e->pos())){
+    // The first click of a right double-click must not select a component
+    // (selection can switch the signal being inspected in the host).
+    if(e->button()!=Qt::LeftButton || nodes.isEmpty()){e->accept();return;}
+    if(mapRect.contains(e->pos())){
         centerOn(mapTransform.inverted().map(QPointF(e->pos())));
         e->accept();return;
     }
@@ -319,9 +322,12 @@ void UModernDiagramDocumentView::mouseMoveEvent(QMouseEvent* e){
     QGraphicsView::mouseMoveEvent(e);
 }
 void UModernDiagramDocumentView::mouseReleaseEvent(QMouseEvent* e){
+    // A double-click can have replaced the entire level before button-up.
+    // Only a matching press on this level may select or move a node.
+    if(e->button()!=Qt::LeftButton || start.isEmpty()){e->accept();return;}
     QGraphicsView::mouseReleaseEvent(e);
     auto now=positions();
-    bool dragged=!start.isEmpty()&&now!=start;
+    bool dragged=now!=start;
     start.clear();
     if(dragged){
         route();
@@ -332,11 +338,15 @@ void UModernDiagramDocumentView::mouseReleaseEvent(QMouseEvent* e){
     highlight();
 }
 void UModernDiagramDocumentView::mouseDoubleClickEvent(QMouseEvent* e){
-    auto path=pathAt(e->pos());
-    if(!path.isEmpty() && opened){
-        e->accept();
-        QTimer::singleShot(0,this,[this,path]{opened(path);});
-    }else QGraphicsView::mouseDoubleClickEvent(e);
+    e->accept();
+    start.clear();
+    if(e->button()==Qt::RightButton){
+        if(upRequested)upRequested();
+        return;
+    }
+    if(e->button()!=Qt::LeftButton || mapRect.contains(e->pos()))return;
+    const auto path=pathAt(e->pos());
+    if(!path.isEmpty() && opened)opened(path);
 }
 void UModernDiagramDocumentView::drawForeground(QPainter* painter,const QRectF& rect){
     Q_UNUSED(rect);

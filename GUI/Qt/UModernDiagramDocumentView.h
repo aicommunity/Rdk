@@ -39,7 +39,7 @@ public:
     QImage renderLevel() const;
     std::function<void(QString)> selected, opened;
     std::function<void(const UDiagramPositions&)> moved;
-    std::function<void()> zoomChanged;
+    std::function<void()> zoomChanged, upRequested;
     QMap<QString, UModernDiagramNodeItem*> nodes;
     QList<UModernDiagramLinkItem*> edges;
     static QPointF vacant(QPointF origin, const QList<QRectF>& occupied, QSizeF size);
