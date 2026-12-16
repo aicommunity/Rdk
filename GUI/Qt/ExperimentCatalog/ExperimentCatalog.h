@@ -54,6 +54,7 @@ protected:
     void buildBrowser(QVBoxLayout*, QSettings&, const IExperimentCatalogProvider&, IExperimentLauncher&, bool);
     QPushButton* button(QLayout*,QString,std::function<void()>,QString id={});
 public:
+    using ExperimentCatalogModel::data;
     std::function<void(QString)> notify, error;
     ExperimentReferenceWidget* references=nullptr;
     QComboBox* modelFilter=nullptr;
