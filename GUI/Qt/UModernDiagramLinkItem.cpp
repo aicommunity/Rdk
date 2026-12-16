@@ -31,8 +31,8 @@ UModernDiagramLinkItem::UModernDiagramLinkItem(UModernDiagramNodeItem* src, UMod
     setPen(QPen(style->getLinkColor(), style->getLinkWidth(), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     setZValue(-1);
     setAcceptHoverEvents(true);
-    // Включаем кэширование для оптимизации отрисовки
-    setCacheMode(QGraphicsItem::DeviceCoordinateCache);
+    // Qt 5 resamples the device cache at fractional DPR. Paint in viewport pixels.
+    setCacheMode(QGraphicsItem::NoCache);
     updateGeometry();
 }
 
@@ -55,8 +55,8 @@ UModernDiagramLinkItem::UModernDiagramLinkItem(UModernDiagramNodeItem* src, UMod
     setPen(QPen(style->getLinkColor(), style->getLinkWidth(), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     setZValue(-1);
     setAcceptHoverEvents(true);
-    // Включаем кэширование для оптимизации отрисовки
-    setCacheMode(QGraphicsItem::DeviceCoordinateCache);
+    // Qt 5 resamples the device cache at fractional DPR. Paint in viewport pixels.
+    setCacheMode(QGraphicsItem::NoCache);
     // ОПТИМИЗАЦИЯ: updateGeometry() вызывается отдельно после создания всех связей в buildLinks()
     // для ускорения массового создания связей
     // updateGeometry();

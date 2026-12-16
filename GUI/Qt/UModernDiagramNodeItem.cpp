@@ -56,8 +56,8 @@ UModernDiagramNodeItem::UModernDiagramNodeItem(UModernDiagramWidget* owner, cons
     setFlag(QGraphicsItem::ItemIsSelectable, true);
     setFlag(QGraphicsItem::ItemSendsScenePositionChanges, true);
     setAcceptHoverEvents(true);
-    // Включаем кэширование для оптимизации отрисовки
-    setCacheMode(QGraphicsItem::DeviceCoordinateCache);
+    // Qt 5 resamples the device cache at fractional DPR. Paint in viewport pixels.
+    setCacheMode(QGraphicsItem::NoCache);
 
     // Создаем QTreeWidget для отображения портов
     m_portListWidget = new QTreeWidget();
