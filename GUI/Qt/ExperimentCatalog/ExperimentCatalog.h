@@ -60,7 +60,7 @@ public:
     QComboBox* modelFilter=nullptr;
     void refreshCatalog();
     void openEntry();
-    
+
     QComboBox *filter,*variant;
     QTabBar* kind;
     QSplitter *split,*papers;
@@ -72,7 +72,7 @@ public:
     ExperimentArticleWidget *detail,*readme,*abstractText;
     QPushButton *copy,*explore,*favourite,*recentButton;
     QLineEdit* search;
-    
+
 
 };
 

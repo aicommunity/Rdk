@@ -4,7 +4,12 @@
 #include <cmath>
 
 namespace NMSDK::experiments {
-QString ComparisonPlot::svg() const {
+namespace {
+QString chartSvg(const ComparisonPlot& plot,int width,int height,int fontSize){
+    const auto& series=plot.series;
+    const auto& names=plot.names;
+    width=qMax(width,320);height=qMax(height,88);
+    fontSize=qBound(12,fontSize,qMin(20,height/6));
     int length=0;
     double lo=0,hi=0;
     for(const auto& line:series){
@@ -13,28 +18,38 @@ QString ComparisonPlot::svg() const {
     }
     if(!length)return {};
     if(hi==lo)hi=lo+1;
-    QString s="<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 760 194' width='760' height='194'>"
-              "<rect width='760' height='194' rx='4' fill='#f6f9fc'/><g font-family='sans-serif' font-size='13' fill='#263952'>";
+    auto s=QString("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 %1 %2' width='%1' height='%2'>"
+                   "<rect width='%1' height='%2' rx='4' fill='#f6f9fc'/><g font-family='sans-serif' font-size='%3' fill='#263952'>")
+                   .arg(width).arg(height).arg(fontSize);
+    QFont font("sans-serif");font.setPixelSize(fontSize);
+    QFontMetrics fm(font);
     auto label=[&](int x,int y,QString text){
         s+=QString("<text x='%1' y='%2'>%3</text>").arg(x).arg(y).arg(text.toHtmlEscaped());};
-    for(int i=0;i<5;++i){
-        auto y=28+34*i;
-        label(3,y+4,QString::number(hi-(hi-lo)*i/4.,'g',4));
-        s+=QString("<path stroke='#d3dde6' d='M72 %1H740'/>").arg(y);
+    const int top=2*fontSize+3,bottom=height-fontSize-11;
+    const int rows=bottom-top>=6*fontSize?4:2;
+    const int left=fm.horizontalAdvance("-0.0000")+15,right=width-fm.horizontalAdvance(QString::number(length))/2-8;
+    for(int i=0;i<=rows;++i){
+        auto y=top+(bottom-top)*i/rows;
+        label(4,y+fontSize/3,QString::number(hi-(hi-lo)*i/rows,'g',4));
+        s+=QString("<path stroke='#d3dde6' d='M%1 %2H%3'/>").arg(left).arg(y).arg(right);
     }
-    auto x=[&](int i){return 73.+666.*i/qMax(1,length-1);};
-    for(int i=0;i<length;i+=qMax(1,(length+14)/15))label(int(x(i))-4,183,QString::number(i+1));
+    auto x=[&](int i){return left+2.+(right-left-4.)*i/qMax(1,length-1);};
+    const int ticks=qMax(2,(right-left)/(fm.horizontalAdvance(QString::number(length))+20));
+    for(int i=0;i<length;i+=qMax(1,(length+ticks-1)/ticks)){
+        auto value=QString::number(i+1);
+        label(int(x(i))-fm.horizontalAdvance(value)/2,height-5,value);
+    }
     QStringList colors{"#11669e","#bd5400","#008065","#8c44a6","#b2284f","#2b4453"};
     for(int i=0;i<series.size();++i){
         QString path;
         bool start=true;
         const auto color=colors[i%colors.size()];
-        const int offset=64+int(681*i/series.size());
-        s+=QString("<rect x='%1' y='6' width='12' height='12' fill='%2'/>").arg(offset).arg(color);
-        label(offset+17,17,names.value(i));
+        const int slot=(width-left)/int(series.size()),offset=left+slot*i;
+        s+=QString("<rect x='%1' y='4' width='%2' height='%2' fill='%3'/>").arg(offset).arg(fontSize).arg(color);
+        label(offset+fontSize+4,fontSize+3,fm.elidedText(names.value(i),Qt::ElideRight,slot-fontSize-7));
         int j=0;
         for(double y:series[i]){
-            double px=x(j++),py=28+136*(hi-y)/(hi-lo);
+            double px=x(j++),py=top+(bottom-top)*(hi-y)/(hi-lo);
             if(!std::isfinite(y)){start=true;continue;}
             path+=QString(start?"M%1 %2":"L%1 %2").arg(px,0,'f',2).arg(py,0,'f',2);
             if(length<60)s+=QString("<circle cx='%1' cy='%2' r='3' fill='%3'/>").arg(px).arg(py).arg(color);
@@ -43,6 +58,10 @@ QString ComparisonPlot::svg() const {
         s+="<path d='"+path+"' stroke='"+color+"' stroke-width='2' fill='none'/>";
     }
     return s+"</g></svg>";
+}
+}
+QString ComparisonPlot::svg() const {
+    return chartSvg(*this,760,194,13);
 }
 QString ComparisonData::html() const {
     QString r="<p>"+note.toHtmlEscaped()+"</p><table>";
@@ -138,15 +157,15 @@ ExperimentComparisonWidget::ExperimentComparisonWidget(bool russian):ru(russian)
         dialog.setWindowTitle(values.plots[i].title);
         auto box=new QVBoxLayout(&dialog);
         struct Canvas final : QWidget {
-            QSvgRenderer graph;
+            ComparisonPlot plot;
             void paintEvent(QPaintEvent*) override {
                 QPainter painter(this);
-                auto bounds=QRect(QPoint(),graph.defaultSize().scaled(size(),Qt::KeepAspectRatio));
-                bounds.moveCenter(rect().center());graph.render(&painter,bounds);
+                QSvgRenderer graph(chartSvg(plot,width(),height(),fontMetrics().height()).toUtf8());
+                graph.render(&painter,rect());
             }
         };
         auto graphic=new Canvas;
-        graphic->graph.load(values.plots[i].svg().toUtf8());
+        graphic->plot=values.plots[i];
         box->addWidget(graphic);
         dialog.resize(qMin(1300,window()->width()-48),qMax(250,window()->height()/2));
         dialog.exec();
@@ -181,9 +200,9 @@ bool ExperimentComparisonWidget::eventFilter(QObject* obj,QEvent* ev){
 void ExperimentComparisonWidget::draw(){
     int i=selector->currentIndex();
     if(i<0||i>=values.plots.size())return;
-    QSvgRenderer svg(values.plots[i].svg().toUtf8());
-    QSize dims=QSize(760,194).scaled(chart->size(),Qt::KeepAspectRatio);
+    auto dims=chart->size();
     if(dims.isEmpty())return;
+    QSvgRenderer svg(chartSvg(values.plots[i],dims.width(),dims.height(),chart->fontMetrics().height()).toUtf8());
     QPixmap pm(dims*devicePixelRatioF());pm.setDevicePixelRatio(devicePixelRatioF());pm.fill(Qt::transparent);
     QPainter painter(&pm);svg.render(&painter,QRectF(QPointF(),dims));painter.end();chart->setPixmap(pm);
 }

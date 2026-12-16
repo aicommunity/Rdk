@@ -34,8 +34,57 @@ void ExperimentHistoryWidget::addStudy(QString label,QString path){
 void ExperimentCatalogWidget::guard(const std::function<void()>& f){
     try{ f(); }catch(const std::exception& e){if(error)error(QString::fromUtf8(e.what()));}
 }
+namespace {
+// A splitter may offer less than the horizontal size hint after a font
+// change. Measure the two groups independently of the current direction.
+class AdaptiveBar final : public QWidget {
+    void arrange(){
+        if(row->count()!=2)return;
+        auto left=row->itemAt(0)->widget(),right=row->itemAt(1)->widget();
+        int required=left->sizeHint().width()+row->spacing();
+        if(qobject_cast<QTabBar*>(left))
+            required+=right->minimumSizeHint().width()+fontMetrics().horizontalAdvance("0000000000");
+        else required+=right->sizeHint().width();
+        const auto direction=width()<required?QBoxLayout::TopToBottom:QBoxLayout::LeftToRight;
+        if(row->direction()!=direction){
+            row->setDirection(direction);
+            updateGeometry();
+        }
+    }
+protected:
+    void resizeEvent(QResizeEvent* ev)override{QWidget::resizeEvent(ev);arrange();}
+    void showEvent(QShowEvent* ev)override{QWidget::showEvent(ev);arrange();}
+    void changeEvent(QEvent* ev)override{
+        QWidget::changeEvent(ev);
+        if(ev->type()==QEvent::FontChange || ev->type()==QEvent::StyleChange)
+            QTimer::singleShot(0,this,[this]{arrange();});
+    }
+public:
+    QHBoxLayout* row;
+    explicit AdaptiveBar(QVBoxLayout* owner):row(new QHBoxLayout(this)){
+        row->setContentsMargins(0,0,0,0);
+        setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
+        owner->addWidget(this);
+    }
+};
+
+class CatalogCommand final : public QPushButton {
+    const QString original;
+public:
+    explicit CatalogCommand(const QString& caption):QPushButton(caption),original(caption){}
+    QSize sizeHint()const override{
+        auto size=QPushButton::sizeHint();
+        int caption=fontMetrics().horizontalAdvance(original);
+        if(objectName()=="favourite")
+            caption=qMax(caption,fontMetrics().horizontalAdvance(original.endsWith("Favourite")?
+                QString::fromUtf8("☆ Favourite"):QString::fromUtf8("☆ В избранное")));
+        return size.expandedTo(QSize(caption+26,fontMetrics().height()+10));
+    }
+    QSize minimumSizeHint()const override{return sizeHint();}
+};
+}
 QPushButton* ExperimentCatalogWidget::button(QLayout* l,QString title,std::function<void()> f,QString id){
-    auto b=new QPushButton(title);b->setObjectName(id);b->ensurePolished();b->setMinimumWidth(qMax(b->sizeHint().width(),b->fontMetrics().horizontalAdvance(title)+24));
+    auto b=new CatalogCommand(title);b->setObjectName(id);
     b->setSizePolicy(QSizePolicy::Minimum,QSizePolicy::Fixed);
     connect(b,&QPushButton::clicked,this,[this,f]{guard(f);});l->addWidget(b);return b;
 }
@@ -76,7 +125,17 @@ inline QComboBox* combo(QStringList values={}){
     return box;
 }
 inline QTableWidget* grid(QStringList labels){
-    auto t=new QTableWidget(0,labels.size());t->setHorizontalHeaderLabels(labels);t->setAlternatingRowColors(false);
+    struct Table final : QTableWidget {
+        using QTableWidget::QTableWidget;
+        void resizeEvent(QResizeEvent* ev)override{
+            QTableWidget::resizeEvent(ev);
+            if(columnCount()!=5)return;
+            int available=viewport()->width();
+            for(int i:{0,2,3,4})available-=columnWidth(i);
+            setColumnWidth(1,qMax(available,fontMetrics().horizontalAdvance(QString(23,'0'))));
+        }
+    };
+    auto t=new Table(0,labels.size());t->setHorizontalHeaderLabels(labels);t->setAlternatingRowColors(false);
     t->verticalHeader()->setVisible(false);t->setSelectionBehavior(QAbstractItemView::SelectRows);
     t->setEditTriggers(QAbstractItemView::NoEditTriggers);t->horizontalHeader()->setStretchLastSection(true);
     t->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);return t;
@@ -223,9 +282,15 @@ void ExperimentCatalogWidget::buildBrowser(QVBoxLayout* l,QSettings& prefs,const
     c.search=new QLineEdit;c.search->setClearButtonEnabled(true);
     c.search->setPlaceholderText(textFor("Поиск по названию, автору, модели или рисунку","Search by title, author, model or figure"));
     c.search->setToolTip(c.search->placeholderText());
-    auto find=line(l);find->addWidget(c.kind);find->addWidget(c.filter,2);if(!data["models"].toArray().isEmpty()){
+    auto filters=new AdaptiveBar(l);
+    filters->row->addWidget(c.kind);
+    auto tools=new QWidget;
+    auto find=new QHBoxLayout(tools);find->setContentsMargins(0,0,0,0);
+    filters->row->addWidget(tools);
+    find->addWidget(c.filter,2);
+    if(!data["models"].toArray().isEmpty()){
         modelFilter=combo({textFor("Все модели","All models")});
-        modelFilter->addItems(strings(data["models"]));modelFilter->setMinimumWidth(118);
+        modelFilter->addItems(strings(data["models"]));modelFilter->setMinimumWidth(qMax(118,fontMetrics().horizontalAdvance(modelFilter->itemText(0))+42));
         connect(modelFilter,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{refreshCatalog();});
         find->addWidget(modelFilter,2);
     }
@@ -284,8 +349,14 @@ void ExperimentCatalogWidget::buildBrowser(QVBoxLayout* l,QSettings& prefs,const
         references=new ExperimentReferenceWidget;
         details->addTab(references,textFor("Результаты","Results"));
     }
+    // Keep the tab captions and either individual action reachable when
+    // the user narrows the preview using its splitter.
+    if(withResults){
+        c.details->tabBar()->setUsesScrollButtons(false);
+        c.details->tabBar()->setElideMode(Qt::ElideNone);
+    }
     rl->addWidget(c.details,4);
-    auto choice=line(rl);
+    auto choice=(new AdaptiveBar(rl))->row;
     c.explore=button(choice,textFor("Открыть эксперимент","Open experiment"),[this]{openEntry();},"explore");
     c.explore->setDefault(true);
     c.favourite=button(choice,textFor("★ В избранном","★ Favourite"),[this]{
@@ -293,7 +364,8 @@ void ExperimentCatalogWidget::buildBrowser(QVBoxLayout* l,QSettings& prefs,const
         auto fav=favourites();if(!fav.removeAll(key))fav.append(key);
         settings->setValue("favorites",fav);if(this->kind->currentIndex()==Favourites)refreshCatalog();else preview();
     },"favourite");
-    c.favourite->setMinimumWidth(c.favourite->minimumWidth()+8);
+    c.favourite->setSizePolicy(QSizePolicy::Minimum,QSizePolicy::Fixed);
+    choice->parentWidget()->setMinimumWidth(qMax(c.explore->sizeHint().width(),c.favourite->sizeHint().width()));
     c.history=new ExperimentHistoryWidget;c.history->setMaximumHeight(fontMetrics().height()*6);rl->addWidget(c.history);
     c.history->hide();
     split->addWidget(left);split->addWidget(rightPane);l->addWidget(split,1);
