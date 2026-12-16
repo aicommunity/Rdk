@@ -87,6 +87,9 @@ public:
     void setDenseMode(bool dense);
     bool isDenseMode() const { return m_denseMode; }
     void applyDenseMode(bool dense);
+    Q_INVOKABLE void refreshPresentation();
+    void updateSharedAxes();
+    void resizeEvent(QResizeEvent*) override;
     void syncSharedModeBarFromActive();
     void setAllLegendsVisible(bool visible);
 

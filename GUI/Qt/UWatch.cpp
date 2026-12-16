@@ -1,3 +1,5 @@
+#include "UiDensity.h"
+#include <QMenuBar>
 #include "UWatch.h"
 #include "ui_UWatch.h"
 #include "WindowWorkArea.h"
@@ -18,6 +20,9 @@ UWatch::UWatch(QWidget *parent, RDK::UApplication* app)
 {
     ui->setupUi(this);
     setAccessibleName("UWatch");
+    const auto language=qEnvironmentVariable("NMSDK_TRAINING_LANGUAGE");
+    const bool ru=language=="ru" || (language.isEmpty() && QLocale().language()==QLocale::Russian);
+    NMSDK::Gui::UiDensityController::instance()->addMenu(menuBar()->addMenu(ru?"Вид":"View"),ru);
     ui->actionChart_settings->setCheckable(true);
     ui->actionSeries_settings->setCheckable(true);
     connect(ui->tabWidget, &QTabWidget::currentChanged, this,
