@@ -195,10 +195,19 @@ void ExperimentHomeWidget::setup(QString title,QSettings& prefs,const IExperimen
     auto label=titleLabel=new QLabel(title);label->setObjectName("catalogTitle");
     label->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
     auto font=label->font();font.setBold(true);font.setPointSizeF(qMax(15.,font.pointSizeF()*1.55));label->setFont(font);
-    auto header=line(l);header->addWidget(label,1);
+    header=line(l);header->addWidget(label);
     auto nav=new QWidget;commands=new QHBoxLayout(nav);commands->setContentsMargins(0,0,0,0);
     header->addWidget(nav);shortcuts=line(l);
     buildBrowser(l,prefs,provider,target,russian);
+}
+void ExperimentHomeWidget::resizeEvent(QResizeEvent* ev){
+    QWidget::resizeEvent(ev);
+    const int needed=titleLabel->fontMetrics().horizontalAdvance(titleLabel->text())+commands->minimumSize().width()+48;
+    bool wrap=width()<needed;
+    header->setDirection(wrap?QBoxLayout::TopToBottom:QBoxLayout::LeftToRight);
+    header->setStretch(0,wrap?0:1);
+    titleLabel->setWordWrap(wrap);
+
 }
 void ExperimentCatalogWidget::buildBrowser(QVBoxLayout* l,QSettings& prefs,const IExperimentCatalogProvider& provider,IExperimentLauncher& target,bool russian){
     settings=&prefs;ru=russian;source=&provider;launcher=&target;
@@ -221,7 +230,7 @@ void ExperimentCatalogWidget::buildBrowser(QVBoxLayout* l,QSettings& prefs,const
         find->addWidget(modelFilter,2);
     }
     find->addWidget(c.search,3);
-    auto split=new QSplitter;split->setChildrenCollapsible(false);c.split=split;
+    split=new QSplitter;split->setChildrenCollapsible(false);
     auto left=new QWidget;auto ll=new QVBoxLayout(left);ll->setContentsMargins(0,0,0,0);
     c.heading=new QLabel;c.heading->setTextFormat(Qt::PlainText);ll->addWidget(c.heading);
     c.list=new QListWidget;c.list->setItemDelegate(new CatalogueText(c.list));
@@ -230,8 +239,8 @@ void ExperimentCatalogWidget::buildBrowser(QVBoxLayout* l,QSettings& prefs,const
     c.list->setResizeMode(QListView::Adjust);c.list->setWordWrap(true);c.list->setTextElideMode(Qt::ElideNone);
     c.list->setMinimumSize(100,65);c.list->setSpacing(1);
     c.list->setAccessibleName(textFor("Публикации и темы","Publications and topics"));
-    auto papers=new QSplitter(Qt::Vertical);papers->setChildrenCollapsible(false);papers->addWidget(c.list);
-    auto metadata=new QWidget;c.metadata=metadata;auto ml=new QVBoxLayout(metadata);ml->setContentsMargins(0,0,0,0);
+    papers=new QSplitter(Qt::Vertical);papers->setChildrenCollapsible(false);papers->addWidget(c.list);
+    metadata=new QWidget;auto ml=new QVBoxLayout(metadata);ml->setContentsMargins(0,0,0,0);
     c.abstractText=new ExperimentArticleWidget;ml->addWidget(c.abstractText,1);
     c.copy=button(ml,textFor("Копировать для цитирования","Copy citation"),[this]{
         auto paper=currentItem(this->list);
@@ -240,10 +249,20 @@ void ExperimentCatalogWidget::buildBrowser(QVBoxLayout* l,QSettings& prefs,const
         if(!citation.contains("DOI"))citation+=" "+paper["url"].toString();
         QApplication::clipboard()->setText(citation);if(notify)notify(textFor("Ссылка скопирована","Citation copied"));
     },"copyCitation");
-    papers->addWidget(metadata);papers->setSizes({265,240});c.papers=papers;ll->addWidget(papers,1);
+    papers->addWidget(metadata);papers->setSizes({265,240});ll->addWidget(papers,1);
     c.configs=grid({"№",textFor("Эксперимент","Experiment"),textFor("Конфигурация","Configuration")});
     setupTable(c.configs,fontMetrics().horizontalAdvance(QString(qBound(14,data["identifierWidth"].toInt(27),30), QChar('0')))+28);
     c.configs->setAccessibleName(textFor("Конфигурации","Configurations"));
+    if(modelFilter){
+        c.configs->setColumnCount(5);
+        c.configs->setHorizontalHeaderItem(3,new QTableWidgetItem(textFor("Модель","Model")));
+        c.configs->setHorizontalHeaderItem(4,new QTableWidgetItem(textFor("Вариант","Variant")));
+        c.configs->horizontalHeader()->moveSection(2,4);
+        c.configs->setColumnWidth(3,fontMetrics().horizontalAdvance("NSpikeClassifier")+20);
+        c.configs->setColumnWidth(4,fontMetrics().horizontalAdvance(textFor("Дообучение","Continuation"))+22);
+        c.configs->horizontalHeader()->setSectionResizeMode(1,QHeaderView::Interactive);
+        c.configs->setColumnWidth(1,fontMetrics().horizontalAdvance(QString(26,'0'))+22);
+    }
     ll->addWidget(c.configs,1);
     auto rightPane=new QWidget;auto rl=new QVBoxLayout(rightPane);rl->setContentsMargins(4,0,0,0);
     c.paperTitle=new QLabel(textFor("Эксперименты по статье","Experiments for this paper"));rl->addWidget(c.paperTitle);
@@ -257,8 +276,10 @@ void ExperimentCatalogWidget::buildBrowser(QVBoxLayout* l,QSettings& prefs,const
     c.variant->setMaxVisibleItems(12);c.variant->setMinimumContentsLength(1);
     c.details=new QTabWidget;c.details->setUsesScrollButtons(true);
     c.detail=new ExperimentArticleWidget;c.readme=new ExperimentArticleWidget;
-    c.details->addTab(c.detail,textFor("Об эксперименте","Overview"));
-    c.details->addTab(c.readme,textFor("Описание конфигурации","Configuration details"));
+    const bool withResults=data["withResults"].toBool();
+    c.details->addTab(c.detail,withResults?textFor("Обзор","Overview"):textFor("Об эксперименте","Overview"));
+    c.details->addTab(c.readme,withResults?textFor("Условия","Setup"):textFor("Описание конфигурации","Configuration details"));
+    c.details->setTabToolTip(1,textFor("Описание конфигурации","Configuration details"));
     if(data["withResults"].toBool()){
         references=new ExperimentReferenceWidget;
         details->addTab(references,textFor("Результаты","Results"));
@@ -288,13 +309,20 @@ void ExperimentCatalogWidget::buildBrowser(QVBoxLayout* l,QSettings& prefs,const
     connect(c.filter,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{refreshCatalog();});
     connect(c.kind,&QTabBar::currentChanged,this,[this]{
         auto& c=*this;
-        c.split->setSizes(c.kind->currentIndex()>=Configs?QList<int>{610,485}:QList<int>{420,670});
+        auto scope=c.kind->currentIndex()>=Configs?"layout/configs":"layout/papers";
+        if(!c.split->restoreState(settings->value(scope).toByteArray()))
+            c.split->setSizes(c.kind->currentIndex()>=Configs?QList<int>{modelFilter?760:610,485}:QList<int>{420,670});
         c.details->setCurrentIndex(0);refreshCatalog();
     });
     connect(c.details,&QTabWidget::currentChanged,this,[this]{preview();});
 
     c.filter->addItems(strings(data["sections"]));
-    split->setSizes({420,670});refreshCatalog();
+    connect(split,&QSplitter::splitterMoved,this,[this]{
+        settings->setValue(kind->currentIndex()>=Configs?"layout/configs":"layout/papers",split->saveState());
+    });
+    connect(papers,&QSplitter::splitterMoved,this,[this]{settings->setValue("layout/abstract",papers->saveState());});
+    if(!split->restoreState(settings->value("layout/papers").toByteArray()))split->setSizes({420,670});
+    papers->restoreState(settings->value("layout/abstract").toByteArray());refreshCatalog();
 }
 void ExperimentCatalogWidget::refreshCatalog(){
     auto& c=*this;
@@ -331,7 +359,9 @@ void ExperimentCatalogWidget::refreshCatalog(){
             }
             if(!group||!containsQuery(keywords,query))continue;
             if(key==oldName)selected=c.configs->rowCount();
-            row(c.configs,{indexed(config),config["title"].toString(),key});
+            QStringList record{indexed(config),config["title"].toString(),key};
+            if(modelFilter)record<<config["model"].toString()<<config["actionTitle"].toString();
+            row(c.configs,record);
         }
         finishTable(c.configs,selected);
     }else{

@@ -44,13 +44,13 @@ class ExperimentCatalogWidget : public QWidget, public ExperimentCatalogModel {
     const IExperimentCatalogProvider* source=nullptr;
     IExperimentLauncher* launcher=nullptr;
     bool ru=true;
-    QString textFor(const char* a,const char* b)const {return QString::fromUtf8(ru?a:b);}
     QStringList favourites()const {return settings->value("favorites").toStringList();}
     void selectPaper();
     void selectTopic();
     void preview();
     void guard(const std::function<void()>& f);
 protected:
+    QString textFor(const char* a,const char* b)const {return QString::fromUtf8(ru?a:b);}
     void buildBrowser(QVBoxLayout*, QSettings&, const IExperimentCatalogProvider&, IExperimentLauncher&, bool);
     QPushButton* button(QLayout*,QString,std::function<void()>,QString id={});
 public:
@@ -68,7 +68,7 @@ public:
     QLabel *heading,*paperTitle,*variantTitle;
     QListWidget *list; ExperimentHistoryWidget *history;
     QTableWidget *configs,*experiments;
-    QTabWidget* details;
+    QTabWidget* details=nullptr;
     ExperimentArticleWidget *detail,*readme,*abstractText;
     QPushButton *copy,*explore,*favourite,*recentButton;
     QLineEdit* search;
@@ -78,7 +78,8 @@ public:
 
 class ExperimentHomeWidget : public ExperimentCatalogWidget {
 public:
-    QHBoxLayout *commands, *shortcuts;
+    void resizeEvent(QResizeEvent*) override;
+    QHBoxLayout *commands, *shortcuts, *header;
     QLabel* titleLabel;
     void setup(QString title, QSettings&, const IExperimentCatalogProvider&, IExperimentLauncher&, bool russian);
 };
