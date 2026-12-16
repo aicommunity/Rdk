@@ -78,6 +78,10 @@ UQuickLinkDialog::UQuickLinkDialog(QWidget *parent, const QString& componentName
     buttonLayout->addWidget(m_cancelButton);
 
     mainLayout->addLayout(buttonLayout);
+    for (auto* action : {m_createButton, m_cancelButton}) {
+        action->ensurePolished();
+        action->setMinimumHeight(qMax(action->fontMetrics().height() + 10, action->sizeHint().height() + 4));
+    }
 
     // Подключаем сигналы
     connect(m_outputFilter, &QLineEdit::textChanged, this, &UQuickLinkDialog::onFilterChanged);

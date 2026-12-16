@@ -16,6 +16,7 @@
 #include <QWidget>
 #include <QScreen>
 #include <QGuiApplication>
+#include <QPalette>
 
 namespace {
 
@@ -509,6 +510,12 @@ bool UStyleManager::switchTheme(const QString& themeName, QApplication* app)
         setDefaults();
         applyThemeColors(theme.object());
         m_styleSheet = stylesheet;
+#if QT_VERSION >= QT_VERSION_CHECK(5, 12, 0)
+        // Qt 5 takes placeholder text from the palette even with a styled editor.
+        QPalette palette = app->palette();
+        palette.setColor(QPalette::PlaceholderText, dark ? QColor("#a6b3c5") : QColor("#59677a"));
+        app->setPalette(palette);
+#endif
         app->setStyleSheet(m_styleSheet);
         applySystemUiFonts(app);
         m_stylesPath = path;
