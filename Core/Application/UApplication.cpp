@@ -2436,11 +2436,12 @@ try{
 	 {
 	  std::string warning_msg = std::string("Channel ") + RDK::sntoa(i) + std::string(": Model is empty (no components)");
 	  diagnostics->warnings.push_back(warning_msg);
-	  diagnostics->modelEmpty = true;
 	 }
 	 else
 	 {
+	  // A later empty channel must not mask components found in an earlier one.
 	  diagnostics->modelExists = true;
+	  diagnostics->modelEmpty = false;
 	 }
 	}
 
