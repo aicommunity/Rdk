@@ -461,7 +461,12 @@ void ExperimentCatalogWidget::refreshCatalog(){
             if(mode==Papers)obj["filtered"]=filtered;
             else obj=filtered.first().toObject();
             auto label=obj["title"].toString();
-            if(mode==Papers)label+="\n"+obj["authors"].toString()+"  ·  "+QString::number(obj["year"].toInt());
+            if(mode==Papers){
+                const auto authors=obj["authors"].toString().trimmed();
+                label+="\n";
+                if(!authors.isEmpty())label+=authors+"  ·  ";
+                label+=QString::number(obj["year"].toInt());
+            }
             auto item=new QListWidgetItem(label,c.list);
             item->setData(Qt::UserRole,obj.toVariantMap());item->setToolTip(label);
         }
