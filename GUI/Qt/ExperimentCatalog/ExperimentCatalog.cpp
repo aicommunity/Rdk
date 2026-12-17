@@ -280,7 +280,12 @@ void ExperimentCatalogWidget::buildBrowser(QVBoxLayout* l,QSettings& prefs,const
     c.filter=combo({textFor("Все разделы","All topics")});
     c.filter->setMinimumWidth(fontMetrics().horizontalAdvance(textFor("Все разделы","All topics"))+42);
     c.search=new QLineEdit;c.search->setClearButtonEnabled(true);
-    c.search->setPlaceholderText(textFor("Поиск по названию, автору, модели или рисунку","Search by title, author, model or figure"));
+    bool hasAuthors=false;
+    for(auto item:c.data["publications"].toArray())
+        if(!item.toObject()["authors"].toString().trimmed().isEmpty()){hasAuthors=true;break;}
+    c.search->setPlaceholderText(hasAuthors?
+        textFor("Поиск по названию, автору, модели или рисунку","Search by title, author, model or figure"):
+        textFor("Поиск по названию, модели или рисунку","Search by title, model or figure"));
     c.search->setToolTip(c.search->placeholderText());
     auto filters=new AdaptiveBar(l);
     filters->row->addWidget(c.kind);
@@ -311,8 +316,11 @@ void ExperimentCatalogWidget::buildBrowser(QVBoxLayout* l,QSettings& prefs,const
         auto paper=currentItem(this->list);
         if(paper.isEmpty())return;
         auto citation=paper["citation"].toString();
-        if(!citation.contains("DOI"))citation+=" "+paper["url"].toString();
-        QApplication::clipboard()->setText(citation);if(notify)notify(textFor("Ссылка скопирована","Citation copied"));
+        const bool linkOnly=paper["authors"].toString().isEmpty() && !paper["url"].toString().isEmpty();
+        if(linkOnly)citation=paper["url"].toString();
+        else if(!citation.contains("DOI"))citation+=" "+paper["url"].toString();
+        QApplication::clipboard()->setText(citation);
+        if(notify)notify(linkOnly?textFor("Ссылка скопирована","Link copied"):textFor("Ссылка скопирована","Citation copied"));
     },"copyCitation");
     papers->addWidget(metadata);papers->setSizes({265,240});ll->addWidget(papers,1);
     c.configs=grid({"№",textFor("Эксперимент","Experiment"),textFor("Конфигурация","Configuration")});
@@ -484,8 +492,11 @@ void ExperimentCatalogWidget::selectPaper(){
     c.abstractText->clear();
     if(c.kind->currentIndex()==Papers&&!paper.isEmpty()){
         auto caption=paper["related"].toString();
+        const bool linkOnly=paper["authors"].toString().isEmpty() && !paper["url"].toString().isEmpty();
+        c.copy->setText(linkOnly?textFor("Копировать ссылку","Copy link"):textFor("Копировать для цитирования","Copy citation"));
         c.abstractText->setHtml(styleFor(this)+"<b>"+textFor("Аннотация","Abstract")+"</b><p>"+esc(paper,"abstract")+
-            "</p><b>"+textFor("Для цитирования","Citation")+"</b><p>"+esc(paper,"citation")+"</p>"+
+            "</p><b>"+(linkOnly?textFor("Выходные данные","Publication details"):textFor("Для цитирования","Citation"))+
+            "</b><p>"+esc(paper,"citation")+"</p>"+
             link(paper["url"].toString(),caption.isEmpty()?textFor("Открыть публикацию","Open publication"):caption));
         int n=0;
         for(auto v:paper["filtered"].toArray()){
