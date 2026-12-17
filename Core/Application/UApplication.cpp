@@ -4180,12 +4180,26 @@ TProjectLoadDiagnostics UApplication::ValidateProject(const std::string &filenam
 	}
 
 	// Проверяем связи для каждого компонента
+	 std::set<std::string> internal_children;
+     // A composite can build its children at load time (e.g. a trained
+     // classifier). Such children are valid link endpoints even with an
+     // empty serialized <Components/> list.
+     if (const char* children = Model_GetComponentsNameList(comp_name.c_str()))
+     {
+        std::istringstream names(children);
+        std::string child;
+        while (std::getline(names, child, ','))
+        {
+            if (!child.empty())
+                internal_children.insert(child);
+        }
+        Engine_FreeBufString(children);
+     }
 	const char* links_xml = Model_GetComponentInternalLinks(comp_name.c_str(), nullptr);
 	if(links_xml)
 	{
 	 // Собираем множество непосредственных дочерних компонентов данного comp_name по данным XML текущего канала.
 	 // (нужно для корректной валидации внутренних ссылок, где имена могут быть относительными)
-	 std::set<std::string> internal_children;
 	 auto xml_it = xml_components_by_channel.find(i);
 	 if(xml_it != xml_components_by_channel.end())
 	 {
