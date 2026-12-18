@@ -299,6 +299,8 @@ void UModernDiagramViewportManager::setClassesListButtonChecked(bool checked)
 
 void UModernDiagramViewportManager::updateOverlayButtonsPosition(int width, int height)
 {
+    // Modern diagrams place the tools in the search row. Keep legacy overlays for other hosts.
+    if(m_owner && m_owner->findChild<QWidget*>("diagramSearchLabel"))return;
     Q_UNUSED(height);
     const int margin = 10;
     const int buttonWidth = 32;   // ширина кнопки (горизонталь)
@@ -331,7 +333,7 @@ void UModernDiagramViewportManager::updateOverlayButtonsStyle()
 {
     UStyleManager* styleManager = UStyleManager::instance();
     QString themeName = styleManager->getThemeName();
-    const int btn = qMax(28, UStyleManager::densitySpace(7));
+    const int btn = qBound(26,UStyleManager::densitySpace(6),34);
     const int fontPx = qMax(14, UStyleManager::densitySpace(4));
 
     QString darkStyle =
@@ -401,4 +403,3 @@ void UModernDiagramViewportManager::updateResetZoomButtonStyle()
 {
     updateOverlayButtonsStyle();
 }
-

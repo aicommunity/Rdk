@@ -58,7 +58,7 @@ PlotSettingsSidePanel::PlotSettingsSidePanel(UWatchTab* tab, QWidget* parent)
 {
     setObjectName(QStringLiteral("PlotSettingsSidePanel"));
     setMinimumWidth(320);
-    setMaximumWidth(420);
+    setMaximumWidth(520);
     buildUi();
     connectLiveApply();
     m_calculationStateTimer = new QTimer(this);
@@ -67,9 +67,7 @@ PlotSettingsSidePanel::PlotSettingsSidePanel(UWatchTab* tab, QWidget* parent)
             this, &PlotSettingsSidePanel::updateTemplateLoadAvailability);
     updateTemplateLoadAvailability();
     m_calculationStateTimer->start();
-    auto* esc = new QShortcut(QKeySequence(Qt::Key_Escape), this);
-    esc->setContext(Qt::WidgetWithChildrenShortcut);
-    connect(esc, &QShortcut::activated, this, &PlotSettingsSidePanel::requestHide);
+    setAutoFillBackground(true);
     hide();
 }
 
@@ -99,6 +97,14 @@ void PlotSettingsSidePanel::buildUi()
     m_panelActionsBtn->setAccessibleName(tr("Watch panel actions"));
     heroRow->addWidget(m_expandPanelBtn, 0, Qt::AlignTop);
     heroRow->addWidget(m_panelActionsBtn, 0, Qt::AlignTop);
+    auto* closeInspector=new QToolButton(this);
+    closeInspector->setObjectName("closeWatchInspector");
+    closeInspector->setText(QString::fromUtf8("×"));
+    closeInspector->setToolTip(tr("Close inspector (Esc)"));
+    closeInspector->setAccessibleName(closeInspector->toolTip());
+    closeInspector->setMinimumSize(24,24);
+    connect(closeInspector,&QToolButton::clicked,this,&PlotSettingsSidePanel::requestHide);
+    heroRow->addWidget(closeInspector,0,Qt::AlignTop);
     connect(m_expandPanelBtn, &QPushButton::clicked, this, [this]() {
         if (!m_tab)
             return;
@@ -226,10 +232,10 @@ void PlotSettingsSidePanel::buildUi()
     m_xMax->setDecimals(6);
     m_yMin->setDecimals(6);
     m_yMax->setDecimals(6);
-    m_xMin->setMinimumWidth(120);
-    m_xMax->setMinimumWidth(120);
-    m_yMin->setMinimumWidth(120);
-    m_yMax->setMinimumWidth(120);
+    m_xMin->setMinimumWidth(88);
+    m_xMax->setMinimumWidth(88);
+    m_yMin->setMinimumWidth(88);
+    m_yMax->setMinimumWidth(88);
     m_xRange->setRange(0.001, 1e9);
     m_xRange->setDecimals(3);
     axesForm->addRow(tr("X axis"), m_axisXEdit);
@@ -252,7 +258,7 @@ void PlotSettingsSidePanel::buildUi()
     m_trackLatest = new QCheckBox(tr("Track latest / follow last data"), displayBox);
     m_legendVisible = new QCheckBox(tr("Show legend"), displayBox);
     m_titleVisible = new QCheckBox(tr("Show title"), displayBox);
-    m_denseGrid = new QCheckBox(tr("Dense grid chrome"), displayBox);
+    m_denseGrid = new QCheckBox(tr("Compact charts (all windows)"), displayBox);
     m_syncXBtn = new QPushButton(tr("Sync X from active"), displayBox);
     m_resetViewBtn = new QPushButton(tr("Reset view"), displayBox);
     m_autoScaleBtn = new QPushButton(tr("Auto-scale Y"), displayBox);
@@ -744,8 +750,9 @@ void PlotSettingsSidePanel::updateHero()
         if (tabIndex >= 0)
             tabTitle = watch->watchTabTitle(tabIndex);
     }
-    m_heroTitle->setText(tr("Watch / %1 / %2")
-                             .arg(tabTitle, title.isEmpty() ? tr("Chart %1").arg(m_chartIndex + 1) : title));
+    const auto full=tr("Watch / %1 / %2").arg(tabTitle,title);
+    m_heroTitle->setText(tr("Chart %1").arg(m_chartIndex+1));
+    m_heroTitle->setToolTip(full.toHtmlEscaped());
     updatePanelBrowser();
 }
 

@@ -1,3 +1,4 @@
+#include <QGridLayout>
 #include "UWatchQuickAddDialog.h"
 #include "UWatchSourcePickerWidget.h"
 #include "../UWatchTab.h"
@@ -7,6 +8,7 @@
 #include <QComboBox>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QScrollArea>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -106,15 +108,25 @@ UWatchQuickAddDialog::UWatchQuickAddDialog(RDK::UApplication* app,
     , m_recent(readSignals(RecentKey))
 {
     setWindowTitle(tr("Quick add Y(t)"));
-    setMinimumSize(580, 640);
+    setMinimumSize(380, 300);
     resize(700, 760);
-    auto* root = new QVBoxLayout(this);
+    auto* frame = new QVBoxLayout(this);
+    auto* scroll = new QScrollArea(this);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    auto* body = new QWidget;
+    auto* root = new QVBoxLayout(body);
+    root->setSizeConstraint(QLayout::SetMinimumSize);
+    scroll->setWidget(body);
+    frame->addWidget(scroll,1);
     root->setContentsMargins(10, 10, 10, 10);
     root->setSpacing(6);
 
     auto* targetRow = new QHBoxLayout();
     targetRow->addWidget(new QLabel(tr("Add to panel"), this));
     m_targetChart = new QComboBox(this);
+    m_targetChart->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_targetChart->setMinimumContentsLength(12);
     m_targetChart->setAccessibleName(tr("Target Watch panel"));
     m_targetChart->setToolTip(tr("Choose which panel receives the selected signals"));
     if (m_tab)
@@ -174,15 +186,15 @@ UWatchQuickAddDialog::UWatchQuickAddDialog(RDK::UApplication* app,
     m_queuedSignals = new QListWidget(queueBox);
     m_queuedSignals->setMaximumHeight(76);
     queueLayout->addWidget(m_queuedSignals);
-    auto* queueActions = new QHBoxLayout();
+    auto* queueActions = new QGridLayout();
     m_queueCurrentBtn = new QPushButton(tr("Queue current selection"), queueBox);
     m_favoriteCurrentBtn = new QPushButton(tr("☆ Add current to favorites"), queueBox);
     m_removeQueuedBtn = new QPushButton(tr("Remove"), queueBox);
     m_clearQueueBtn = new QPushButton(tr("Clear"), queueBox);
-    queueActions->addWidget(m_queueCurrentBtn);
-    queueActions->addWidget(m_favoriteCurrentBtn);
-    queueActions->addWidget(m_removeQueuedBtn);
-    queueActions->addWidget(m_clearQueueBtn);
+    queueActions->addWidget(m_queueCurrentBtn,0,0);
+    queueActions->addWidget(m_favoriteCurrentBtn,0,1);
+    queueActions->addWidget(m_removeQueuedBtn,1,0);
+    queueActions->addWidget(m_clearQueueBtn,1,1);
     queueLayout->addLayout(queueActions);
     root->addWidget(queueBox);
 
@@ -197,7 +209,7 @@ UWatchQuickAddDialog::UWatchQuickAddDialog(RDK::UApplication* app,
         accept();
     });
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
-    root->addWidget(buttons);
+    frame->addWidget(buttons);
 
     connect(m_picker, &UWatchSourcePickerWidget::selectionChanged,
             this, &UWatchQuickAddDialog::updateControls);

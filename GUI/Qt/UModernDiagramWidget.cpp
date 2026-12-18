@@ -1,3 +1,4 @@
+#include <QPushButton>
  #include "UModernDiagramWidget.h"
 #include "UModernDiagramScene.h"
 #include "UModernDiagramView.h"
@@ -118,14 +119,19 @@ UModernDiagramWidget::UModernDiagramWidget(QWidget *parent)
     mainLayout->setContentsMargins(0,0,0,0);
     auto* searchRow = new QHBoxLayout();
     searchRow->setContentsMargins(6, 4, 6, 4);
-    searchRow->addWidget(new QLabel(tr("Find component"), this));
+    auto* label=new QLabel(tr("Find component"),this);
+    label->setObjectName("diagramSearchLabel");
+    searchRow->addWidget(label);
     m_nodeSearchEdit = new QLineEdit(this);
+    label->setBuddy(m_nodeSearchEdit);
     m_nodeSearchEdit->setClearButtonEnabled(true);
+    m_nodeSearchEdit->setMinimumWidth(54);
     m_nodeSearchEdit->setPlaceholderText(tr("Name or full component path…"));
     m_nodeSearchEdit->setAccessibleName(tr("Search diagram components"));
     searchRow->addWidget(m_nodeSearchEdit, 1);
     mainLayout->addLayout(searchRow);
     mainLayout->addWidget(m_mainView);
+    m_mainView->setResizeAnchor(QGraphicsView::AnchorViewCenter);
     // Миникарта скрыта
     m_miniMap->hide();
 
@@ -165,10 +171,15 @@ UModernDiagramWidget::UModernDiagramWidget(QWidget *parent)
         m_mainView->setFocus(Qt::ShortcutFocusReason);
     });
 
-    // Кнопка «Описание проекта» слева от кнопки сброса масштаба
-    m_viewportManager->createProjectDescriptionButton(this);
-    m_viewportManager->createResetZoomButton(this);
-    m_viewportManager->createClassesListButton(this);
+    for(auto* action:{m_viewportManager->createResetZoomButton(this),
+                      m_viewportManager->createProjectDescriptionButton(this),
+                      m_viewportManager->createClassesListButton(this)}) {
+        action->setFixedSize(28,28);
+        action->setIconSize(QSize(18,18));
+        action->setAccessibleName(action->toolTip());
+        searchRow->addWidget(action);
+    }
+    searchRow->setSpacing(4);
 
     const QColor diagramBackground = UStyleManager::instance()->getBackgroundAltColor();
     m_scene->setBackgroundBrush(diagramBackground);
@@ -1191,12 +1202,9 @@ void UModernDiagramWidget::rebuildLinks()
 void UModernDiagramWidget::resizeEvent(QResizeEvent *event)
 {
     QWidget::resizeEvent(event);
+    if(auto* label=findChild<QLabel*>("diagramSearchLabel"))
+        label->setVisible(width()>=label->sizeHint().width()+310);
 
-    // Позиционируем кнопку сброса масштаба в правом верхнем углу
-    if(m_viewportManager)
-    {
-        m_viewportManager->updateResetZoomButtonPosition(width(), height());
-    }
 }
 
 void UModernDiagramWidget::keyPressEvent(QKeyEvent *event)

@@ -1,3 +1,5 @@
+#include "UiDensity.h"
+#include "WindowWorkArea.h"
 #include "UVisualControllerMainWidget.h"
 #include "UGuiModelSnapshot.h"
 #include <QGuiApplication>
@@ -401,17 +403,11 @@ void UVisualControllerMainWidget::SaveFormPosition(RDK::USerStorageXML &xml)
 {
     xml.SelectNodeForce("FormPosition");
 
-    QPoint topLeft = mapToGlobal(rect().topLeft());
-    QPoint bottomRight = mapToGlobal(rect().bottomRight());
-    xml.WriteInteger("Left",topLeft.x());
-    xml.WriteInteger("Top",topLeft.y());
-    xml.WriteInteger("Width",bottomRight.x()-topLeft.x()+1);
-    xml.WriteInteger("Height",bottomRight.y()-topLeft.y()+1);
     xml.WriteBool("Visible",isVisible());
-
-    Qt::WindowStates win_state = windowState();
- //   Qt::WidgetStates widget_state = widgetState();
-    xml.WriteInteger("WindowState",int(win_state));
+    if(application && isWindow() && accessibleName()!="UGEngineControllWidget") {
+        const auto key=NMSDK::Gui::projectUiKey(QString::fromLocal8Bit(application->GetProjectPath().c_str()));
+        NMSDK::Gui::preferences().setValue(key+"Windows/"+QString::fromLocal8Bit(CalcFullName().c_str()),saveGeometry());
+    }
     xml.SelectUp();
 }
 
@@ -446,54 +442,22 @@ void UVisualControllerMainWidget::ALoadParameters(RDK::USerStorageXML &xml)
 void UVisualControllerMainWidget::LoadFormPosition(RDK::USerStorageXML &xml)
 {
     xml.SelectNodeForce("FormPosition");
- //   QRect Screen = QApplication::desktop()->availableGeometry();
-    auto screens = QGuiApplication::screens();
-    int num_screens = screens.size();
-    std::vector<QRect> screen_sizes(num_screens);
-    for(int i=0;i<int(screen_sizes.size());i++)
-       screen_sizes[i] = screens[i]->availableGeometry();
-
-
-    int value_x=0, value_y=0;
-
-    value_x=xml.ReadInteger("Left",x());
-    value_y=xml.ReadInteger("Top",y());
-
-    int screen_index(0);
-    for(int i=0;i<int(screen_sizes.size());i++)
-    {
-      if(value_x>=screen_sizes[i].left() && value_x <= screen_sizes[i].left()+screen_sizes[i].width() && value_y>=screen_sizes[i].top() && value_y <= screen_sizes[i].top()+screen_sizes[i].height())
-      {
-       screen_index = i;
-       break;
-      }
+    if(accessibleName()!="UGEngineControllWidget") {
+        if(application && isWindow()) {
+            auto user=NMSDK::Gui::preferences();
+            const auto key=NMSDK::Gui::projectUiKey(QString::fromLocal8Bit(application->GetProjectPath().c_str()));
+            const auto saved=user.value(key+"Windows/"+QString::fromLocal8Bit(CalcFullName().c_str())).toByteArray();
+            if(!restoreGeometry(saved) && !user.value("Ui/v1/IgnoreLegacy").toBool()){
+                const QRect old(xml.ReadInteger("Left",x()),xml.ReadInteger("Top",y()),
+                                xml.ReadInteger("Width",width()),xml.ReadInteger("Height",height()));
+                auto* screen=QGuiApplication::screenAt(old.center());
+                if(!screen)screen=QGuiApplication::primaryScreen();
+                if(screen && old.isValid())setGeometry(NMSDK::Gui::fitWindowFrameToWorkArea(old,screen->availableGeometry()));
+                if(xml.ReadInteger("WindowState",0)&Qt::WindowMaximized)setWindowState(Qt::WindowMaximized);
+            }
+        }
+        setVisible(xml.ReadBool("Visible",isVisible()));
     }
-
-    int width   = xml.ReadInteger("Width", this->width());
-    int height  = xml.ReadInteger("Height", this->height());
-
-    if(value_y<screen_sizes[screen_index].top() || value_y>= screen_sizes[screen_index].top()+screen_sizes[screen_index].height())
-       value_x=screen_sizes[screen_index].left();
-
-    if(value_y<screen_sizes[screen_index].top() || value_y>= screen_sizes[screen_index].top()+screen_sizes[screen_index].height())
-       value_y=screen_sizes[screen_index].top();
-
-    if(width>screen_sizes[screen_index].width())
-       width = screen_sizes[screen_index].width();
-
-    if(height>screen_sizes[screen_index].height())
-       height = screen_sizes[screen_index].height();
-
-    setGeometry(value_x, value_y, width, height);
-    resize(width,height);
-
-    // Если это не основная форма (основная форма всегда видна)
-    if(!(accessibleName()=="UGEngineControllWidget"))
-    {
-        setVisible(xml.ReadBool("Visible", isVisible()));
-        setWindowState((Qt::WindowState)xml.ReadInteger("WindowState",(int)windowState()));
-    }
-
     xml.SelectUp();
 }
 

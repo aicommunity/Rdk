@@ -960,3 +960,21 @@ QMdiSubWindow::title {
     font-weight: 600;
 }
 
+
+/* User-selected density. Preserve focus geometry and the desktop font. */
+QTreeView[uiTight="true"]::item { padding: 1px 5px; }
+QToolBar[uiTight="true"] { padding: 1px 2px; spacing: 2px; }
+QToolBar[uiTight="true"] QToolButton { padding: 2px 5px; }
+QLineEdit[uiTight="true"] { padding: 2px 5px; }
+QLineEdit[uiTight="true"]:focus { padding: 1px 4px; }
+
+/* Keep the title above the first row even for forms with a 1px layout margin. */
+QGroupBox { margin-top: 1em; padding-top: 4px; }
+QGroupBox::title { padding: 0px 6px; }
+QWizard QPushButton, QWizard QPushButton:default { padding: 1px 8px; min-height: 1.25em; }
+QTabWidget#tabWidgetComponentInfo QTabBar::tab,
+QTabWidget#tabWidgetComponentInfo QTabBar::tab:selected {
+    font-weight: normal;
+    padding: 4px 8px;
+    margin-left: 0px;
+}

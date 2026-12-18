@@ -1,3 +1,4 @@
+#include "UiDensity.h"
 #include "UModernDiagramContainerWidget.h"
 
 #include <QHBoxLayout>
@@ -309,10 +310,8 @@ void UModernDiagramContainerWidget::ASaveParameters()
             m_pinnedPaneWidth = sizes[1];
     }
 
-    QSettings settings(QString::fromLocal8Bit(
-                         application->GetProjectPath().c_str())+"settings.qt",
-                       QSettings::IniFormat);
-    settings.beginGroup(accessibleName());
+    auto settings=NMSDK::Gui::preferences();
+    NMSDK::Gui::beginWidgetPreferences(settings,QString::fromLocal8Bit(application->GetProjectPath().c_str())+"settings.qt",accessibleName());
     settings.setValue("splitterState", splitter->saveState());
     settings.setValue("classesPinned", m_classesPinned);
     settings.setValue("classesVisible", m_classesVisible);
@@ -331,10 +330,8 @@ void UModernDiagramContainerWidget::ALoadParameters()
 {
     if(!application) return;
 
-    QSettings settings(QString::fromLocal8Bit(
-                         application->GetProjectPath().c_str())+"settings.qt",
-                       QSettings::IniFormat);
-    settings.beginGroup(accessibleName());
+    auto settings=NMSDK::Gui::preferences();
+    NMSDK::Gui::beginWidgetPreferences(settings,QString::fromLocal8Bit(application->GetProjectPath().c_str())+"settings.qt",accessibleName());
     m_classesPinned = settings.value("classesPinned", false).toBool();
     m_classesVisible = settings.value("classesVisible", false).toBool();
     m_pinnedPaneWidth = settings.value("classesPaneWidth", kDefaultClassesPaneWidth).toInt();
