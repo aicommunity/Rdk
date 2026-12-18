@@ -11,7 +11,7 @@ namespace {
 constexpr int ComponentIdRole = Qt::UserRole + 73;
 // The host can provide labels as a resource. Standalone Rdk hosts keep
 // displaying the registered names when no palette dictionary is embedded.
-QJsonObject namingEntry(const QString& id)
+const QJsonObject& paletteNames()
 {
     static const auto names = [] {
         QFile source(":/rdk/palette/components.json");
@@ -19,7 +19,12 @@ QJsonObject namingEntry(const QString& id)
             return QJsonObject{};
         return QJsonDocument::fromJson(source.readAll()).object();
     }();
-    return names.value(id).toObject();
+    return names;
+}
+
+QJsonObject namingEntry(const QString& id)
+{
+    return paletteNames().value(id).toObject();
 }
 
 bool russianLabels()
@@ -43,19 +48,34 @@ bool matchesComponent(const QString& id, const QString& query)
             return true;
     return false;
 }
+
 // Preserve the full display string for accessibility. Change only painted text.
 class NamingDelegate final : public QStyledItemDelegate {
 public:
     using QStyledItemDelegate::QStyledItemDelegate;
-    void initStyleOption(QStyleOptionViewItem *opt,const QModelIndex& idx) const override
+    void initStyleOption(QStyleOptionViewItem* opt, const QModelIndex& idx) const override
     {
-        QStyledItemDelegate::initStyleOption(opt,idx);
+        QStyledItemDelegate::initStyleOption(opt, idx);
         if (!opt->rect.isValid()) return;
-        // Tree indentation and theme padding can consume more than the default margin.
-        if (opt->fontMetrics.horizontalAdvance(opt->text) + 32 <= opt->rect.width()) return;
-        const auto text=namingEntry(idx.data(ComponentIdRole).toString())
-                            .value(russianLabels()?"shortRu":"shortEn").toString();
-        if (!text.isEmpty()) opt->text = text;
+
+        const auto row = namingEntry(idx.data(ComponentIdRole).toString());
+        if (row.isEmpty()) return;
+        const bool ru = russianLabels();
+        const auto compact = row.value(ru ? "shortRu" : "shortEn").toString();
+        if (compact.isEmpty()) return;
+
+        // Switch an entire family together. Its size depends on the active
+        // font, language and available width after tree indentation.
+        const auto family = row.value("familyEn");
+        for (const auto& entry : paletteNames()) {
+            const auto sibling = entry.toObject();
+            if (sibling.value("familyEn") != family) continue;
+            const auto title = sibling.value(ru ? "ru" : "en").toString();
+            if (opt->fontMetrics.horizontalAdvance(title) + 32 > opt->rect.width()) {
+                opt->text = compact;
+                break;
+            }
+        }
     }
 };
 }
