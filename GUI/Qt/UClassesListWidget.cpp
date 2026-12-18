@@ -1,6 +1,64 @@
 #include "UClassesListWidget.h"
 #include "ui_UClassesListWidget.h"
 #include <QMimeData>
+#include <QFile>
+#include <QStyledItemDelegate>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLocale>
+
+namespace {
+constexpr int ComponentIdRole = Qt::UserRole + 73;
+// The host can provide labels as a resource. Standalone Rdk hosts keep
+// displaying the registered names when no palette dictionary is embedded.
+QJsonObject namingEntry(const QString& id)
+{
+    static const auto names = [] {
+        QFile source(":/rdk/palette/components.json");
+        if (!source.open(QIODevice::ReadOnly))
+            return QJsonObject{};
+        return QJsonDocument::fromJson(source.readAll()).object();
+    }();
+    return names.value(id).toObject();
+}
+
+bool russianLabels()
+{
+    const auto language = qEnvironmentVariable("NMSDK_TRAINING_LANGUAGE");
+    return language == "ru" || (language.isEmpty() && QLocale().language() == QLocale::Russian);
+}
+
+QString caption(const QString& id)
+{
+    return namingEntry(id).value(russianLabels() ? "ru" : "en").toString(id);
+}
+
+bool matchesComponent(const QString& id, const QString& query)
+{
+    if (id.contains(query, Qt::CaseInsensitive))
+        return true;
+    const auto row = namingEntry(id);
+    for (const auto* key : {"ru", "en", "cppName", "familyRu", "familyEn", "shortRu", "shortEn"})
+        if (row.value(key).toString().contains(query, Qt::CaseInsensitive))
+            return true;
+    return false;
+}
+// Preserve the full display string for accessibility. Change only painted text.
+class NamingDelegate final : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+    void initStyleOption(QStyleOptionViewItem *opt,const QModelIndex& idx) const override
+    {
+        QStyledItemDelegate::initStyleOption(opt,idx);
+        if (!opt->rect.isValid()) return;
+        // Tree indentation and theme padding can consume more than the default margin.
+        if (opt->fontMetrics.horizontalAdvance(opt->text) + 32 <= opt->rect.width()) return;
+        const auto text=namingEntry(idx.data(ComponentIdRole).toString())
+                            .value(russianLabels()?"shortRu":"shortEn").toString();
+        if (!text.isEmpty()) opt->text = text;
+    }
+};
+}
 #include <QDragMoveEvent>
 #include <QDrag>
 #include <QDebug>
@@ -57,11 +115,12 @@ UClassesListWidget::UClassesListWidget(QWidget *parent, RDK::UApplication *app) 
     Engine_FreeBufString(stringBuff);
     foreach(str, componentNames)
     {
+        if (str.isEmpty()) continue;
         QListWidgetItem* item = new QListWidgetItem(ui->listWidgetStorageByName);
         if(RTclassesNames.indexOf(str)!=-1)
             item->setForeground(QBrush(Qt::darkCyan));
-        item->setText(str);
-        ui->listWidgetStorageByName->addItem(item);
+        item->setData(ComponentIdRole, str);
+        item->setText(caption(str));
         item->setToolTip(GetClassTooltip(str));
     }
     ui->listWidgetStorageByName->sortItems(Qt::AscendingOrder);
@@ -118,6 +177,27 @@ UClassesListWidget::UClassesListWidget(QWidget *parent, RDK::UApplication *app) 
     ui->comboBoxGroupingMethod->addItem("By Description", static_cast<int>(GroupingMethod::ByDescription));
     ui->comboBoxGroupingMethod->addItem("By Inheritance", static_cast<int>(GroupingMethod::ByInheritance));
     ui->comboBoxGroupingMethod->addItem("By Base Component", static_cast<int>(GroupingMethod::ByBaseComponent));
+    ui->listWidgetStorageByName->setItemDelegate(new NamingDelegate(ui->listWidgetStorageByName));
+    ui->treeWidgetStorageByLibs->setItemDelegate(new NamingDelegate(ui->treeWidgetStorageByLibs));
+    ui->listWidgetStorageByName->setWordWrap(true);
+    ui->treeWidgetStorageByLibs->setWordWrap(true);
+    ui->treeWidgetStorageByLibs->setUniformRowHeights(false);
+    ui->listWidgetStorageByName->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    const bool ru = russianLabels();
+    ui->tabWidget->setTabText(0,ru?"Имена":"Names");
+    ui->tabWidget->setTabText(1,ru?"Библиотеки":"Libraries");
+    ui->tabWidget->setTabText(2,ru?"Правка":"Edit");
+    ui->tabWidget->setTabToolTip(0,ru?"Список компонентов по имени":"Components by name");
+    ui->tabWidget->setTabToolTip(1,ru?"Компоненты по библиотекам и группам":"Components by library and group");
+    ui->tabWidget->setTabToolTip(2,ru?"Управление библиотеками":"Manage libraries");
+    if (ru) {
+        ui->lineEditSearch->setPlaceholderText("Название или имя класса");
+        const QStringList modes{"Без группировки","По назначению","По наследованию","По базовому компоненту"};
+        for(int i=0;i<modes.size();++i)ui->comboBoxGroupingMethod->setItemText(i,modes[i]);
+    } else {
+        ui->lineEditSearch->setPlaceholderText("Component or class name");
+        ui->comboBoxGroupingMethod->setItemText(1,"By function");
+    }
     ui->comboBoxGroupingMethod->setCurrentIndex(0); // По умолчанию без группировки
 
     connect(ui->comboBoxGroupingMethod, SIGNAL(currentIndexChanged(int)), this, SLOT(on_comboBoxGroupingMethod_currentIndexChanged(int)));
@@ -140,7 +220,7 @@ QString UClassesListWidget::selctedClass() const
   {
     case 0:
       if(ui->listWidgetStorageByName->currentItem())
-        return ui->listWidgetStorageByName->currentItem()->text();
+        return ui->listWidgetStorageByName->currentIndex().data(ComponentIdRole).toString();
     break;
     case 1:
     {
@@ -152,7 +232,7 @@ QString UClassesListWidget::selctedClass() const
         // В двухуровневой структуре: Библиотека -> Класс
         if (currentItem->childCount() == 0)
         {
-          return currentItem->text(0);
+          return currentItem->data(0,ComponentIdRole).toString();
         }
       }
     }
@@ -247,9 +327,12 @@ void UClassesListWidget::dragMoveEvent(QDragMoveEvent *event)
 
 void UClassesListWidget::dragEvent(QModelIndex index)
 {
+    const auto id = index.data(ComponentIdRole).toString();
+    if (id.isEmpty()) // library and group headings
+        return;
     QByteArray itemData;
     QDataStream dataStream(&itemData, QIODevice::WriteOnly);
-    dataStream << index.data().toString();
+    dataStream << id;
 
     QMimeData *mimeData = new QMimeData();
     mimeData->setData("Component", itemData);
@@ -279,6 +362,7 @@ void UClassesListWidget::on_listWidgetRTlibs_itemSelectionChanged()
         if(className != "")
         {
              QListWidgetItem* newItem = new QListWidgetItem(className);
+             newItem->setData(ComponentIdRole, className);
              ui->listWidgetRTlibClasses->addItem(newItem);
              newItem->setToolTip(GetClassTooltip(className));
         }
@@ -346,7 +430,7 @@ void UClassesListWidget::tab0_textChanged(const QString &arg1)
     {
         if(str != "")
         {
-            if (str.contains(arg1, Qt::CaseInsensitive))
+            if (matchesComponent(str, arg1))
             {
                 QListWidgetItem* item = new QListWidgetItem(ui->listWidgetStorageByName);
 
@@ -355,8 +439,8 @@ void UClassesListWidget::tab0_textChanged(const QString &arg1)
 
                 if(RTclassesNames.indexOf(str)!=-1)
                     item->setForeground(QBrush(Qt::darkCyan));
-                item->setText(str);
-                ui->listWidgetStorageByName->addItem(item);
+                item->setData(ComponentIdRole, str);
+                item->setText(caption(str));
                 item->setToolTip(GetClassTooltip(str));
             }
         }
@@ -773,42 +857,14 @@ DeleteDialog::DeleteDialog(QString title, QString message, QWidget* pwgt)
 
 void UClassesListWidget::on_tabWidget_currentChanged(int index)
 {
-    on_lineEditSearch_textChanged("");
+    on_lineEditSearch_textChanged(ui->lineEditSearch->text());
 }
 
 void UClassesListWidget::actionShowClassDescription()
 {
-    switch(ui->tabWidget->currentIndex())
-    {
-    case 0:
-        {
-            QListWidgetItem* item = ui->listWidgetStorageByName->currentItem();
-            if(!item)
-                return;
-            ModelScheme->classDescription(item->text().toStdString());
-            break;
-        }
-    case 1:
-        {
-            QTreeWidgetItem* item = ui->treeWidgetStorageByLibs->currentItem();
-            if(!item)
-                return;
-            // Класс - это элемент без детей (лист дерева)
-            // В трехуровневой структуре: Библиотека -> Группа -> Класс
-            // В двухуровневой структуре: Библиотека -> Класс
-            if(item->childCount() == 0)
-                ModelScheme->classDescription(item->text(0).toStdString());
-            break;
-        }
-    case 2:
-        {
-            QListWidgetItem* item = ui->listWidgetRTlibClasses->currentItem();
-            if(!item)
-                return;
-            ModelScheme->classDescription(item->text().toStdString());
-            break;
-        }
-    }
+    const auto id = selctedClass();
+    if (ModelScheme && !id.isEmpty())
+        ModelScheme->classDescription(id.toStdString());
 }
 
 void UClassesListWidget::disable_cl_desc_popup_menu()
@@ -894,6 +950,8 @@ QString UClassesListWidget::GetClassGroup(const QString& className, GroupingMeth
 
 QString UClassesListWidget::GroupByDescription(const QString& className) const
 {
+    const auto family = namingEntry(className).value(russianLabels() ? "familyRu" : "familyEn").toString();
+    if (!family.isEmpty()) return family;
     auto storage = RDK::GetStorageLock();
     if (!storage)
         return "Other";
@@ -1193,7 +1251,7 @@ void UClassesListWidget::BuildGroupedTree(const QString& searchText)
             if(className == "")
                 continue;
 
-            bool classMatchesSearch = className.contains(searchText, Qt::CaseInsensitive);
+            bool classMatchesSearch = matchesComponent(className, searchText);
 
             if(searchText.isEmpty() || libMatchesSearch || classMatchesSearch)
             {
@@ -1220,7 +1278,8 @@ void UClassesListWidget::BuildGroupedTree(const QString& searchText)
             for (const QString& className : filteredClasses)
             {
                 QTreeWidgetItem* classItem = new QTreeWidgetItem(libItem);
-                classItem->setText(0, className);
+                classItem->setData(0, ComponentIdRole, className);
+                classItem->setText(0, caption(className));
                 if(isMocklib)
                     classItem->setForeground(0, QBrush(Qt::darkYellow));
                 if(isRTlib)
@@ -1260,7 +1319,8 @@ void UClassesListWidget::BuildGroupedTree(const QString& searchText)
                 for (const QString& className : classesInGroup)
                 {
                     QTreeWidgetItem* classItem = new QTreeWidgetItem(groupItem);
-                    classItem->setText(0, className);
+                    classItem->setData(0, ComponentIdRole, className);
+                    classItem->setText(0, caption(className));
                     if(isMocklib)
                         classItem->setForeground(0, QBrush(Qt::darkYellow));
                     if(isRTlib)
@@ -1337,13 +1397,22 @@ QString UClassesListWidget::GetClassTooltip(const QString& className) const
     // Формируем tooltip с именем класса и именем компонента по умолчанию
     QStringList tooltipParts;
 
-    // Добавляем имя класса
-    tooltipParts << QString("<b>Class:</b> %1").arg(className);
+    const auto entry = namingEntry(className);
+    const auto cppName = entry.value("cppName").toString();
+    if (!entry.isEmpty()) {
+        header = caption(className);
+        if (!russianLabels() || description.contains("автоматически"))
+            description.clear();
+    }
+    const bool ru = russianLabels();
+    tooltipParts << QString(ru ? "<b>Класс:</b> %1" : "<b>Class:</b> %1").arg(className.toHtmlEscaped());
+    if (!cppName.isEmpty())
+        tooltipParts << QString("<b>C++:</b> %1").arg(cppName.toHtmlEscaped());
 
     // Добавляем имя компонента по умолчанию, если оно есть
     if (!defaultComponentName.isEmpty())
     {
-        tooltipParts << QString("<b>Default component name:</b> %1").arg(defaultComponentName);
+        tooltipParts << QString(ru ? "<b>Имя по умолчанию:</b> %1" : "<b>Default component name:</b> %1").arg(defaultComponentName.toHtmlEscaped());
     }
 
     // Добавляем Header и Description, если они есть
@@ -1369,7 +1438,7 @@ QString UClassesListWidget::GetClassTooltip(const QString& className) const
         if (lib)
         {
             QString libName = QString::fromStdString(lib->GetName());
-            tooltipParts << QString("<b>Library:</b> %1").arg(libName);
+            tooltipParts << QString(ru ? "<b>Библиотека:</b> %1" : "<b>Library:</b> %1").arg(libName.toHtmlEscaped());
         }
     }
 
