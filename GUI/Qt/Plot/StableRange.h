@@ -43,7 +43,7 @@ public:
             if(e.role==Extent::Primary && v>0.)sizes.push_back(v);
         }
         // A sparse spike counts as one signal, regardless of record length.
-        // Use the physical noise floor when known. A large aggregate must
+        // Use the signal floor when known. A large aggregate must
         // not exclude equally useful primary signals from the consensus.
         std::sort(sizes.begin(),sizes.end());
         const double floor=noiseFloor>0.?noiseFloor:(sizes.empty()?0.:sizes.back()*.01);
@@ -56,7 +56,9 @@ public:
         }
         Range result{0,0};
         for(const auto& e:data){
-            if(e.lo>e.hi || (robust && e.role==Extent::Guide && !largest))continue;
+            // Thresholds annotate the measurement. They must never determine
+            // the stable limits, even while the signal is still at rest.
+            if(e.lo>e.hi || (robust && e.role==Extent::Guide))continue;
             if(e.hi<=cap)result.hi=std::max(result.hi,e.hi);
             if(e.lo>=-cap)result.lo=std::min(result.lo,e.lo);
         }
@@ -64,7 +66,10 @@ public:
     }
     Range update(const std::vector<Extent>& data,bool completed,double noiseFloor=0.){
         auto next=fit(data,true,noiseFloor);
-        if(next.hi==next.lo) {if(completed)lowWindows=0;return current;}
+        if(next.hi==next.lo || std::max(-next.lo,next.hi)<noiseFloor){
+            if(completed)lowWindows=0;
+            return current;
+        }
         if(!initialized){current=next;initialized=true;return current;}
         const double width=current.hi-current.lo;
         const bool shrunk=next.hi-next.lo<.25*width;
@@ -74,7 +79,7 @@ public:
             // Expand when the main group reaches a boundary. The original
             // values remain available even for a rejected outlier.
             for(const auto& e:data){
-                if(e.lo>e.hi)continue;
+                if(e.lo>e.hi || e.role==Extent::Guide)continue;
                 if(e.hi>current.hi && e.hi<=next.hi)current.hi=next.hi;
                 if(e.lo<current.lo && e.lo>=next.lo)current.lo=next.lo;
             }
