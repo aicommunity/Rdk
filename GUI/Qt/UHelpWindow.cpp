@@ -152,21 +152,31 @@ void UHelpWindow::setupUI()
     // Create text browser
     m_textBrowser = new GuideBrowser(this);
     QFile css(getHelpPath()+"/styles/help.css");
-    if(css.open(QIODevice::ReadOnly)){
-        // QTextDocument does not implement prefers-color-scheme.
-        auto applyGuideStyle=[this,base=QString::fromUtf8(css.readAll())]{
-            bool dark=UStyleManager::instance()->getThemeName()=="Modern Dark";
-            auto* doc=m_textBrowser->document();
-            doc->setDefaultStyleSheet(base+(dark?"\nbody a {color:#8ac6ff;}":""));
-            if(!m_textBrowser->source().isEmpty()){
-                const int y=m_textBrowser->verticalScrollBar()->value();
-                m_textBrowser->reload();
-                m_textBrowser->verticalScrollBar()->setValue(y);
+    if(css.open(QIODevice::ReadOnly))
+        m_textBrowser->document()->setDefaultStyleSheet(QString::fromUtf8(css.readAll()));
+    // Qt 5 does not evaluate prefers-color-scheme, and linked CSS overrides
+    // the document defaults. Repaint links without reloading the current page.
+    auto colourLinks=[this]{
+        const bool dark=UStyleManager::instance()->getThemeName()=="Modern Dark";
+        const QColor link(dark?"#8ac6ff":"#2164aa");
+        auto* doc=m_textBrowser->document();
+        QList<QTextEdit::ExtraSelection> links;
+        for(auto block=doc->begin();block.isValid();block=block.next()){
+            for(auto it=block.begin();!it.atEnd();++it){
+                const auto part=it.fragment();
+                if(part.charFormat().anchorHref().isEmpty() || part.charFormat().isImageFormat())continue;
+                QTextEdit::ExtraSelection span;
+                span.cursor=QTextCursor(doc);
+                span.cursor.setPosition(part.position());
+                span.cursor.setPosition(part.position()+part.length(),QTextCursor::KeepAnchor);
+                span.format.setForeground(link);
+                links.append(span);
             }
-        };
-        applyGuideStyle();
-        connect(UStyleManager::instance(),&UStyleManager::themeChanged,this,applyGuideStyle);
-    }
+        }
+        m_textBrowser->setExtraSelections(links);
+    };
+    connect(UStyleManager::instance(),&UStyleManager::themeChanged,this,colourLinks);
+    connect(m_textBrowser,&QTextBrowser::sourceChanged,this,colourLinks);
     m_textBrowser->setOpenExternalLinks(false);
     m_textBrowser->setOpenLinks(false);
     
