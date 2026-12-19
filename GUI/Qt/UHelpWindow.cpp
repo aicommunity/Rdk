@@ -25,8 +25,79 @@
 #include <QLabel>
 #include <QScrollArea>
 #include <QApplication>
+#include <QTextBlock>
+#include <QTextImageFormat>
+#include <QScrollBar>
+#include <QTimer>
+#include <QPushButton>
+#include <QFontDatabase>
+#include <QImageReader>
+#include <QScopedValueRollback>
+#include <QtMath>
 
 namespace {
+// QTextBrowser ignores CSS max-width. Set image dimensions in logical pixels
+// and cache a smoothly sampled copy at the actual display resolution.
+class GuideBrowser final : public QTextBrowser {
+    QTimer resizing;
+    bool fitting=false;
+    void fitPictures(){
+        if(fitting || !source().isLocalFile())return;
+        QScopedValueRollback<bool> lock(fitting,true);
+        const int available=qMax(80,viewport()->width()-2*qCeil(document()->documentMargin())-8);
+        const qreal scale=viewport()->devicePixelRatioF();
+        for(auto block=document()->begin();block.isValid();block=block.next()){
+            for(auto it=block.begin();!it.atEnd();++it){
+                const auto fragment=it.fragment();
+                if(!fragment.charFormat().isImageFormat())continue;
+                auto format=fragment.charFormat().toImageFormat();
+                const auto url=source().resolved(QUrl(format.name()));
+                if(!url.isLocalFile())continue;
+                QImageReader reader(url.toLocalFile());
+                const auto original=reader.size();
+                if(original.isEmpty())continue;
+                const int width=qMin(original.width(),available);
+                const int pixels=qMin(original.width(),qRound(width*scale));
+                if(format.width()==width && format.intProperty(QTextFormat::UserProperty)==pixels)continue;
+                auto picture=reader.read();
+                if(picture.isNull())continue;
+                if(picture.width()!=pixels)picture=picture.scaledToWidth(pixels,Qt::SmoothTransformation);
+                picture.setDevicePixelRatio(qreal(pixels)/width);
+                document()->addResource(QTextDocument::ImageResource,url,picture);
+                format.setWidth(width);
+                format.setHeight(qreal(width)*original.height()/original.width());
+                format.setProperty(QTextFormat::UserProperty,pixels);
+                QTextCursor cursor(document());
+                cursor.setPosition(fragment.position());
+                cursor.setPosition(fragment.position()+fragment.length(),QTextCursor::KeepAnchor);
+                cursor.setCharFormat(format);
+                break; // The manual uses a separate paragraph for every screenshot.
+            }
+        }
+        document()->setModified(false);
+    }
+public:
+    explicit GuideBrowser(QWidget* parent):QTextBrowser(parent){
+        setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+        document()->setDocumentMargin(18);
+        document()->setDefaultFont(QFontDatabase::systemFont(QFontDatabase::GeneralFont));
+        resizing.setSingleShot(true);
+        connect(&resizing,&QTimer::timeout,this,[this]{fitPictures();});
+        connect(this,&QTextBrowser::sourceChanged,this,[this](const QUrl& url){
+            fitPictures();
+            if(url.hasFragment())scrollToAnchor(url.fragment());
+        });
+    }
+protected:
+    void resizeEvent(QResizeEvent* event) override {
+        QTextBrowser::resizeEvent(event);
+        resizing.start(60);
+    }
+    bool event(QEvent* e) override {
+        if(e->type()==QEvent::ScreenChangeInternal)resizing.start(60);
+        return QTextBrowser::event(e);
+    }
+};
 // The list is already filtered by the full text of each document. Qt's
 // default prefix search would filter the results again by title.
 class ManualMatches final : public QCompleter
@@ -49,7 +120,7 @@ UHelpWindow::UHelpWindow(QWidget *parent, RDK::UApplication* app)
 {
     setWindowTitle(tr("User Guide"));
     setMinimumSize(400, 290);
-    resize(QSize(1000,700).boundedTo(QGuiApplication::primaryScreen()->availableSize()*0.9));
+    resize(QSize(1280,860).boundedTo(QGuiApplication::primaryScreen()->availableSize()*0.9));
     
     setupUI();
     setupToolbar();
@@ -79,7 +150,23 @@ void UHelpWindow::setupUI()
     mainLayout->setSpacing(0);
     
     // Create text browser
-    m_textBrowser = new QTextBrowser(this);
+    m_textBrowser = new GuideBrowser(this);
+    QFile css(getHelpPath()+"/styles/help.css");
+    if(css.open(QIODevice::ReadOnly)){
+        // QTextDocument does not implement prefers-color-scheme.
+        auto applyGuideStyle=[this,base=QString::fromUtf8(css.readAll())]{
+            bool dark=UStyleManager::instance()->getThemeName()=="Modern Dark";
+            auto* doc=m_textBrowser->document();
+            doc->setDefaultStyleSheet(base+(dark?"\nbody a {color:#8ac6ff;}":""));
+            if(!m_textBrowser->source().isEmpty()){
+                const int y=m_textBrowser->verticalScrollBar()->value();
+                m_textBrowser->reload();
+                m_textBrowser->verticalScrollBar()->setValue(y);
+            }
+        };
+        applyGuideStyle();
+        connect(UStyleManager::instance(),&UStyleManager::themeChanged,this,applyGuideStyle);
+    }
     m_textBrowser->setOpenExternalLinks(false);
     m_textBrowser->setOpenLinks(false);
     
@@ -449,9 +536,35 @@ void UHelpWindow::onLinkClicked(const QUrl& url)
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         auto* area=new QScrollArea;
         auto* label=new QLabel;
-        label->setPixmap(picture);label->adjustSize();area->setWidget(label);
+        area->setWidget(label);
+        area->setAlignment(Qt::AlignCenter);
         auto* layout=new QVBoxLayout(dialog);
-        layout->addWidget(area);
+        auto* controls=new QHBoxLayout;
+        auto* fit=new QPushButton(getCurrentLanguage()=="ru"?"Вписать":"Fit");
+        auto* normal=new QPushButton("100%");
+        auto* smaller=new QPushButton("−");
+        auto* larger=new QPushButton("+");
+        auto* percent=new QLabel;
+        for(auto* button:{fit,normal,smaller,larger})controls->addWidget(button);
+        controls->addWidget(percent);controls->addStretch();
+        layout->addLayout(controls);layout->addWidget(area);
+        auto zoom=[area,picture,label,percent](double factor){
+            factor=qBound(0.05,factor,2.0);
+            auto scaled=picture.scaledToWidth(qMax(1,qRound(picture.width()*factor)),Qt::SmoothTransformation);
+            scaled.setDevicePixelRatio(area->devicePixelRatioF());
+            label->setPixmap(scaled);label->adjustSize();
+            percent->setText(QString::number(qRound(factor*100))+"%");
+            label->setProperty("zoom",factor);
+        };
+        auto fitImage=[area,picture,zoom]{
+            const auto room=area->viewport()->size()-QSize(4,4);
+            zoom(qMin(1.,area->devicePixelRatioF()*qMin(double(room.width())/picture.width(),double(room.height())/picture.height())));
+        };
+        connect(fit,&QPushButton::clicked,dialog,fitImage);
+        connect(normal,&QPushButton::clicked,dialog,[zoom]{zoom(1);});
+        connect(smaller,&QPushButton::clicked,dialog,[zoom,label]{zoom(label->property("zoom").toDouble()/1.25);});
+        connect(larger,&QPushButton::clicked,dialog,[zoom,label]{zoom(label->property("zoom").toDouble()*1.25);});
+        QTimer::singleShot(0,dialog,fitImage);
         dialog->resize((picture.size()+QSize(46,46)).boundedTo(QGuiApplication::primaryScreen()->availableSize()*0.9));
         dialog->show();return;
     }

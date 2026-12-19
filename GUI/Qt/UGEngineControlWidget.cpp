@@ -475,13 +475,12 @@ UGEngineControlWidget::UGEngineControlWidget(QWidget *parent, RDK::UApplication 
 
     connect(ui->actionClDesc, SIGNAL(triggered(bool)), this, SLOT(actionClDesc()));
 
-    // Theme switcher menu
+    auto* view=new QMenu("View",this);
+    view->setObjectName("workspaceView");
+    menuBar()->insertMenu(ui->menuWindow->menuAction(),view);
     createThemeMenu();
-    const auto language=qEnvironmentVariable("NMSDK_TRAINING_LANGUAGE");
-    const bool ru=language=="ru" || (language.isEmpty() && QLocale().language()==QLocale::Russian);
-    auto* view=menuBar()->addMenu(ru?"Вид":"View");
     auto* density=NMSDK::Gui::UiDensityController::instance();
-    density->addMenu(view,ru);
+    density->addMenu(view,false);
     view->addSeparator();
     const auto initialState=saveState();
     auto resetLayout=[this,initialState]{
@@ -496,8 +495,8 @@ UGEngineControlWidget::UGEngineControlWidget(QWidget *parent, RDK::UApplication 
         resize(1200,680);
         NMSDK::Gui::UiDensityController::fit(this);
     };
-    view->addAction(ru?"Восстановить расположение окон":"Restore window layout",this,resetLayout);
-    auto* resetUi=view->addAction(ru?"Сбросить настройки интерфейса":"Reset interface preferences",this,[=]{
+    view->addAction("Restore window layout",this,resetLayout);
+    auto* resetUi=view->addAction("Reset interface preferences",this,[=]{
         resetLayout();
         auto user=NMSDK::Gui::preferences();
         user.remove("Ui/v1/Auto");
@@ -610,6 +609,9 @@ void UGEngineControlWidget::openComponentGuiFromScheme(const UComponentGuiContex
         QMessageBox::information(this, "Component GUI", "Component special forms are disabled by feature flag.");
         return;
     }
+
+    const auto route=componentWorkspaces.value(context.componentClassName);
+    if(route){route(context);return;}
 
     UComponentGuiHostMode savedMode = UComponentGuiHostMode::Mdi;
     QString savedContainerId;
@@ -2775,6 +2777,7 @@ void UGEngineControlWidget::AUpdateInterface(void)
 {
  QString baseCaption=(application->GetProgramName()+" ").c_str();
  baseCaption += QCoreApplication::applicationVersion();
+ baseCaption += property("workspaceCaption").toString();
  if(!application->GetUserName().empty())
  {
   baseCaption=baseCaption+" ["+application->GetUserName().c_str();
@@ -3210,6 +3213,7 @@ void UGEngineControlWidget::loadComponentGuiLayoutFromXml(RDK::USerStorageXML &x
         context.componentClassName = s.componentClassName;
         context.componentLongName = s.componentLongName;
         context.channelIndex = s.channelIndex;
+        if(componentWorkspaces.contains(context.componentClassName))continue;
 
         UVisualControllerWidget* widget = m_componentGuiService.createOrActivate(this, context);
         if(!widget)
@@ -3805,7 +3809,6 @@ void UGEngineControlWidget::on_actionImages_triggered()
 
 void UGEngineControlWidget::createThemeMenu()
 {
-    // Create Theme submenu in Window menu
     QMenu* themeMenu = new QMenu(tr("Theme"), this);
 
     QActionGroup* themeGroup = new QActionGroup(this);
@@ -3830,9 +3833,8 @@ void UGEngineControlWidget::createThemeMenu()
         NMSDK::Gui::preferences().setValue("Startup/Theme",UStyleManager::instance()->getThemeName());
     });
 
-    // Add theme menu to Window menu
-    ui->menuWindow->addSeparator();
-    ui->menuWindow->addMenu(themeMenu);
+    findChild<QMenu*>("workspaceView")->addMenu(themeMenu);
+    connect(themeMenu,&QMenu::aboutToShow,this,&UGEngineControlWidget::updateThemeMenuState);
 
     // Update menu state based on current theme
     updateThemeMenuState();

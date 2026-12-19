@@ -47,6 +47,7 @@
 #include "UProjectDescriptionWindow.h"
 #include "UComponentGuiService.h"
 #include "UComponentGuiContext.h"
+#include <functional>
 #include "UComponentGuiTabHostWidget.h"
 
 class UGuiShellController;
@@ -156,6 +157,8 @@ public:
 
     QToolBar* primaryToolBar() const;
     QMenu* windowMenu() const;
+    // Components routed to a dedicated workspace must not also be restored in MDI.
+    QHash<QString,std::function<void(const UComponentGuiContext&)>> componentWorkspaces;
     RDK::UApplication* engineApplication() const { return application; }
 
     /// Max model time toolbar control (host + Control Bar twin).
