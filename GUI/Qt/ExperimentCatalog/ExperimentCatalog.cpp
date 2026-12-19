@@ -1,4 +1,5 @@
 #include "ExperimentCatalog.h"
+#include <algorithm>
 namespace NMSDK::experiments {
 ArchiveKind archiveKind(const QJsonObject& o){
     if(o["schema"]=="pulse.experiment/1")return ArchiveKind::Training;
@@ -7,6 +8,12 @@ ArchiveKind archiveKind(const QJsonObject& o){
 }
 void ExperimentCatalogModel::assign(const QJsonObject& input){
     data=input;cards.clear();
+    auto papers=input["publications"].toArray().toVariantList();
+    // Preserve the editorial order within each publication year.
+    std::stable_sort(papers.begin(),papers.end(),[](const QVariant& a,const QVariant& b){
+        return a.toMap().value("year").toInt()>b.toMap().value("year").toInt();
+    });
+    data["publications"]=QJsonArray::fromVariantList(papers);
     for(auto c:data["projects"].toArray())cards.insert(c.toObject()["name"].toString(),c.toObject());
 }
 QJsonObject ExperimentCatalogModel::byId(QString collection,QString id)const{
