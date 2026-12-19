@@ -4,6 +4,7 @@
 #include "UGuiShellTypes.h"
 
 #include <QObject>
+#include <functional>
 
 class QAction;
 class QActionGroup;
@@ -35,6 +36,7 @@ public:
     void hideWorkspace();
     bool isWorkspaceVisible() const;
 
+    std::function<bool()> confirmExit;
     void requestApplicationExit();
     bool isExiting() const { return m_exiting; }
 

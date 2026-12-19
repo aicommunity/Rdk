@@ -1,3 +1,4 @@
+#include "UiDensity.h"
 #include "UComponentsListWidget.h"
 #include "ui_UComponentsListWidget.h"
 
@@ -284,10 +285,8 @@ void UComponentsListWidget::ASaveParameters()
 {
     if(!application) return;
 
-    QSettings settings(QString::fromLocal8Bit(
-                         application->GetProjectPath().c_str())+"settings.qt",
-                       QSettings::IniFormat);
-    settings.beginGroup(accessibleName());
+    auto settings=NMSDK::Gui::preferences();
+    NMSDK::Gui::beginWidgetPreferences(settings,QString::fromLocal8Bit(application->GetProjectPath().c_str())+"settings.qt",accessibleName());
     settings.setValue("splitterState", ui->splitter->saveState());
     settings.setValue("treeWidgetInputsHeader", ui->treeWidgetInputs->header()->saveState());
     settings.setValue("treeWidgetOutputsHeader", ui->treeWidgetOutputs->header()->saveState());
@@ -300,10 +299,8 @@ void UComponentsListWidget::ALoadParameters()
 {
     if(!application) return;
 
-    QSettings settings(QString::fromLocal8Bit(
-                         application->GetProjectPath().c_str())+"settings.qt",
-                       QSettings::IniFormat);
-    settings.beginGroup(accessibleName());
+    auto settings=NMSDK::Gui::preferences();
+    NMSDK::Gui::beginWidgetPreferences(settings,QString::fromLocal8Bit(application->GetProjectPath().c_str())+"settings.qt",accessibleName());
     ui->splitter->restoreState(settings.value("splitterState").toByteArray());
     ui->treeWidgetInputs->header()->restoreState(settings.value("treeWidgetInputsHeader").toByteArray());
     ui->treeWidgetOutputs->header()->restoreState(settings.value("treeWidgetOutputsHeader").toByteArray());
@@ -1696,4 +1693,3 @@ void UComponentsListWidget::on_actionDefaultAllParameters_triggered()
         RDK::UIVisualControllerStorage::UpdateInterface(true);
     }
 }
-

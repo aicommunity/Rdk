@@ -56,9 +56,12 @@ UModernDiagramNodeItem::UModernDiagramNodeItem(UModernDiagramWidget* owner, cons
     setFlag(QGraphicsItem::ItemIsSelectable, true);
     setFlag(QGraphicsItem::ItemSendsScenePositionChanges, true);
     setAcceptHoverEvents(true);
-    // Включаем кэширование для оптимизации отрисовки
-    setCacheMode(QGraphicsItem::DeviceCoordinateCache);
+    // Qt 5 resamples the device cache at fractional DPR. Paint in viewport pixels.
+    setCacheMode(QGraphicsItem::NoCache);
 
+    // A detached document has no connection editor or live model.
+    if(m_owner)
+    {
     // Создаем QTreeWidget для отображения портов
     m_portListWidget = new QTreeWidget();
     m_portListWidget->setHeaderHidden(true);
@@ -226,6 +229,7 @@ UModernDiagramNodeItem::UModernDiagramNodeItem(UModernDiagramWidget* owner, cons
                         });
     }
 
+    }
     // Константы для размеров (высота ~−40% vs прежние 80px; GRID_CELL_* не трогаем)
     const double minWidth = 180.0;  // Увеличено в 1.5 раза (120 * 1.5)
     const double minHeight = 36.0;  // Минимальная высота для текста
@@ -234,9 +238,8 @@ UModernDiagramNodeItem::UModernDiagramNodeItem(UModernDiagramWidget* owner, cons
     const double bottomMargin = 13.0;  // +5 к высоте блока (было 6 при top=18 → 48; теперь 16+13+24=53)
 
     // Загружаем реальные порты компонента
-    if(m_owner && m_owner->m_application)
+    if(!m_owner || m_owner->m_application)
     {
-        QString fullName = m_owner->m_componentName.isEmpty() ? name : m_owner->m_componentName + "." + name;
 
         // Загружаем входные порты по категориям
         // Всегда создаем три порта: собственные, дочерние и алиасы
@@ -548,9 +551,13 @@ void UModernDiagramNodeItem::paint(QPainter *painter, const QStyleOptionGraphics
     // Класс компонента в квадратных скобках внизу (меньший размер, вторичный цвет)
     QFont classFont = painter->font();
     classFont.setWeight(QFont::Normal);
-    classFont.setPointSizeF(classFont.pointSizeF() * 0.85);
+    if(classFont.pointSizeF()>0) classFont.setPointSizeF(classFont.pointSizeF() * 0.85);
+    else classFont.setPixelSize(qMax(1, qRound(classFont.pixelSize()*0.85)));
     painter->setFont(classFont);
-    painter->setPen(style->getTextSecondaryColor());
+    auto secondary = style->getTextSecondaryColor();
+    if(!m_owner && style->getBackgroundColor().lightness()<128)
+        secondary=style->getTextColor();
+    painter->setPen(secondary);
     QString classNameText = "[" + className + "]";
     painter->drawText(rect().adjusted(10, 8, -10, -8),
                      Qt::AlignBottom | Qt::AlignLeft,

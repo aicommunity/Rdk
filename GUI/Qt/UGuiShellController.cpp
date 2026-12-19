@@ -1,3 +1,4 @@
+#include "UiDensity.h"
 #include "UGuiShellController.h"
 
 #include "UGEngineControlWidget.h"
@@ -142,6 +143,7 @@ void UGuiShellController::requestApplicationExit()
 {
     if(m_exiting)
         return;
+    if(confirmExit && !confirmExit()) return;
     m_exiting = true;
 
     if(m_strip)
@@ -161,7 +163,7 @@ void UGuiShellController::requestApplicationExit()
 
 void UGuiShellController::loadSettings(const QString& iniPresetDefault)
 {
-    QSettings settings(QStringLiteral("NeuroModeler"), QStringLiteral("NeuroModeler"));
+    auto settings=NMSDK::Gui::preferences();
     const QString overridePreset = settings.value(QStringLiteral("GuiShell/PresetOverride")).toString();
     if(!overridePreset.isEmpty())
         m_preset = guiShellPresetFromString(overridePreset);
@@ -183,7 +185,7 @@ void UGuiShellController::loadSettings(const QString& iniPresetDefault)
 
 void UGuiShellController::saveSettings()
 {
-    QSettings settings(QStringLiteral("NeuroModeler"), QStringLiteral("NeuroModeler"));
+    auto settings=NMSDK::Gui::preferences();
     settings.setValue(QStringLiteral("GuiShell/StripVisible"), m_stripVisibleUser);
     settings.setValue(QStringLiteral("GuiShell/StripAlwaysOnTop"), m_stripAlwaysOnTop);
     if(m_strip)
@@ -192,7 +194,7 @@ void UGuiShellController::saveSettings()
 
 void UGuiShellController::persistPresetOverride()
 {
-    QSettings settings(QStringLiteral("NeuroModeler"), QStringLiteral("NeuroModeler"));
+    auto settings=NMSDK::Gui::preferences();
     settings.setValue(QStringLiteral("GuiShell/PresetOverride"), toString(m_preset));
 }
 
