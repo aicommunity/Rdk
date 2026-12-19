@@ -1,3 +1,4 @@
+#include "UiDensity.h"
 #include "UEngineControlStripWidget.h"
 
 #include "UGuiShellController.h"
@@ -46,7 +47,7 @@ UEngineControlStripWidget::UEngineControlStripWidget(UGuiShellController* shell,
     m_statusPanel = new UStatusPanel(this, app);
     statusBar()->addWidget(m_statusPanel, 1);
 
-    setMinimumWidth(640);
+    setMinimumWidth(360);
     setMaximumHeight(160);
     setDockOptions(QMainWindow::AllowTabbedDocks | QMainWindow::AnimatedDocks);
 }
@@ -196,13 +197,13 @@ void UEngineControlStripWidget::setLoggerDockExpanded(bool expanded)
 
 void UEngineControlStripWidget::saveGeometrySettings()
 {
-    QSettings settings(QStringLiteral("NeuroModeler"), QStringLiteral("NeuroModeler"));
+    auto settings=NMSDK::Gui::preferences();
     settings.setValue(QStringLiteral("GuiShell/StripGeometry"), saveGeometry());
 }
 
 void UEngineControlStripWidget::restoreGeometrySettings()
 {
-    QSettings settings(QStringLiteral("NeuroModeler"), QStringLiteral("NeuroModeler"));
+    auto settings=NMSDK::Gui::preferences();
     const QByteArray geo = settings.value(QStringLiteral("GuiShell/StripGeometry")).toByteArray();
     if(!geo.isEmpty())
         restoreGeometry(geo);
@@ -224,7 +225,7 @@ void UEngineControlStripWidget::applyNarrowHeight()
     const int h = sizeHint().height();
     if(h > 0)
     {
-        setFixedHeight(qBound(60, h, 160));
+        setFixedHeight(qMax(60, h));
         m_heightApplied = true;
     }
 }

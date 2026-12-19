@@ -161,6 +161,8 @@ public:
     bool isInGrid() const { return m_inGrid; }
     void setInGrid(bool inGrid) { m_inGrid = inGrid; }
     void setDenseChrome(bool dense);
+    void adaptTicks();
+    void resizeEvent(QResizeEvent*) override;
     bool isDenseChrome() const { return m_denseChrome; }
 
     bool isFixedYRange() const { return m_fixedYRange; }
@@ -252,6 +254,7 @@ private:
 
 protected:
     void mousePressEvent(QMouseEvent *event) override;
+    bool event(QEvent*) override;
     void paintEvent(QPaintEvent* event) override;
 
 private slots:
