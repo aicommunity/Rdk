@@ -15,7 +15,98 @@
 #include <QTextDocument>
 #include <QDesktopServices>
 #include <QStyle>
+#include <QCompleter>
+#include <QStringListModel>
+#include <QShortcut>
+#include <QTextDocumentFragment>
+#include <QAbstractItemView>
+#include <QScreen>
+#include <QDialog>
+#include <QLabel>
+#include <QScrollArea>
+#include <QApplication>
+#include <QTextBlock>
+#include <QTextImageFormat>
+#include <QScrollBar>
+#include <QTimer>
+#include <QPushButton>
+#include <QFontDatabase>
+#include <QImageReader>
+#include <QScopedValueRollback>
+#include <QtMath>
 
+namespace {
+// QTextBrowser ignores CSS max-width. Set image dimensions in logical pixels
+// and cache a smoothly sampled copy at the actual display resolution.
+class GuideBrowser final : public QTextBrowser {
+    QTimer resizing;
+    bool fitting=false;
+    void fitPictures(){
+        if(fitting || !source().isLocalFile())return;
+        QScopedValueRollback<bool> lock(fitting,true);
+        const int available=qMax(80,viewport()->width()-2*qCeil(document()->documentMargin())-8);
+        const qreal scale=viewport()->devicePixelRatioF();
+        for(auto block=document()->begin();block.isValid();block=block.next()){
+            for(auto it=block.begin();!it.atEnd();++it){
+                const auto fragment=it.fragment();
+                if(!fragment.charFormat().isImageFormat())continue;
+                auto format=fragment.charFormat().toImageFormat();
+                const auto url=source().resolved(QUrl(format.name()));
+                if(!url.isLocalFile())continue;
+                QImageReader reader(url.toLocalFile());
+                const auto original=reader.size();
+                if(original.isEmpty())continue;
+                const int width=qMin(original.width(),available);
+                const int pixels=qMin(original.width(),qRound(width*scale));
+                if(format.width()==width && format.intProperty(QTextFormat::UserProperty)==pixels)continue;
+                auto picture=reader.read();
+                if(picture.isNull())continue;
+                if(picture.width()!=pixels)picture=picture.scaledToWidth(pixels,Qt::SmoothTransformation);
+                picture.setDevicePixelRatio(qreal(pixels)/width);
+                document()->addResource(QTextDocument::ImageResource,url,picture);
+                format.setWidth(width);
+                format.setHeight(qreal(width)*original.height()/original.width());
+                format.setProperty(QTextFormat::UserProperty,pixels);
+                QTextCursor cursor(document());
+                cursor.setPosition(fragment.position());
+                cursor.setPosition(fragment.position()+fragment.length(),QTextCursor::KeepAnchor);
+                cursor.setCharFormat(format);
+                break; // The manual uses a separate paragraph for every screenshot.
+            }
+        }
+        document()->setModified(false);
+    }
+public:
+    explicit GuideBrowser(QWidget* parent):QTextBrowser(parent){
+        setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+        document()->setDocumentMargin(18);
+        document()->setDefaultFont(QFontDatabase::systemFont(QFontDatabase::GeneralFont));
+        resizing.setSingleShot(true);
+        connect(&resizing,&QTimer::timeout,this,[this]{fitPictures();});
+        connect(this,&QTextBrowser::sourceChanged,this,[this](const QUrl& url){
+            fitPictures();
+            if(url.hasFragment())scrollToAnchor(url.fragment());
+        });
+    }
+protected:
+    void resizeEvent(QResizeEvent* event) override {
+        QTextBrowser::resizeEvent(event);
+        resizing.start(60);
+    }
+    bool event(QEvent* e) override {
+        if(e->type()==QEvent::ScreenChangeInternal)resizing.start(60);
+        return QTextBrowser::event(e);
+    }
+};
+// The list is already filtered by the full text of each document. Qt's
+// default prefix search would filter the results again by title.
+class ManualMatches final : public QCompleter
+{
+public:
+    using QCompleter::QCompleter;
+    QStringList splitPath(const QString&) const override { return {QString{}}; }
+};
+}
 UHelpWindow::UHelpWindow(QWidget *parent, RDK::UApplication* app)
     : QMainWindow(parent)
     , m_textBrowser(nullptr)
@@ -28,8 +119,8 @@ UHelpWindow::UHelpWindow(QWidget *parent, RDK::UApplication* app)
     , m_application(app)
 {
     setWindowTitle(tr("User Guide"));
-    setMinimumSize(800, 600);
-    resize(1000, 700);
+    setMinimumSize(400, 290);
+    resize(QSize(1280,860).boundedTo(QGuiApplication::primaryScreen()->availableSize()*0.9));
     
     setupUI();
     setupToolbar();
@@ -59,10 +150,46 @@ void UHelpWindow::setupUI()
     mainLayout->setSpacing(0);
     
     // Create text browser
-    m_textBrowser = new QTextBrowser(this);
+    m_textBrowser = new GuideBrowser(this);
+    QFile css(getHelpPath()+"/styles/help.css");
+    if(css.open(QIODevice::ReadOnly))
+        m_textBrowser->document()->setDefaultStyleSheet(QString::fromUtf8(css.readAll()));
+    // Qt 5 does not evaluate prefers-color-scheme, and linked CSS overrides
+    // the document defaults. Repaint links without reloading the current page.
+    auto colourLinks=[this]{
+        const bool dark=UStyleManager::instance()->getThemeName()=="Modern Dark";
+        const QColor link(dark?"#8ac6ff":"#2164aa");
+        auto* doc=m_textBrowser->document();
+        QList<QTextEdit::ExtraSelection> links;
+        for(auto block=doc->begin();block.isValid();block=block.next()){
+            for(auto it=block.begin();!it.atEnd();++it){
+                const auto part=it.fragment();
+                if(part.charFormat().anchorHref().isEmpty() || part.charFormat().isImageFormat())continue;
+                QTextEdit::ExtraSelection span;
+                span.cursor=QTextCursor(doc);
+                span.cursor.setPosition(part.position());
+                span.cursor.setPosition(part.position()+part.length(),QTextCursor::KeepAnchor);
+                span.format.setForeground(link);
+                links.append(span);
+            }
+        }
+        m_textBrowser->setExtraSelections(links);
+    };
+    connect(UStyleManager::instance(),&UStyleManager::themeChanged,this,colourLinks);
+    connect(m_textBrowser,&QTextBrowser::sourceChanged,this,colourLinks);
     m_textBrowser->setOpenExternalLinks(false);
     m_textBrowser->setOpenLinks(false);
     
+    connect(m_textBrowser,&QTextBrowser::sourceChanged,this,[this](const QUrl& url){
+        if(!url.isLocalFile())return;
+        QFileInfo file(url.toLocalFile());
+        m_currentTopic=file.fileName();
+        if(url.hasFragment())m_currentTopic+="#"+url.fragment();
+        const auto lang=file.dir().dirName();
+        if(lang=="en" || lang=="ru")m_currentLanguage=lang;
+        updateLanguageButtonText();
+        setWindowTitle(m_textBrowser->documentTitle()+" · NeuroModeler");
+    });
     // Connect link clicked signal
     connect(m_textBrowser, &QTextBrowser::anchorClicked, this, &UHelpWindow::onLinkClicked);
     connect(m_textBrowser, &QTextBrowser::backwardAvailable, this, &UHelpWindow::updateNavigationButtons);
@@ -111,11 +238,29 @@ void UHelpWindow::setupToolbar()
     
     toolbar->addSeparator();
     
-    // Search (placeholder for future implementation)
+    // Search the local manual including pages that have not been opened yet.
     m_searchEdit = new QLineEdit(this);
     m_searchEdit->setPlaceholderText(tr("Search..."));
     m_searchEdit->setMaximumWidth(200);
-    connect(m_searchEdit, &QLineEdit::textChanged, this, &UHelpWindow::onSearchTextChanged);
+    m_searchEdit->setObjectName("manualSearch");
+    auto* finder=new ManualMatches(new QStringListModel(this),this);
+    finder->setCompletionMode(QCompleter::PopupCompletion);
+    finder->setMaxVisibleItems(12);
+    m_searchEdit->setCompleter(finder);
+    connect(finder,qOverload<const QString&>(&QCompleter::activated),this,[this](QString title){
+        const auto token=title.section("  ·  ",-1);
+        auto query=m_searchEdit->property("query").toString();
+        if(!token.endsWith(".html"))return;
+        showHelp(token);
+        m_searchEdit->setText(query);
+        m_textBrowser->moveCursor(QTextCursor::Start);
+        m_textBrowser->find(query);
+        m_textBrowser->setFocus();
+    });
+    connect(new QShortcut(QKeySequence::Find,this),&QShortcut::activated,this,[this]{
+        m_searchEdit->setFocus();m_searchEdit->selectAll();
+    });
+    connect(m_searchEdit, &QLineEdit::textEdited, this, &UHelpWindow::onSearchTextChanged);
     toolbar->addWidget(m_searchEdit);
     
     updateNavigationButtons();
@@ -123,7 +268,7 @@ void UHelpWindow::setupToolbar()
 
 void UHelpWindow::showHelp(const QString& topic)
 {
-    m_currentTopic = topic;
+    statusBar()->clearMessage();
     loadHelpContent(topic);
 }
 
@@ -143,6 +288,17 @@ void UHelpWindow::updateLanguageButtonText()
     if(m_languageButton)
     {
         QString currentLang = getCurrentLanguage();
+        const bool ru=currentLang=="ru";
+        m_homeButton->setText(ru?QStringLiteral("Начало"):QStringLiteral("Home"));
+        m_backButton->setText(ru?QStringLiteral("Назад"):QStringLiteral("Back"));
+        m_forwardButton->setText(ru?QStringLiteral("Вперёд"):QStringLiteral("Forward"));
+        m_homeButton->setToolTip(ru?QStringLiteral("Оглавление руководства"):QStringLiteral("Contents"));
+        m_backButton->setToolTip(ru?QStringLiteral("Предыдущая страница"):QStringLiteral("Previous page"));
+        m_forwardButton->setToolTip(ru?QStringLiteral("Следующая страница"):QStringLiteral("Next page"));
+        if(m_searchEdit){
+            m_searchEdit->setPlaceholderText(ru?QStringLiteral("Поиск  Ctrl+F"):QStringLiteral("Search  Ctrl+F"));
+            m_searchEdit->setToolTip(ru?QStringLiteral("Поиск по тексту всех разделов"):QStringLiteral("Search all sections"));
+        }
         if(currentLang == "ru")
         {
             m_languageButton->setText("EN");
@@ -166,6 +322,8 @@ void UHelpWindow::onLanguageChanged()
 QString UHelpWindow::getHelpPath() const
 {
     QString helpPath;
+    const auto testDir=qApp->property("localManualRoot").toString();
+    if(!testDir.isEmpty())return testDir;
     
     // Primary: use work directory from application (relative path from work dir)
     // Work directory is typically Bin/Platform/Linux, so ../../Help gives Bin/Help
@@ -304,53 +462,27 @@ void UHelpWindow::loadHelpContent(const QString& topic)
 {
     QString lang = getCurrentLanguage();
     QString helpPath = getHelpPath();
-    QString fileName = topic.isEmpty() ? "index.html" : topic;
-    
-    // Ensure topic doesn't contain path separators for security
-    fileName = QFileInfo(fileName).fileName();
-    
-    // Store current topic for language switching (always store, even if empty means index.html)
-    m_currentTopic = fileName;
-    
-    QString filePath = helpPath + "/" + lang + "/" + fileName;
-    
-    if(QFile::exists(filePath))
-    {
-        QFile file(filePath);
-        if(file.open(QIODevice::ReadOnly | QIODevice::Text))
-        {
-            // Set base URL for resolving relative links BEFORE loading content
-            QDir helpDir(helpPath);
-            QDir langDir(helpDir.absoluteFilePath(lang));
-            QUrl baseUrl = QUrl::fromLocalFile(langDir.absolutePath() + "/");
-            m_textBrowser->document()->setBaseUrl(baseUrl);
-            
-            // Load content
-            QString content = QString::fromUtf8(file.readAll());
-            m_textBrowser->setHtml(content);
-            
-            // Update language button text after loading content
-            updateLanguageButtonText();
-        }
-        else
-        {
-            m_textBrowser->setHtml(tr("<h1>Error</h1><p>Could not open help file: %1</p>").arg(filePath));
-        }
+    QDir dir(QDir(helpPath).filePath(lang));
+    const auto hash=topic.indexOf('#');
+    QString name=QFileInfo(topic.section('#',0,0)).fileName();
+    if(name.isEmpty())name="index.html";
+    QFileInfo file(dir.filePath(name));
+    if(!file.isFile() || file.suffix()!="html" || file.canonicalPath()!=dir.canonicalPath()){
+        statusBar()->showMessage(tr("Topic unavailable • ")+topic,8000);
+        if(name!="index.html"){loadHelpContent("index.html");return;}
+        m_textBrowser->setPlainText(tr("Help not found • ")+file.absoluteFilePath());
+        return;
     }
-    else
-    {
-        QString errorMsg = tr(
-            "<h1>Help not found</h1>"
-            "<p>Help file not found: %1</p>"
-            "<p>Please ensure help files are installed in: %2</p>"
-        ).arg(filePath, helpPath);
-        m_textBrowser->setHtml(errorMsg);
-    }
+    QUrl address=QUrl::fromLocalFile(file.absoluteFilePath());
+    if(hash>=0)address.setFragment(topic.mid(hash+1));
+    m_textBrowser->setSource(address);
+    if(address.hasFragment())m_textBrowser->scrollToAnchor(address.fragment());
+    updateLanguageButtonText();
 }
 
 void UHelpWindow::onHomeClicked()
 {
-    showHelp();
+    showHelp(property("homeTopic").toString());
 }
 
 void UHelpWindow::onBackClicked()
@@ -365,143 +497,89 @@ void UHelpWindow::onForwardClicked()
 
 void UHelpWindow::onSearchTextChanged(const QString& text)
 {
-    // Placeholder for future search implementation
-    Q_UNUSED(text);
+    const auto query=text.trimmed();
+    auto* finder=m_searchEdit->completer();
+    auto* list=qobject_cast<QStringListModel*>(finder->model());
+    if(query.isEmpty()){list->setStringList({});statusBar()->clearMessage();return;}
+    m_searchEdit->setProperty("query",query);
+    const auto lang=getCurrentLanguage();
+    const auto key=QString("manualIndex_")+lang;
+    auto index=m_searchEdit->property(key.toLatin1().constData()).toMap();
+    if(index.isEmpty()){
+        QDir dir(getHelpPath()+"/"+lang);
+        for(auto name:dir.entryList({"*.html"},QDir::Files|QDir::NoSymLinks)){
+            QFile file(dir.filePath(name));
+            if(!file.open(QFile::ReadOnly))continue;
+            QTextDocument doc;
+            doc.setHtml(QString::fromUtf8(file.readAll()));
+            auto title=doc.metaInformation(QTextDocument::DocumentTitle);
+            index.insert(title+"  ·  "+name,doc.toPlainText().simplified());
+        }
+        m_searchEdit->setProperty(key.toLatin1().constData(),index);
+    }
+    QStringList matches;
+    for(auto it=index.cbegin();it!=index.cend();++it){
+        if(it.key().contains(query,Qt::CaseInsensitive))matches.prepend(it.key());
+        else if(it.value().toString().contains(query,Qt::CaseInsensitive))matches.append(it.key());
+    }
+    list->setStringList(matches);
+    finder->setCompletionPrefix({});
+    finder->popup()->setMinimumWidth(qMin(520,width()-30));
+    if(!matches.isEmpty())finder->complete();
+    else finder->popup()->hide();
+    statusBar()->showMessage((lang=="ru"?QStringLiteral("Найдено страниц • "):QStringLiteral("Matching pages • "))+QString::number(matches.size()),4000);
 }
 
 void UHelpWindow::onLinkClicked(const QUrl& url)
 {
-    // Handle external URLs
-    if(url.scheme() == "http" || url.scheme() == "https")
-    {
-        QDesktopServices::openUrl(url);
-        return;
+    if(url.scheme()=="http" || url.scheme()=="https"){QDesktopServices::openUrl(url);return;}
+    if(!url.isLocalFile() && !url.isRelative())return;
+    if(url.isLocalFile() && url.path().endsWith(".png")){
+        const QFileInfo file(url.toLocalFile());
+        const auto dir=QDir(getHelpPath()+"/"+getCurrentLanguage()).canonicalPath();
+        if(dir.isEmpty() || !file.canonicalFilePath().startsWith(dir+"/"))return;
+        const QPixmap picture(file.absoluteFilePath());
+        if(picture.isNull())return;
+        auto* dialog=new QDialog(this);
+        dialog->setObjectName("manualPicture");
+        dialog->setWindowTitle(m_textBrowser->documentTitle());
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        auto* area=new QScrollArea;
+        auto* label=new QLabel;
+        area->setWidget(label);
+        area->setAlignment(Qt::AlignCenter);
+        auto* layout=new QVBoxLayout(dialog);
+        auto* controls=new QHBoxLayout;
+        auto* fit=new QPushButton(getCurrentLanguage()=="ru"?"Вписать":"Fit");
+        auto* normal=new QPushButton("100%");
+        auto* smaller=new QPushButton("−");
+        auto* larger=new QPushButton("+");
+        auto* percent=new QLabel;
+        for(auto* button:{fit,normal,smaller,larger})controls->addWidget(button);
+        controls->addWidget(percent);controls->addStretch();
+        layout->addLayout(controls);layout->addWidget(area);
+        auto zoom=[area,picture,label,percent](double factor){
+            factor=qBound(0.05,factor,2.0);
+            auto scaled=picture.scaledToWidth(qMax(1,qRound(picture.width()*factor)),Qt::SmoothTransformation);
+            scaled.setDevicePixelRatio(area->devicePixelRatioF());
+            label->setPixmap(scaled);label->adjustSize();
+            percent->setText(QString::number(qRound(factor*100))+"%");
+            label->setProperty("zoom",factor);
+        };
+        auto fitImage=[area,picture,zoom]{
+            const auto room=area->viewport()->size()-QSize(4,4);
+            zoom(qMin(1.,area->devicePixelRatioF()*qMin(double(room.width())/picture.width(),double(room.height())/picture.height())));
+        };
+        connect(fit,&QPushButton::clicked,dialog,fitImage);
+        connect(normal,&QPushButton::clicked,dialog,[zoom]{zoom(1);});
+        connect(smaller,&QPushButton::clicked,dialog,[zoom,label]{zoom(label->property("zoom").toDouble()/1.25);});
+        connect(larger,&QPushButton::clicked,dialog,[zoom,label]{zoom(label->property("zoom").toDouble()*1.25);});
+        QTimer::singleShot(0,dialog,fitImage);
+        dialog->resize((picture.size()+QSize(46,46)).boundedTo(QGuiApplication::primaryScreen()->availableSize()*0.9));
+        dialog->show();return;
     }
-    
-    QString helpPath = getHelpPath();
-    QString lang = getCurrentLanguage();
-    QString langPath = helpPath + "/" + lang;
-    
-    QString fileName;
-    QString localPath;
-    
-    // Try to get local file path
-    if(url.isLocalFile())
-    {
-        localPath = url.toLocalFile();
-    }
-    else
-    {
-        // For relative links, QTextBrowser might resolve them to file:// URLs
-        // Try to extract path from URL
-        QString path = url.path();
-        if(!path.isEmpty())
-        {
-            // Remove leading slash
-            while(path.startsWith("/"))
-            {
-                path = path.mid(1);
-            }
-            
-            // Check if this looks like a relative path (just filename)
-            if(path.contains("/") == false && path.endsWith(".html"))
-            {
-                // It's a simple filename, use it directly
-                fileName = path.split("#").first(); // Remove anchor
-                QFileInfo fileInfo(fileName);
-                fileName = fileInfo.fileName();
-                if(!fileName.isEmpty())
-                {
-                    loadHelpContent(fileName);
-                    return;
-                }
-            }
-            
-            // Try to construct full path
-            QDir langDir(langPath);
-            QString fullPath = langDir.absoluteFilePath(path.split("#").first());
-            if(QFile::exists(fullPath))
-            {
-                localPath = fullPath;
-            }
-        }
-    }
-    
-    // If we have a local path, check if it's in our help directory
-    if(!localPath.isEmpty())
-    {
-        // Check if it's a help file in the current language directory
-        if(localPath.startsWith(langPath))
-        {
-            // Extract relative path from language directory
-            QDir langDir(langPath);
-            QString relativePath = langDir.relativeFilePath(localPath);
-            // Extract just the filename
-            QFileInfo fileInfo(relativePath);
-            fileName = fileInfo.fileName();
-            if(!fileName.isEmpty())
-            {
-                loadHelpContent(fileName);
-                return;
-            }
-        }
-        else if(localPath.startsWith(helpPath))
-        {
-            // Help file but in different language or styles directory
-            // Try to extract filename and load in current language
-            QFileInfo fileInfo(localPath);
-            fileName = fileInfo.fileName();
-            if(!fileName.isEmpty())
-            {
-                loadHelpContent(fileName);
-                return;
-            }
-        }
-        else
-        {
-            // External file - open in default application
-            QDesktopServices::openUrl(url);
-            return;
-        }
-    }
-    
-    // Try to extract filename from URL path (for relative links)
-    QString path = url.path();
-    if(path.isEmpty())
-    {
-        path = url.toString();
-        // Remove scheme if present
-        if(path.contains("://"))
-        {
-            int schemeEnd = path.indexOf("://") + 3;
-            path = path.mid(schemeEnd);
-        }
-    }
-    
-    // Remove leading slash
-    while(path.startsWith("/"))
-    {
-        path = path.mid(1);
-    }
-    
-    // Extract filename (handle anchors like "file.html#section")
-    if(!path.isEmpty())
-    {
-        fileName = path.split("#").first();
-        // Remove any directory components, keep only filename
-        QFileInfo fileInfo(fileName);
-        fileName = fileInfo.fileName();
-        
-        // If it's an HTML file, load it
-        if(!fileName.isEmpty() && fileName.endsWith(".html"))
-        {
-            loadHelpContent(fileName);
-            return;
-        }
-    }
-    
-    // Last resort: let QTextBrowser try to handle it (for anchors, etc.)
-    m_textBrowser->setSource(url);
+    const auto path=url.path().isEmpty()?m_currentTopic.section('#',0,0):url.fileName();
+    loadHelpContent(path+(url.hasFragment()?"#"+url.fragment():QString{}));
 }
 
 void UHelpWindow::updateNavigationButtons()

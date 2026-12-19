@@ -1,3 +1,9 @@
+#include <QGraphicsLayout>
+#include <cmath>
+#include <QToolTip>
+#include <QHelpEvent>
+#include <QScopeGuard>
+#include <QLegend>
 #include "UWatchChart.h"
 #include <QSaveFile>
 #include "ui_UWatchChart.h"
@@ -128,6 +134,8 @@ UWatchChart::UWatchChart(QWidget *parent) :
     // Применяем стили темы к графику
     applyTheme();
 
+    for(auto* axis:{axisX,axisY})
+        connect(axis,&QValueAxis::rangeChanged,this,[this]{adaptTicks();});
     fixInitialAxesState();
 }
 
@@ -180,8 +188,9 @@ void UWatchChart::applyTheme()
 void UWatchChart::setChartTitle(QString title)
 {
     m_chartTitle = title;
-    if (m_titleVisible)
+    if (m_titleVisible && !m_denseChrome)
         chart->setTitle(m_chartTitle);
+    update();
 }
 
 void UWatchChart::setChartIndex(int index)
@@ -192,6 +201,7 @@ void UWatchChart::setChartIndex(int index)
 void UWatchChart::setSerieName(int serieIndex, QString name)
 {
     series[serieIndex]->setName(name);
+    update();
 }
 
 void UWatchChart::setSerieColor(int serieIndex, int colorIndex)
@@ -205,6 +215,7 @@ void UWatchChart::setSerieColor(int serieIndex, int colorIndex)
     if (pen.widthF() < 1.0)
         pen.setWidth(2);
     series[serieIndex]->setPen(pen);
+    update();
 }
 
 int UWatchChart::suggestAutoColorIndex(int serieIndex) const
@@ -234,6 +245,7 @@ void UWatchChart::setSerieLineType(int serieIndex, Qt::PenStyle lineType)
     QPen pen = series[serieIndex]->pen();
     pen.setStyle(lineType);
       series[serieIndex]->setPen(pen);
+    update();
 }
 
 void UWatchChart::setSerieWidth(int serieIndex, int width)
@@ -241,6 +253,7 @@ void UWatchChart::setSerieWidth(int serieIndex, int width)
     QPen pen = series[serieIndex]->pen();
     pen.setWidth(width);
     series[serieIndex]->setPen(pen);
+    update();
 }
 
 void UWatchChart::setSerieStyle(int serieIndex, QColor color, int width, Qt::PenStyle lineType)
@@ -250,6 +263,7 @@ void UWatchChart::setSerieStyle(int serieIndex, QColor color, int width, Qt::Pen
     pen.setWidth(width);
     pen.setStyle(lineType);
     series[serieIndex]->setPen(pen);
+    update();
 }
 
 void UWatchChart::setSerieYshift(int serieIndex, double y_shift)
@@ -270,6 +284,7 @@ void UWatchChart::setSerieEnabled(int serieIndex, bool enabled)
     if (serieIndex < 0 || serieIndex >= series.size() || !series[serieIndex])
         return;
     series[serieIndex]->setVisible(enabled);
+    update();
     emit UpdateTabGuiSignal(false);
 }
 
@@ -343,14 +358,41 @@ void UWatchChart::setPanelVisible(bool visible)
 void UWatchChart::setDenseChrome(bool dense)
 {
     m_denseChrome = dense;
-    if (modeBar)
-        modeBar->setVisible(!dense);
-    if (chart)
-    {
-        const int m = dense ? 4 : 10;
-        chart->setMargins(QMargins(m, dense ? 2 : 8, m, m));
-        if (chart->legend())
-            chart->legend()->setVisible(m_legendVisible);
+    modeBar->setVisible(!dense);
+    chart->layout()->setContentsMargins(0,0,0,0);
+    const int m=dense?1:6;
+    chart->setMargins(QMargins(m,m,m,m));
+    chart->setBackgroundRoundness(0);
+    chart->setTitle(!dense && m_titleVisible?m_chartTitle:QString());
+    chart->legend()->setVisible(!dense && m_legendVisible);
+    chart->legend()->setShowToolTips(true);
+    int top=dense && (m_titleVisible || m_legendVisible)?fontMetrics().height()+4:3;
+    setProperty("uiOwnMetrics",true);
+    verticalLayout->setContentsMargins(3,top,3,3);
+    adaptTicks();
+    update();
+}
+
+void UWatchChart::resizeEvent(QResizeEvent* e)
+{
+    QWidget::resizeEvent(e);
+    adaptTicks();
+}
+
+void UWatchChart::adaptTicks()
+{
+    if(!axisX || !axisY)return;
+    const int dx=qMax(64,fontMetrics().horizontalAdvance("-0.000e+00")+8);
+    const int x=qBound(2,(width()-90)/dx+1,9);
+    const int y=qBound(2,(height()-90)/(fontMetrics().height()+9)+1,5);
+    if(axisX->tickCount()!=x)axisX->setTickCount(x);
+    if(axisY->tickCount()!=y)axisY->setTickCount(y);
+    for(auto* axis:{axisX,axisY}){
+        const auto step=(axis->max()-axis->min())/qMax(1,axis->tickCount()-1);
+        const auto scale=qMax(qAbs(axis->max()),qAbs(axis->min()));
+        const int precision=step>0 && scale>step?qBound(5,int(std::ceil(std::log10(scale)-std::log10(step)))+2,15):5;
+        auto format=QString("%.%1g").arg(precision);
+        if(axis->labelFormat()!=format)axis->setLabelFormat(format);
     }
 }
 
@@ -906,20 +948,46 @@ void UWatchChart::setSelected(bool selected)
     update();
 }
 
+bool UWatchChart::event(QEvent* event)
+{
+    if(event->type()==QEvent::ToolTip && m_denseChrome){
+        auto* help=static_cast<QHelpEvent*>(event);
+        QStringList names;
+        if(m_titleVisible)names<<m_chartTitle;
+        if(m_legendVisible)for(auto* s:chart->series())names<<s->name();
+        QToolTip::showText(help->globalPos(),names.join("\n").toHtmlEscaped().replace("\n","<br>"),this);
+        return true;
+    }
+    return QWidget::event(event);
+}
+
 void UWatchChart::paintEvent(QPaintEvent* event)
 {
     QWidget::paintEvent(event);
 
-    if (m_denseChrome && m_titleVisible && chart && !chart->title().isEmpty())
-    {
-        QPainter painter(this);
-        painter.setPen(palette().color(QPalette::WindowText));
-        QFont f = painter.font();
-        f.setPointSize(qMax(7, f.pointSize() - 1));
-        f.setBold(true);
-        painter.setFont(f);
-        const QRect headerRect(6, 2, width() - 12, 16);
-        painter.drawText(headerRect, Qt::AlignLeft | Qt::AlignVCenter, chart->title());
+    if(m_denseChrome && (m_titleVisible || m_legendVisible)) {
+        QPainter p(this);
+        const auto fm=fontMetrics();
+        const auto list=chart->series();
+        int remaining=width()-12, x=6;
+        int n=(m_titleVisible?1:0)+(m_legendVisible?list.size():0);
+        auto draw=[&](QString name,QColor color){
+            if(remaining<=0 || n<=0)return;
+            int share=remaining/n--;
+            if(color.isValid()){
+                p.fillRect(x,4+fm.height()/2-2,9,4,color);
+                x+=12;remaining-=12;share-=12;
+            }
+            const auto text=fm.elidedText(name,Qt::ElideRight,qMax(0,share-6));
+            p.setPen(palette().color(QPalette::WindowText));
+            p.drawText(x,2+fm.ascent(),text);
+            int used=fm.horizontalAdvance(text)+6;
+            x+=used;remaining-=used;
+        };
+        if(m_titleVisible)draw(m_chartTitle,QColor());
+        if(m_legendVisible)for(auto* s:list)
+            if(auto* xy=qobject_cast<QXYSeries*>(s))
+                draw(xy->name(),xy->isVisible()?xy->color():palette().color(QPalette::Disabled,QPalette::Text));
     }
 
     const bool multiChart = WatchTab && WatchTab->countGraphs() > 1;
@@ -1002,6 +1070,21 @@ bool UWatchChart::renderImage(QIODevice& output, const QString& suffix) const
 {
     if (!chartView)
         return false;
+    const bool labels=axisX->labelsVisible(),title=axisX->isTitleVisible();
+    const auto oldTitle=chart->title();
+    const bool legend=chart->legend()->isVisible();
+    const auto original=chartView->size();
+    auto restore=qScopeGuard([&]{
+        chart->setTitle(oldTitle);chart->legend()->setVisible(legend);
+        axisX->setLabelsVisible(labels);axisX->setTitleVisible(title);
+        chartView->resize(original);
+        chart->layout()->activate();
+    });
+    chartView->resize(original.expandedTo(QSize(900,540)));
+    chart->setTitle(m_titleVisible?m_chartTitle:QString());
+    chart->legend()->setVisible(m_legendVisible);
+    axisX->setLabelsVisible(true);axisX->setTitleVisible(true);
+    chart->layout()->activate();
     if (suffix == QLatin1String("svg"))
     {
         QSvgGenerator generator;
@@ -1078,7 +1161,7 @@ void UWatchChart::setLegendVisible(bool visible)
 {
     m_legendVisible = visible;
     if (chart && chart->legend())
-        chart->legend()->setVisible(visible);
+        setDenseChrome(m_denseChrome);
 }
 
 bool UWatchChart::isTitleVisible() const
@@ -1090,7 +1173,7 @@ void UWatchChart::setTitleVisible(bool visible)
 {
     m_titleVisible = visible;
     if (chart)
-        chart->setTitle(visible ? m_chartTitle : QString());
+        setDenseChrome(m_denseChrome);
 }
 
 void UWatchChart::setInteractionTrackLatest(bool track)
@@ -1265,6 +1348,8 @@ void UWatchChart::applyPlotPanelMeta(const NMSDK::Plot::PlotPanel& panel)
         setInteractionPan(false);
     if (actTrack)
         actTrack->setChecked(panel.trackLatest || panel.interaction == NMSDK::Plot::InteractionMode::TrackLatest);
+    for(auto* axis:{axisX,axisY})
+        connect(axis,&QValueAxis::rangeChanged,this,[this]{adaptTicks();});
     fixInitialAxesState();
 }
 
