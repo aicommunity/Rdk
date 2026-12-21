@@ -446,7 +446,10 @@ void ExperimentCatalogWidget::buildBrowser(QVBoxLayout* l,QSettings& prefs,const
     c.favourite->setSizePolicy(QSizePolicy::Minimum,QSizePolicy::Fixed);
     choice->parentWidget()->setMinimumWidth(qMax(c.explore->sizeHint().width(),c.favourite->sizeHint().width()));
     split->addWidget(left);split->addWidget(rightPane);l->addWidget(split,1);
-    connect(c.history,&QListWidget::itemActivated,this,[this](auto item){guard([&]{launcher->openStudy(item->data(Qt::UserRole).toString());});});
+    connect(c.history,&QListWidget::itemActivated,this,[this](auto item){
+        const auto path=item?item->data(Qt::UserRole).toString():QString();
+        if(!path.isEmpty() && (item->flags()&Qt::ItemIsEnabled))guard([&]{launcher->openStudy(path);});
+    });
     connect(c.list,&QListWidget::currentRowChanged,this,[this]{selectPaper();});
     connect(c.list,&QListWidget::itemActivated,this,[this]{if(this->kind->currentIndex()==Papers)this->experiments->setFocus();else guard([this]{openEntry();});});
     connect(c.configs,&QTableWidget::currentCellChanged,this,[this]{preview();});
@@ -454,7 +457,24 @@ void ExperimentCatalogWidget::buildBrowser(QVBoxLayout* l,QSettings& prefs,const
     for(auto table:{c.experiments,c.configs})connect(table,&QTableWidget::cellActivated,this,[this]{guard([this]{openEntry();});});
     connect(c.variant,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{preview();});
     connect(c.search,&QLineEdit::textChanged,this,[this]{refreshCatalog();});
-    connect(c.search,&QLineEdit::returnPressed,this,[this]{guard([this]{openEntry();});});
+    connect(c.search,&QLineEdit::returnPressed,this,[this]{
+        if(this->kind->currentIndex()==History){
+            auto* item=this->history->currentItem();
+            if(!item || item->isHidden() || !(item->flags()&Qt::ItemIsEnabled)){
+                item=nullptr;
+                for(int i=0;i<this->history->count();++i){
+                    auto* cand=this->history->item(i);
+                    if(!cand->isHidden() && (cand->flags()&Qt::ItemIsEnabled)){item=cand;break;}
+                }
+            }
+            if(item){
+                const auto path=item->data(Qt::UserRole).toString();
+                if(!path.isEmpty())guard([&]{launcher->openStudy(path);});
+            }
+            return;
+        }
+        guard([this]{openEntry();});
+    });
     connect(c.filter,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{refreshCatalog();});
     connect(c.kind,&QTabBar::currentChanged,this,[this]{
         auto& c=*this;
@@ -472,7 +492,8 @@ void ExperimentCatalogWidget::buildBrowser(QVBoxLayout* l,QSettings& prefs,const
 
     c.filter->addItems(strings(data["sections"]));
     connect(split,&QSplitter::splitterMoved,this,[this]{
-        settings->setValue(kind->currentIndex()>=Configs?"layout/configs":"layout/papers",split->saveState());
+        if(kind->currentIndex()!=History)
+            settings->setValue(kind->currentIndex()>=Configs?"layout/configs":"layout/papers",split->saveState());
     });
     connect(papers,&QSplitter::splitterMoved,this,[this]{settings->setValue("layout/abstract",papers->saveState());});
     if(!split->restoreState(settings->value("layout/papers").toByteArray()))split->setSizes({420,670});
