@@ -1,5 +1,6 @@
 #include "ExperimentCatalog.h"
 #include <algorithm>
+#include <cmath>
 namespace NMSDK::experiments {
 ArchiveKind archiveKind(const QJsonObject& o){
     if(o["schema"]=="pulse.experiment/1")return ArchiveKind::Training;
@@ -75,6 +76,27 @@ public:
     }
 };
 
+QIcon starIcon(bool filled,const QPalette& pal){
+    QIcon icon;
+    const QColor stroke=filled?QColor("#d48a10"):pal.color(QPalette::ButtonText);
+    const QColor fill=filled?QColor("#e8a825"):Qt::transparent;
+    for(int px:{16,32}){
+        QPixmap pm(px,px);pm.fill(Qt::transparent);
+        QPainter p(&pm);p.setRenderHint(QPainter::Antialiasing);
+        QPolygonF star;
+        const double cx=px*.5,cy=px*.5,rOut=px*.42,rIn=px*.19;
+        for(int i=0;i<10;++i){
+            const double angle=-3.14159265358979323846/2.+i*3.14159265358979323846/5.;
+            const double r=(i%2)?rIn:rOut;
+            star<<QPointF(cx+r*std::cos(angle),cy+r*std::sin(angle));
+        }
+        p.setPen(QPen(stroke,px/12.,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+        p.setBrush(fill);p.drawPolygon(star);
+        icon.addPixmap(pm);
+    }
+    return icon;
+}
+
 class CatalogCommand final : public QPushButton {
     const QString original;
 public:
@@ -82,10 +104,14 @@ public:
     QSize sizeHint()const override{
         auto size=QPushButton::sizeHint();
         int caption=fontMetrics().horizontalAdvance(original);
-        if(objectName()=="favourite")
+        if(objectName()=="favourite"){
             caption=qMax(caption,fontMetrics().horizontalAdvance(original.endsWith("Favourite")?
-                QString::fromUtf8("☆ Favourite"):QString::fromUtf8("☆ В избранное")));
-        return size.expandedTo(QSize(caption+26,fontMetrics().height()+10));
+                QString::fromUtf8("Favourite"):QString::fromUtf8("В избранное")));
+            caption=qMax(caption,fontMetrics().horizontalAdvance(original.endsWith("Favourite")?
+                QString::fromUtf8("In favourites"):QString::fromUtf8("В избранном")));
+        }
+        int iconPad=icon().isNull()?0:(iconSize().width()+6);
+        return size.expandedTo(QSize(caption+26+iconPad,fontMetrics().height()+10));
     }
     QSize minimumSizeHint()const override{return sizeHint();}
 };
@@ -96,7 +122,17 @@ QPushButton* ExperimentCatalogWidget::button(QLayout* l,QString title,std::funct
     connect(b,&QPushButton::clicked,this,[this,f]{guard(f);});l->addWidget(b);return b;
 }
 namespace {
-enum CatalogPage { Papers, Topics, Configs, Favourites };
+enum CatalogPage { Papers, Topics, Configs, Favourites, History };
+bool isSeriesVariant(const QJsonObject& config){
+    const auto n=config["name"].toString();
+    static const QSet<QString> exemplars{
+        "Equal-22-A","Equal-22-B","Equal-22-C","Mixed-22-A","Audit-22-A","RC-22-2",
+        "learner-22","trainer-22","replay-stage-06"};
+    if(exemplars.contains(n))return false;
+    static const QRegularExpression trainSeries("^(Equal|Mixed|Audit|RC|learner|trainer|replay-stage|replay-lag)-");
+    static const QRegularExpression labSeries("_ver\\d+|_II_|_short_dx|_NSPNeuronBio2|_CSNM_N");
+    return trainSeries.match(n).hasMatch() || labSeries.match(n).hasMatch();
+}
 QString esc(const QJsonObject& o,const char* key){return o[key].toString().toHtmlEscaped();}
 QStringList strings(QJsonValue v){return v.toVariant().toStringList();}
 QString link(const QString& url,const QString& caption){
@@ -212,7 +248,16 @@ public:
         style.text.clear();
         p->save();p->setClipRect(opt.rect);
         host->style()->drawControl(QStyle::CE_ItemViewItem,&style,p,host);
-        p->setPen(style.palette.color(style.state&QStyle::State_Selected?QPalette::HighlightedText:QPalette::Text));
+        QColor penColor=style.palette.color(style.state&QStyle::State_Selected?QPalette::HighlightedText:QPalette::Text);
+        if(table && idx.column()==2 && !(style.state&QStyle::State_Selected) && table->columnCount()==3){
+            const auto t=idx.data().toString();
+            const bool dark=style.palette.base().color().lightness()<128;
+            if(t.contains("Табл.")||t.contains("Рис.")||t.contains("Table")||t.contains("Fig."))
+                penColor=dark?QColor("#7dd4c8"):QColor("#0a6d6b");
+            else if(t.contains("Связан")||t.contains("Контекст")||t.contains("мотивам")||t.contains("Related")||t.contains("Context"))
+                penColor=dark?QColor("#9aa8b8"):QColor("#5b6b7c");
+        }
+        p->setPen(penColor);
         content(p,idx,opt);p->restore();
     }
 };
@@ -282,7 +327,7 @@ void ExperimentCatalogWidget::buildBrowser(QVBoxLayout* l,QSettings& prefs,const
     c.recentButton=nullptr;
     c.kind=new QTabBar;
     c.kind->setUsesScrollButtons(true);c.kind->setExpanding(false);c.kind->setDrawBase(false);
-    for(auto label:{textFor("Статьи","Articles"),textFor("Темы","Topics"),textFor("Конфигурации","Configurations"),textFor("Избранное","Favourites")})c.kind->addTab(label);
+    for(auto label:{textFor("Статьи","Articles"),textFor("Темы","Topics"),textFor("Конфигурации","Configurations"),textFor("Избранное","Favourites"),textFor("Мои исследования","My research")})c.kind->addTab(label);
     c.kind->setAccessibleName(textFor("Раздел каталога","Catalogue page"));
     c.filter=combo({textFor("Все разделы","All topics")});
     c.filter->setMinimumWidth(fontMetrics().horizontalAdvance(textFor("Все разделы","All topics"))+42);
@@ -309,7 +354,14 @@ void ExperimentCatalogWidget::buildBrowser(QVBoxLayout* l,QSettings& prefs,const
     find->addWidget(c.search,3);
     split=new QSplitter;split->setChildrenCollapsible(false);
     auto left=new QWidget;auto ll=new QVBoxLayout(left);ll->setContentsMargins(0,0,0,0);
-    c.heading=new QLabel;c.heading->setTextFormat(Qt::PlainText);ll->addWidget(c.heading);
+    auto headRow=line(ll);
+    c.heading=new QLabel;c.heading->setTextFormat(Qt::PlainText);headRow->addWidget(c.heading,1);
+    c.showAllVariants=new QCheckBox(textFor("Все серии","All series"));
+    c.showAllVariants->setObjectName("showAllVariants");
+    c.showAllVariants->setToolTip(textFor("Показать все технические серии и архивные варианты каталога","Show all technical series and archived variants"));
+    c.showAllVariants->hide();
+    connect(c.showAllVariants,&QCheckBox::toggled,this,[this]{refreshCatalog();});
+    headRow->addWidget(c.showAllVariants);
     c.list=new QListWidget;c.list->setItemDelegate(new CatalogueText(c.list));
     c.list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     c.list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
@@ -344,6 +396,17 @@ void ExperimentCatalogWidget::buildBrowser(QVBoxLayout* l,QSettings& prefs,const
         c.configs->setColumnWidth(1,fontMetrics().horizontalAdvance(QString(26,'0'))+22);
     }
     ll->addWidget(c.configs,1);
+    c.historyPane=new QWidget;auto hl=new QVBoxLayout(c.historyPane);hl->setContentsMargins(0,0,0,0);
+    c.history=new ExperimentHistoryWidget;c.history->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    hl->addWidget(c.history,1);
+    auto openHist=button(hl,textFor("Открыть выбранное исследование","Open selected study"),[this]{
+        if(auto* item=this->history->currentItem()){
+            if(item->flags()&Qt::ItemIsEnabled)launcher->openStudy(item->data(Qt::UserRole).toString());
+        }
+    },"openSelectedStudy");
+    Q_UNUSED(openHist);
+    c.historyPane->hide();
+    ll->addWidget(c.historyPane,1);
     auto rightPane=new QWidget;auto rl=new QVBoxLayout(rightPane);rl->setContentsMargins(4,0,0,0);
     c.paperTitle=new QLabel(textFor("Эксперименты по статье","Experiments for this paper"));rl->addWidget(c.paperTitle);
     c.experiments=grid({"№",textFor("Эксперимент","Experiment"),textFor("В статье","In paper")});
@@ -374,15 +437,14 @@ void ExperimentCatalogWidget::buildBrowser(QVBoxLayout* l,QSettings& prefs,const
     auto choice=(new AdaptiveBar(rl))->row;
     c.explore=button(choice,textFor("Открыть эксперимент","Open experiment"),[this]{openEntry();},"explore");
     c.explore->setDefault(true);
-    c.favourite=button(choice,textFor("★ В избранном","★ Favourite"),[this]{
+    c.favourite=button(choice,textFor("В избранное","Favourite"),[this]{
         auto key=selectedName(*this);if(key.isEmpty())return;
         auto fav=favourites();if(!fav.removeAll(key))fav.append(key);
         settings->setValue("favorites",fav);if(this->kind->currentIndex()==Favourites)refreshCatalog();else preview();
     },"favourite");
+    c.favourite->setIcon(starIcon(false,palette()));
     c.favourite->setSizePolicy(QSizePolicy::Minimum,QSizePolicy::Fixed);
     choice->parentWidget()->setMinimumWidth(qMax(c.explore->sizeHint().width(),c.favourite->sizeHint().width()));
-    c.history=new ExperimentHistoryWidget;c.history->setMaximumHeight(fontMetrics().height()*6);rl->addWidget(c.history);
-    c.history->hide();
     split->addWidget(left);split->addWidget(rightPane);l->addWidget(split,1);
     connect(c.history,&QListWidget::itemActivated,this,[this](auto item){guard([&]{launcher->openStudy(item->data(Qt::UserRole).toString());});});
     connect(c.list,&QListWidget::currentRowChanged,this,[this]{selectPaper();});
@@ -396,9 +458,14 @@ void ExperimentCatalogWidget::buildBrowser(QVBoxLayout* l,QSettings& prefs,const
     connect(c.filter,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{refreshCatalog();});
     connect(c.kind,&QTabBar::currentChanged,this,[this]{
         auto& c=*this;
-        auto scope=c.kind->currentIndex()>=Configs?"layout/configs":"layout/papers";
-        if(!c.split->restoreState(settings->value(scope).toByteArray()))
-            c.split->setSizes(c.kind->currentIndex()>=Configs?QList<int>{modelFilter?760:610,485}:QList<int>{420,670});
+        const int idx=c.kind->currentIndex();
+        if(idx!=History)lastNonHistoryTab=idx;
+        if(c.recentButton){QSignalBlocker sb(c.recentButton);c.recentButton->setChecked(idx==History);}
+        if(idx!=History){
+            auto scope=idx>=Configs?"layout/configs":"layout/papers";
+            if(!c.split->restoreState(settings->value(scope).toByteArray()))
+                c.split->setSizes(idx>=Configs?QList<int>{modelFilter?760:610,485}:QList<int>{420,670});
+        }
         c.details->setCurrentIndex(0);refreshCatalog();
     });
     connect(c.details,&QTabWidget::currentChanged,this,[this]{preview();});
@@ -411,13 +478,26 @@ void ExperimentCatalogWidget::buildBrowser(QVBoxLayout* l,QSettings& prefs,const
     if(!split->restoreState(settings->value("layout/papers").toByteArray()))split->setSizes({420,670});
     papers->restoreState(settings->value("layout/abstract").toByteArray());refreshCatalog();
 }
+void ExperimentCatalogWidget::openHistoryTab(bool on){
+    if(on){
+        if(kind->currentIndex()!=History)lastNonHistoryTab=kind->currentIndex();
+        kind->setCurrentIndex(History);
+        if(history->count()){history->setCurrentRow(0);history->setFocus();}
+    }else if(kind->currentIndex()==History){
+        kind->setCurrentIndex(qBound(0,lastNonHistoryTab,int(Favourites)));
+    }
+}
 void ExperimentCatalogWidget::refreshCatalog(){
     auto& c=*this;
     const int mode=c.kind->currentIndex();
+    const bool isHistory=mode==History;
     QSignalBlocker listBlock(c.list),configBlock(c.configs);
     const auto old=currentItem(c.list)["id"].toString(), oldName=selectedName(c);
     c.list->clear();c.configs->setRowCount(0);
-    c.configs->setVisible(mode>=Configs);c.papers->setVisible(mode<Configs);
+    c.configs->setVisible(mode==Configs||mode==Favourites);
+    c.papers->setVisible(mode<Configs);
+    c.historyPane->setVisible(isHistory);
+    split->widget(1)->setVisible(!isHistory);
     c.metadata->setVisible(mode==Papers);
     c.paperTitle->setVisible(mode==Papers);c.experiments->setVisible(mode==Papers);
     c.variant->setVisible(mode<Configs);c.variantTitle->setVisible(mode<Configs);
@@ -427,8 +507,22 @@ void ExperimentCatalogWidget::refreshCatalog(){
     auto matches=[&](const QJsonObject& config){
         return !modelFilter || modelFilter->currentIndex()==0 || config["model"].toString()==modelFilter->currentText();
     };
+    int bulkHidden=0,totalConfigs=0;
+    if(isHistory){
+        c.showAllVariants->hide();
+        int visibleHistory=0;
+        for(int i=0;i<c.history->count();++i){
+            auto* item=c.history->item(i);
+            const bool show=query.isEmpty()||containsQuery(item->text()+" "+item->toolTip(),query);
+            item->setHidden(!show);
+            if(show && (item->flags()&Qt::ItemIsEnabled))++visibleHistory;
+        }
+        c.heading->setText(c.kind->tabText(mode)+"   ·   "+QString::number(visibleHistory));
+        return;
+    }
     int selected=-1;
     if(mode>=Configs){
+        const bool includeAll=mode==Favourites || !query.isEmpty() || c.showAllVariants->isChecked();
         for(auto v:c.data["projects"].toArray()){
             auto config=v.toObject();const auto key=config["name"].toString();
             if(!matches(config)||(mode==Favourites&&!fav.contains(key)))continue;
@@ -445,13 +539,18 @@ void ExperimentCatalogWidget::refreshCatalog(){
                 }
             }
             if(!group||!containsQuery(keywords,query))continue;
+            ++totalConfigs;
+            if(!includeAll && isSeriesVariant(config)){++bulkHidden;continue;}
             if(key==oldName)selected=c.configs->rowCount();
             QStringList record{indexed(config),config["title"].toString(),key};
             if(modelFilter)record<<config["model"].toString()<<config["actionTitle"].toString();
             row(c.configs,record);
         }
+        c.showAllVariants->setVisible(mode==Configs && (bulkHidden>0 || c.showAllVariants->isChecked()));
+        c.showAllVariants->setText(textFor("Все серии (%1)","All series (%1)").arg(totalConfigs));
         finishTable(c.configs,selected);
     }else{
+        c.showAllVariants->hide();
         const auto all=c.data["articles"].toArray();
         for(auto v:c.data[mode==Papers?"publications":"articles"].toArray()){
             auto obj=v.toObject();auto id=obj["id"].toString();
@@ -478,8 +577,10 @@ void ExperimentCatalogWidget::refreshCatalog(){
             auto label=obj["title"].toString();
             if(mode==Papers){
                 const auto authors=obj["authors"].toString().trimmed();
+                const auto venue=obj["issue"].toString().section(',',0,0).trimmed();
                 label+="\n";
                 if(!authors.isEmpty())label+=authors+"  ·  ";
+                else if(!venue.isEmpty())label+=venue+"  ·  ";
                 label+=QString::number(obj["year"].toInt());
             }
             auto item=new QListWidgetItem(label,c.list);
@@ -487,8 +588,10 @@ void ExperimentCatalogWidget::refreshCatalog(){
         }
         if(c.list->count())c.list->setCurrentRow(qMax(0,selected));
     }
-    const auto total=mode>=Configs?c.configs->rowCount():c.list->count();
-    c.heading->setText(c.kind->tabText(mode)+"   ·   "+QString::number(total));
+    const auto shown=mode>=Configs?c.configs->rowCount():c.list->count();
+    c.heading->setText(mode==Configs && bulkHidden>0
+        ? c.kind->tabText(mode)+"   ·   "+QString::number(shown)+" / "+QString::number(totalConfigs)
+        : c.kind->tabText(mode)+"   ·   "+QString::number(shown));
     if(mode<Configs)selectPaper();else preview();
 }
 void ExperimentCatalogWidget::selectPaper(){
@@ -537,7 +640,9 @@ void ExperimentCatalogWidget::preview(){
     auto& c=*this;auto key=selectedName(c);auto config=findCard(key);
     bool active=!config.isEmpty();
     c.explore->setEnabled(active);c.favourite->setEnabled(active);
-    c.favourite->setText(favourites().contains(key)?textFor("★ В избранном","★ Favourite"):textFor("☆ В избранное","☆ Favourite"));
+    const bool isFav=favourites().contains(key);
+    c.favourite->setIcon(starIcon(isFav,palette()));
+    c.favourite->setText(isFav?textFor("В избранном","In favourites"):textFor("В избранное","Favourite"));
     c.variant->setToolTip(c.variant->currentText());
     c.readme->clear();c.detail->clear();
     c.details->setTabEnabled(1,active);

@@ -5,7 +5,8 @@
 
 namespace NMSDK::experiments {
 namespace {
-QString chartSvg(const ComparisonPlot& plot,int width,int height,int fontSize){
+QString chartSvg(const ComparisonPlot& plot,int width,int height,int fontSize,
+                 QColor bg=QColor("#f6f9fc"),QColor ink=QColor("#263952"),QColor grid=QColor("#d3dde6")){
     const auto& series=plot.series;
     const auto& names=plot.names;
     width=qMax(width,320);height=qMax(height,88);
@@ -19,8 +20,8 @@ QString chartSvg(const ComparisonPlot& plot,int width,int height,int fontSize){
     if(!length)return {};
     if(hi==lo)hi=lo+1;
     auto s=QString("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 %1 %2' width='%1' height='%2'>"
-                   "<rect width='%1' height='%2' rx='4' fill='#f6f9fc'/><g font-family='sans-serif' font-size='%3' fill='#263952'>")
-                   .arg(width).arg(height).arg(fontSize);
+                   "<rect width='%1' height='%2' rx='4' fill='%4'/><g font-family='sans-serif' font-size='%3' fill='%5'>")
+                   .arg(width).arg(height).arg(fontSize).arg(bg.name(),ink.name());
     QFont font("sans-serif");font.setPixelSize(fontSize);
     QFontMetrics fm(font);
     auto label=[&](int x,int y,QString text){
@@ -31,7 +32,7 @@ QString chartSvg(const ComparisonPlot& plot,int width,int height,int fontSize){
     for(int i=0;i<=rows;++i){
         auto y=top+(bottom-top)*i/rows;
         label(4,y+fontSize/3,QString::number(hi-(hi-lo)*i/rows,'g',4));
-        s+=QString("<path stroke='#d3dde6' d='M%1 %2H%3'/>").arg(left).arg(y).arg(right);
+        s+=QString("<path stroke='%4' d='M%1 %2H%3'/>").arg(left).arg(y).arg(right).arg(grid.name());
     }
     auto x=[&](int i){return left+2.+(right-left-4.)*i/qMax(1,length-1);};
     const int ticks=qMax(2,(right-left)/(fm.horizontalAdvance(QString::number(length))+20));
@@ -39,7 +40,9 @@ QString chartSvg(const ComparisonPlot& plot,int width,int height,int fontSize){
         auto value=QString::number(i+1);
         label(int(x(i))-fm.horizontalAdvance(value)/2,height-5,value);
     }
-    QStringList colors{"#11669e","#bd5400","#008065","#8c44a6","#b2284f","#2b4453"};
+    const bool dark=bg.lightness()<128;
+    QStringList colors=dark?QStringList{"#56b4e9","#f09336","#4ec9a0","#c586d8","#f06b8b","#9db2c4"}:
+                            QStringList{"#11669e","#bd5400","#008065","#8c44a6","#b2284f","#2b4453"};
     for(int i=0;i<series.size();++i){
         QString path;
         bool start=true;
@@ -160,7 +163,10 @@ ExperimentComparisonWidget::ExperimentComparisonWidget(bool russian):ru(russian)
             ComparisonPlot plot;
             void paintEvent(QPaintEvent*) override {
                 QPainter painter(this);
-                QSvgRenderer graph(chartSvg(plot,width(),height(),fontMetrics().height()).toUtf8());
+                const auto bg=palette().base().color();
+                const auto ink=palette().text().color();
+                const auto grid=bg.lightness()<128?bg.lighter(145):QColor("#d3dde6");
+                QSvgRenderer graph(chartSvg(plot,width(),height(),fontMetrics().height(),bg,ink,grid).toUtf8());
                 graph.render(&painter,rect());
             }
         };
@@ -197,12 +203,19 @@ bool ExperimentComparisonWidget::eventFilter(QObject* obj,QEvent* ev){
     if(obj==chart && (ev->type()==QEvent::Resize || ev->type()==QEvent::Show))draw();
     return QWidget::eventFilter(obj,ev);
 }
+void ExperimentComparisonWidget::changeEvent(QEvent* ev){
+    QWidget::changeEvent(ev);
+    if(ev->type()==QEvent::PaletteChange || ev->type()==QEvent::StyleChange)draw();
+}
 void ExperimentComparisonWidget::draw(){
     int i=selector->currentIndex();
     if(i<0||i>=values.plots.size())return;
     auto dims=chart->size();
     if(dims.isEmpty())return;
-    QSvgRenderer svg(chartSvg(values.plots[i],dims.width(),dims.height(),chart->fontMetrics().height()).toUtf8());
+    const auto bg=palette().base().color();
+    const auto ink=palette().text().color();
+    const auto grid=bg.lightness()<128?bg.lighter(145):QColor("#d3dde6");
+    QSvgRenderer svg(chartSvg(values.plots[i],dims.width(),dims.height(),chart->fontMetrics().height(),bg,ink,grid).toUtf8());
     QPixmap pm(dims*devicePixelRatioF());pm.setDevicePixelRatio(devicePixelRatioF());pm.fill(Qt::transparent);
     QPainter painter(&pm);svg.render(&painter,QRectF(QPointF(),dims));painter.end();chart->setPixmap(pm);
 }
