@@ -5,20 +5,53 @@
 
 namespace NMSDK::experiments {
 namespace {
+struct ChartBox {
+    int left=0,right=0,top=0,bottom=0,length=0;
+    double lo=0,hi=1;
+    double xAt(int i) const {return left+2.+(right-left-4.)*i/qMax(1,length-1);}
+};
+ChartBox chartGeometry(const ComparisonPlot& plot,int width,int height,int fontSize){
+    ChartBox box;
+    width=qMax(width,320);height=qMax(height,88);
+    fontSize=qBound(12,fontSize,qMin(20,height/6));
+    box.lo=0;box.hi=0;
+    for(const auto& line:plot.series){
+        box.length=qMax(box.length,int(line.size()));
+        for(double y:line)if(std::isfinite(y)){box.lo=qMin(box.lo,y);box.hi=qMax(box.hi,y);}
+    }
+    if(box.hi==box.lo)box.hi=box.lo+1;
+    QFont font("sans-serif");font.setPixelSize(fontSize);
+    QFontMetrics fm(font);
+    box.top=2*fontSize+3;box.bottom=height-fontSize-11;
+    box.left=fm.horizontalAdvance("-0.0000")+15;
+    box.right=width-fm.horizontalAdvance(QString::number(qMax(1,box.length)))/2-8;
+    return box;
+}
+QString chartHoverTip(const ComparisonPlot& plot,QPoint pos,int width,int height,int fontSize,bool ru,bool inlineHint){
+    const auto g=chartGeometry(plot,width,height,fontSize);
+    if(!g.length || pos.x()<g.left-8 || pos.x()>g.right+8 || pos.y()<g.top-6 || pos.y()>g.bottom+6)return {};
+    const double frac=qBound(0.,(pos.x()-(g.left+2.))/qMax(1.,double(g.right-g.left-4)),1.);
+    const int idx=qBound(0,qRound(frac*qMax(0,g.length-1)),g.length-1);
+    QStringList lines{QString("#%1").arg(idx+1)};
+    for(int i=0;i<plot.series.size();++i){
+        if(idx<plot.series[i].size() && std::isfinite(plot.series[i][idx])){
+            const auto name=plot.names.value(i,QString("S%1").arg(i+1));
+            lines<<QString("%1: %2").arg(name,QString::number(plot.series[i][idx],'g',6));
+        }
+    }
+    if(inlineHint)lines<<(ru?"Щелчок — увеличить":"Click to enlarge");
+    return lines.join("\n");
+}
 QString chartSvg(const ComparisonPlot& plot,int width,int height,int fontSize,
                  QColor bg=QColor("#f6f9fc"),QColor ink=QColor("#263952"),QColor grid=QColor("#d3dde6")){
     const auto& series=plot.series;
     const auto& names=plot.names;
     width=qMax(width,320);height=qMax(height,88);
     fontSize=qBound(12,fontSize,qMin(20,height/6));
-    int length=0;
-    double lo=0,hi=0;
-    for(const auto& line:series){
-        length=qMax(length,int(line.size()));
-        for(double y:line)if(std::isfinite(y)){lo=qMin(lo,y);hi=qMax(hi,y);}
-    }
+    const auto g=chartGeometry(plot,width,height,fontSize);
+    const int length=g.length;
+    const double lo=g.lo,hi=g.hi;
     if(!length)return {};
-    if(hi==lo)hi=lo+1;
     auto s=QString("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 %1 %2' width='%1' height='%2'>"
                    "<rect width='%1' height='%2' rx='4' fill='%4'/><g font-family='sans-serif' font-size='%3' fill='%5'>")
                    .arg(width).arg(height).arg(fontSize).arg(bg.name(),ink.name());
@@ -26,15 +59,14 @@ QString chartSvg(const ComparisonPlot& plot,int width,int height,int fontSize,
     QFontMetrics fm(font);
     auto label=[&](int x,int y,QString text){
         s+=QString("<text x='%1' y='%2'>%3</text>").arg(x).arg(y).arg(text.toHtmlEscaped());};
-    const int top=2*fontSize+3,bottom=height-fontSize-11;
+    const int top=g.top,bottom=g.bottom,left=g.left,right=g.right;
     const int rows=bottom-top>=6*fontSize?4:2;
-    const int left=fm.horizontalAdvance("-0.0000")+15,right=width-fm.horizontalAdvance(QString::number(length))/2-8;
     for(int i=0;i<=rows;++i){
         auto y=top+(bottom-top)*i/rows;
         label(4,y+fontSize/3,QString::number(hi-(hi-lo)*i/rows,'g',4));
         s+=QString("<path stroke='%4' d='M%1 %2H%3'/>").arg(left).arg(y).arg(right).arg(grid.name());
     }
-    auto x=[&](int i){return left+2.+(right-left-4.)*i/qMax(1,length-1);};
+    auto x=[&](int i){return g.xAt(i);};
     const int ticks=qMax(2,(right-left)/(fm.horizontalAdvance(QString::number(length))+20));
     for(int i=0;i<length;i+=qMax(1,(length+ticks-1)/ticks)){
         auto value=QString::number(i+1);
@@ -149,6 +181,7 @@ ExperimentComparisonWidget::ExperimentComparisonWidget(bool russian):ru(russian)
     chart->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Ignored);
     panes->addWidget(table);panes->addWidget(chart);panes->setSizes({235,190});
     chart->installEventFilter(this);
+    chart->setMouseTracking(true);
     chart->setCursor(Qt::PointingHandCursor);
     chart->setToolTip(ru?"Увеличить график":"Enlarge chart");
     auto enlarge=new QPushButton(ru?"Увеличить":"Enlarge");
@@ -161,6 +194,8 @@ ExperimentComparisonWidget::ExperimentComparisonWidget(bool russian):ru(russian)
         auto box=new QVBoxLayout(&dialog);
         struct Canvas final : QWidget {
             ComparisonPlot plot;
+            bool ru=false;
+            Canvas(){setMouseTracking(true);}
             void paintEvent(QPaintEvent*) override {
                 QPainter painter(this);
                 const auto bg=palette().base().color();
@@ -169,9 +204,15 @@ ExperimentComparisonWidget::ExperimentComparisonWidget(bool russian):ru(russian)
                 QSvgRenderer graph(chartSvg(plot,width(),height(),fontMetrics().height(),bg,ink,grid).toUtf8());
                 graph.render(&painter,rect());
             }
+            void mouseMoveEvent(QMouseEvent* e) override {
+                const auto tip=chartHoverTip(plot,e->pos(),width(),height(),fontMetrics().height(),ru,false);
+                if(!tip.isEmpty())QToolTip::showText(e->globalPos(),tip,this);
+                else QToolTip::hideText();
+            }
         };
         auto graphic=new Canvas;
         graphic->plot=values.plots[i];
+        graphic->ru=ru;
         box->addWidget(graphic);
         dialog.resize(qMin(1300,window()->width()-48),qMax(250,window()->height()/2));
         dialog.exec();
@@ -197,6 +238,14 @@ void ExperimentComparisonWidget::display(const ComparisonData& next){
     chart->setVisible(!next.plots.empty());draw();
 }
 bool ExperimentComparisonWidget::eventFilter(QObject* obj,QEvent* ev){
+    if(obj==chart && ev->type()==QEvent::MouseMove){
+        const int i=selector->currentIndex();
+        if(i>=0 && i<values.plots.size()){
+            auto* me=static_cast<QMouseEvent*>(ev);
+            const auto tip=chartHoverTip(values.plots[i],me->pos(),chart->width(),chart->height(),chart->fontMetrics().height(),ru,true);
+            if(!tip.isEmpty())QToolTip::showText(me->globalPos(),tip,chart);
+        }
+    }
     if(obj==chart && ev->type()==QEvent::MouseButtonRelease){
         findChild<QPushButton*>("enlargeComparison")->click();return true;
     }
