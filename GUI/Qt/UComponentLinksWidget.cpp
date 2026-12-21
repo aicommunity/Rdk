@@ -1,3 +1,4 @@
+#include "UiDensity.h"
 #include "UComponentLinksWidget.h"
 #include "ui_UComponentLinksWidget.h"
 
@@ -171,10 +172,8 @@ void UComponentLinksWidget::ASaveParameters()
 {
   if(!application) return;
 
-  QSettings settings(QString::fromLocal8Bit(
-                       application->GetProjectPath().c_str())+"settings.qt",
-                     QSettings::IniFormat);
-  settings.beginGroup(accessibleName());
+  auto settings=NMSDK::Gui::preferences();
+    NMSDK::Gui::beginWidgetPreferences(settings,QString::fromLocal8Bit(application->GetProjectPath().c_str())+"settings.qt",accessibleName());
   settings.setValue("geometry", this->saveGeometry());
   settings.setValue("splitterState", ui->splitter->saveState());
   settings.setValue("splitter_2State", ui->splitter_2->saveState());
@@ -188,10 +187,8 @@ void UComponentLinksWidget::ALoadParameters()
 {
   if(!application) return;
 
-  QSettings settings(QString::fromLocal8Bit(
-                       application->GetProjectPath().c_str())+"settings.qt",
-                     QSettings::IniFormat);
-  settings.beginGroup(accessibleName());
+  auto settings=NMSDK::Gui::preferences();
+    NMSDK::Gui::beginWidgetPreferences(settings,QString::fromLocal8Bit(application->GetProjectPath().c_str())+"settings.qt",accessibleName());
   this->restoreGeometry(settings.value("geometry").toByteArray());
   ui->splitter->restoreState(settings.value("splitterState").toByteArray());
   ui->splitter_2->restoreState(settings.value("splitter_2State").toByteArray());
@@ -608,4 +605,3 @@ void UComponentLinksWidget::on_hideInternalLinksCheckBox_stateChanged(int arg1)
 {
     UpdateInterface(true);
 }
-

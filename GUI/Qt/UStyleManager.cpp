@@ -16,6 +16,7 @@
 #include <QWidget>
 #include <QScreen>
 #include <QGuiApplication>
+#include <QPalette>
 
 namespace {
 
@@ -291,28 +292,6 @@ void UStyleManager::applySystemUiFonts(QApplication* app)
     if(uiFont.pointSizeF() <= 0 && uiFont.pixelSize() <= 0)
         uiFont = app->font();
 
-#ifdef Q_OS_WIN
-    // Soft-cap oversized Windows UI fonts so compact chrome stays usable.
-    qreal scale = 1.0;
-    if(QScreen* screen = QGuiApplication::primaryScreen())
-    {
-        scale = qMax(screen->logicalDotsPerInchX() / 96.0, screen->devicePixelRatio());
-    }
-    constexpr qreal kScaleCapThreshold = 1.25;
-    constexpr qreal kMaxPointSize = 12.0;
-    if(scale >= kScaleCapThreshold && uiFont.pointSizeF() > kMaxPointSize)
-    {
-        static bool logged = false;
-        if(!logged)
-        {
-            qDebug() << "UStyleManager: capping UI font from" << uiFont.pointSizeF()
-                     << "pt to" << kMaxPointSize << "pt (scale" << scale << ")";
-            logged = true;
-        }
-        uiFont.setPointSizeF(kMaxPointSize);
-    }
-#endif
-
     app->setFont(uiFont);
 
     if(!m_titleFontPolisher)
@@ -531,6 +510,12 @@ bool UStyleManager::switchTheme(const QString& themeName, QApplication* app)
         setDefaults();
         applyThemeColors(theme.object());
         m_styleSheet = stylesheet;
+#if QT_VERSION >= QT_VERSION_CHECK(5, 12, 0)
+        // Qt 5 takes placeholder text from the palette even with a styled editor.
+        QPalette palette = app->palette();
+        palette.setColor(QPalette::PlaceholderText, dark ? QColor("#a6b3c5") : QColor("#59677a"));
+        app->setPalette(palette);
+#endif
         app->setStyleSheet(m_styleSheet);
         applySystemUiFonts(app);
         m_stylesPath = path;
@@ -546,4 +531,3 @@ QStringList UStyleManager::getAvailableThemes() const
 {
     return QStringList() << "Modern Light" << "Modern Dark";
 }
-

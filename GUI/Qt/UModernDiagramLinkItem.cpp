@@ -9,6 +9,7 @@
 #include "UStyleManager.h"
 
 #include <QPainter>
+#include <QGraphicsScene>
 #include <QPainterPath>
 #include <QFont>
 #include <QFontMetricsF>
@@ -31,8 +32,8 @@ UModernDiagramLinkItem::UModernDiagramLinkItem(UModernDiagramNodeItem* src, UMod
     setPen(QPen(style->getLinkColor(), style->getLinkWidth(), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     setZValue(-1);
     setAcceptHoverEvents(true);
-    // Включаем кэширование для оптимизации отрисовки
-    setCacheMode(QGraphicsItem::DeviceCoordinateCache);
+    // Qt 5 resamples the device cache at fractional DPR. Paint in viewport pixels.
+    setCacheMode(QGraphicsItem::NoCache);
     updateGeometry();
 }
 
@@ -55,8 +56,8 @@ UModernDiagramLinkItem::UModernDiagramLinkItem(UModernDiagramNodeItem* src, UMod
     setPen(QPen(style->getLinkColor(), style->getLinkWidth(), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     setZValue(-1);
     setAcceptHoverEvents(true);
-    // Включаем кэширование для оптимизации отрисовки
-    setCacheMode(QGraphicsItem::DeviceCoordinateCache);
+    // Qt 5 resamples the device cache at fractional DPR. Paint in viewport pixels.
+    setCacheMode(QGraphicsItem::NoCache);
     // ОПТИМИЗАЦИЯ: updateGeometry() вызывается отдельно после создания всех связей в buildLinks()
     // для ускорения массового создания связей
     // updateGeometry();
@@ -153,12 +154,37 @@ void UModernDiagramLinkItem::updateGeometry(const QPointF& cursorOverride)
             req.obstacles = m_owner->routingObstacles(m_dst, m_src);
             req.diagramBounds = m_owner->routingNodesBounds();
         }
+        else if(scene())
+        {
+            // Use the same obstacle router for a detached scene.
+            for(auto* item : scene()->items())
+            {
+                auto* node = dynamic_cast<UModernDiagramNodeItem*>(item);
+                if(!node) continue;
+                auto rect = node->sceneBoundingRect();
+                req.diagramBounds |= rect;
+                if(node != m_src && node != m_dst) req.obstacles << rect;
+            }
+        }
         // Outgoing stubs stay short cubic; incoming uses Auto→ExternalCorridor
         const UModernDiagramLinkRouter::RouteMode mode = m_isExternalOutgoing
             ? UModernDiagramLinkRouter::RouteMode::CubicFallback
             : UModernDiagramLinkRouter::RouteMode::Auto;
-        const UModernDiagramLinkRouter::RouteResult result =
-            UModernDiagramLinkRouter::route(req, mode);
+        auto result = UModernDiagramLinkRouter::route(req, mode);
+        if(!m_owner && !externalIncoming && !m_isTemp &&
+           result.modeUsed==UModernDiagramLinkRouter::RouteMode::CubicFallback)
+        {
+            // In a compact document a forward link can cross an entire
+            // column. Try the stock corridor router before hiding it behind a node.
+            for(const auto& obstacle:req.obstacles)
+            {
+                if(!result.path.intersects(obstacle)) continue;
+                auto bypass=UModernDiagramLinkRouter::route(req,
+                    UModernDiagramLinkRouter::RouteMode::OrthogonalAvoid);
+                if(!bypass.obstacleHits) result=bypass;
+                break;
+            }
+        }
         prepareGeometryChange();
         setPath(result.path);
 

@@ -1,3 +1,5 @@
+#include <QTimer>
+#include "UiDensity.h"
 #include "UComponentsListWidgetModern.h"
 #include "Plot/WatchPropertyDndPayload.h"
 #include <QDrag>
@@ -563,7 +565,7 @@ UComponentsListWidgetModern::UComponentsListWidgetModern(QWidget *parent, RDK::U
     connect(toggleModeButton, &QToolButton::clicked, this, &UComponentsListWidgetModern::toggleTreeViewMode);
 
     ui->labelComponentClassName->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    ui->labelComponentClassName->setMaximumHeight(24);
+    ui->labelComponentClassName->setMaximumHeight(qMax(24,fontMetrics().height()+4));
     ui->labelComponentClassName->setMinimumHeight(20);
     ui->labelComponentClassName->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
 
@@ -878,14 +880,13 @@ void UComponentsListWidgetModern::ASaveParameters()
     if(projectPath.isEmpty())
         return;
 
-    QSettings settings(projectPath + "settings.qt", QSettings::IniFormat);
-    settings.beginGroup(accessibleName());
+    auto settings=NMSDK::Gui::preferences();
+    settings.beginGroup("Ui/v1/Components/"+accessibleName());
     settings.setValue("splitterState", ui->splitter->saveState());
     settings.setValue("columnWidthName", ui->treeWidgetParameters->header()->sectionSize(0));
     settings.setValue("columnWidthValue", ui->treeWidgetParameters->header()->sectionSize(1));
     settings.setValue("columnWidthType", ui->treeWidgetInputs->header()->sectionSize(2));
     settings.setValue("favoritesShowInAllSections", m_favoritesShowInAllSections);
-    settings.sync();
     settings.endGroup();
 }
 
@@ -896,8 +897,8 @@ void UComponentsListWidgetModern::ALoadParameters()
     if(projectPath.isEmpty())
         return;
 
-    QSettings settings(projectPath + "settings.qt", QSettings::IniFormat);
-    settings.beginGroup(accessibleName());
+    auto settings=NMSDK::Gui::preferences();
+    NMSDK::Gui::beginWidgetPreferences(settings,projectPath+"settings.qt",accessibleName());
     ui->splitter->restoreState(settings.value("splitterState").toByteArray());
 
     int nameW = settings.value("columnWidthName", -1).toInt();
@@ -930,7 +931,8 @@ void UComponentsListWidgetModern::ALoadParameters()
     }
 
     if(nameW <= 0)
-        nameW = ui->treeWidgetParameters->header()->sectionSize(0);
+        nameW = qMax(kMinNameColumnWidth,qMin(240,
+            fontMetrics().averageCharWidth()*20+48));
     if(valueW <= 0)
         valueW = ui->treeWidgetParameters->header()->sectionSize(1);
     if(typeW <= 0)
@@ -1241,7 +1243,7 @@ void UComponentsListWidgetModern::applyLayoutPresetUi()
         if(ui->labelComponentClassName && rightLayout)
         {
             ui->horizontalLayoutTreeWidget->removeWidget(ui->labelComponentClassName);
-            ui->labelComponentClassName->setMaximumHeight(22);
+            ui->labelComponentClassName->setMaximumHeight(qMax(22,fontMetrics().height()+4));
             ui->labelComponentClassName->setMinimumHeight(18);
             ui->labelComponentClassName->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
             if(rightLayout->indexOf(ui->labelComponentClassName) < 0)
@@ -1267,12 +1269,12 @@ void UComponentsListWidgetModern::applyLayoutPresetUi()
         if(leftPane)
         {
             leftPane->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
-            leftPane->setMinimumWidth(220);
+            leftPane->setMinimumWidth(150);
         }
         if(rightPane)
         {
             rightPane->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-            rightPane->setMinimumWidth(280);
+            rightPane->setMinimumWidth(200);
         }
         if(ui->splitter)
         {
@@ -1335,7 +1337,7 @@ void UComponentsListWidgetModern::applyLayoutPresetUi()
         {
             if(rightLayout)
                 rightLayout->removeWidget(ui->labelComponentClassName);
-            ui->labelComponentClassName->setMaximumHeight(24);
+            ui->labelComponentClassName->setMaximumHeight(qMax(24,fontMetrics().height()+4));
             ui->labelComponentClassName->setMinimumHeight(20);
             if(ui->horizontalLayoutTreeWidget->indexOf(ui->labelComponentClassName) < 0)
             {
@@ -3422,7 +3424,9 @@ void UComponentsListWidgetModern::setupColumnWidthSync()
         QHeaderView* header = tree->header();
         // Иначе last section всегда «съедает» сохранённую ширину Value/Type при layout
         header->setStretchLastSection(false);
-        tree->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        tree->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        tree->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+        header->setMinimumSectionSize(qMax(54,tree->fontMetrics().horizontalAdvance("0.00000")+12));
         // Name — Interactive (пользователь меняет ширину); Value — Stretch (остаток)
         if(tree->columnCount() > 0)
         {
@@ -3500,8 +3504,14 @@ void UComponentsListWidgetModern::syncPropertyColumnWidths(QTreeWidget* sourceTr
     }
     m_syncingColumnWidths = false;
 
-    // Пишем сразу — не ждём Save Project (раньше writeSettings почти не вызывался)
-    ASaveParameters();
+    auto* timer=findChild<QTimer*>("persistColumnWidths",Qt::FindDirectChildrenOnly);
+    if(!timer) {
+        timer=new QTimer(this);
+        timer->setObjectName("persistColumnWidths");
+        timer->setSingleShot(true);
+        connect(timer,&QTimer::timeout,this,[this]{ASaveParameters();});
+    }
+    timer->start(300);
 }
 
 void UComponentsListWidgetModern::applySharedColumnWidths(int nameWidth, int valueWidth, int typeWidth)
@@ -3522,7 +3532,9 @@ void UComponentsListWidgetModern::applySharedColumnWidths(int nameWidth, int val
         QHeaderView* header = tree->header();
         const QSignalBlocker blocker(header);
         header->setStretchLastSection(false);
-        tree->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        tree->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        tree->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+        header->setMinimumSectionSize(qMax(54,tree->fontMetrics().horizontalAdvance("0.00000")+12));
         if(tree->columnCount() > 0)
         {
             header->setSectionResizeMode(0, QHeaderView::Interactive);

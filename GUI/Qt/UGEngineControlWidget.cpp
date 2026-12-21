@@ -1,3 +1,5 @@
+#include <QSignalBlocker>
+#include "UiDensity.h"
 #include "NmsdkQtCompat.h"
 #include "UGEngineControlWidget.h"
 #include "ui_UGEngineControllWidget.h"
@@ -474,8 +476,37 @@ UGEngineControlWidget::UGEngineControlWidget(QWidget *parent, RDK::UApplication 
 
     connect(ui->actionClDesc, SIGNAL(triggered(bool)), this, SLOT(actionClDesc()));
 
-    // Theme switcher menu
+    auto* view=new QMenu("View",this);
+    view->setObjectName("workspaceView");
+    menuBar()->insertMenu(ui->menuWindow->menuAction(),view);
     createThemeMenu();
+    auto* density=NMSDK::Gui::UiDensityController::instance();
+    density->addMenu(view,false);
+    view->addSeparator();
+    const auto initialState=saveState();
+    auto resetLayout=[this,initialState]{
+        auto user=NMSDK::Gui::preferences();
+        for(const auto& group:{"Ui/v1/Windows","Ui/v1/Projects","Ui/v1/Components",
+                               "Ui/v1/Inspector","StructuralTraining/Geometry","GuiShell/StripGeometry"})
+            user.remove(group);
+        user.setValue("Ui/v1/IgnoreLegacy",true);
+        restoreState(initialState);
+        ensureBreadcrumbsToolBarRow();
+        showNormal();
+        resize(1200,680);
+        NMSDK::Gui::UiDensityController::fit(this);
+    };
+    view->addAction("Restore window layout",this,resetLayout);
+    auto* resetUi=view->addAction("Reset interface preferences",this,[=]{
+        resetLayout();
+        auto user=NMSDK::Gui::preferences();
+        user.remove("Ui/v1/Auto");
+        density->setMode(NMSDK::Gui::UiDensity::Auto);
+        density->setPlotMode(NMSDK::Gui::PlotDensity::Auto);
+        switchToTheme("Modern Light");
+        user.setValue("Startup/Theme","Modern Light");
+    });
+    resetUi->setObjectName("resetUi");
     createWorkspaceLayoutMenu();
     QAction* componentGuiHostAction = ui->menuWindow->addAction(tr("Component GUI Tab Host..."));
     connect(componentGuiHostAction, &QAction::triggered, this, [this]() { promptAndOpenComponentGuiTabHost(); });
@@ -580,6 +611,9 @@ void UGEngineControlWidget::openComponentGuiFromScheme(const UComponentGuiContex
         return;
     }
 
+    const auto route=componentWorkspaces.value(context.componentClassName);
+    if(route){route(context);return;}
+
     UComponentGuiHostMode savedMode = UComponentGuiHostMode::Mdi;
     QString savedContainerId;
     const bool hasSavedPlacement = m_componentGuiService.tryGetHostPlacementByContext(context, savedMode, savedContainerId);
@@ -636,7 +670,7 @@ void UGEngineControlWidget::actionLoadConfig()
     }
 
     // Начальная папка диалога: последняя открытая или Configs
-    QSettings registrySettings("NeuroModeler", "NeuroModeler");
+    auto registrySettings=NMSDK::Gui::preferences();
     QString dialog_initial_dir = registrySettings.value("LastConfigDialogDir").toString();
     if(dialog_initial_dir.isEmpty() || !QDir(dialog_initial_dir).exists())
         dialog_initial_dir = configs_path;
@@ -2337,12 +2371,12 @@ void UGEngineControlWidget::writeSettings()
                        QSettings::IniFormat);
     projectSettings.beginGroup(accessibleName());
 
-    projectSettings.setValue("geometry", saveGeometry());
-    projectSettings.setValue("state",    saveState());
-
-    // Save current theme
-    UStyleManager* styleManager = UStyleManager::instance();
-    projectSettings.setValue("theme", styleManager->getThemeName());
+    auto user=NMSDK::Gui::preferences();
+    user.setValue("Ui/v1/Windows/Designer/geometry",saveGeometry());
+    user.setValue("Ui/v1/Windows/Designer/state",saveState());
+    if(!application->GetProjectOpenFlag())return;
+    user.beginGroup(NMSDK::Gui::projectUiKey(projectSettings.fileName()));
+    if(watchWindow)user.setValue("WatchGeometry",watchWindow->saveGeometry());
     projectSettings.setValue("EnableComponentSpecialFormsQt", m_componentSpecialFormsEnabled);
     projectSettings.setValue("EnableComponentSpecialFormsQt.MotionControl", m_componentSpecialFormsMotionControlEnabled);
     projectSettings.setValue("EnableComponentSpecialFormsQt.PulseLib", m_componentSpecialFormsPulseLibEnabled);
@@ -2352,11 +2386,11 @@ void UGEngineControlWidget::writeSettings()
 
     if(imagesWindow)
     {
-      projectSettings.setValue("ImagesGeometry", imagesWindow->saveGeometry());
-      projectSettings.setValue("ImagesState",    imagesWindow->saveState());
+      user.setValue("ImagesGeometry", imagesWindow->saveGeometry());
+      user.setValue("ImagesState",    imagesWindow->saveState());
     }
 
-    writeComponentGuiSettings(projectSettings);
+    writeComponentGuiSettings(user);
 
     if(propertyChanger)
         propertyChanger->ASaveParameters();
@@ -2373,18 +2407,27 @@ void UGEngineControlWidget::readSettings()
                        QSettings::IniFormat);
     projectSettings.beginGroup(accessibleName());
 
-    restoreGeometry(projectSettings.value("geometry").toByteArray());
-    restoreState(projectSettings.value("state").toByteArray());
+    auto user=NMSDK::Gui::preferences();
+    const bool legacy=!user.value("Ui/v1/IgnoreLegacy").toBool();
+    auto saved=[&](QString key){
+        return user.value("Ui/v1/Windows/Designer/"+key,legacy?projectSettings.value(key):QVariant()).toByteArray();
+    };
+    if(!saved("geometry").isEmpty())restoreGeometry(saved("geometry"));
+    if(!saved("state").isEmpty())restoreState(saved("state"));
+    if(isVisible())NMSDK::Gui::UiDensityController::fit(this);
     // restoreState may put breadcrumbs back on the mainToolBar row — force own row
     ensureBreadcrumbsToolBarRow();
-    // Logger starts hidden; open via Window → Logger (floating). Keep geometry in state for show().
-    if(ui && ui->dockWidgetLoger)
-        ui->dockWidgetLoger->hide();
+    // The constructor hides the log for a new profile. Keep the saved visibility on restore.
+    if(ui && ui->dockWidgetLoger && ui->actionLogger) {
+        const QSignalBlocker blocker(ui->actionLogger);
+        ui->actionLogger->setChecked(!ui->dockWidgetLoger->isHidden());
+    }
 
-    // Load saved theme (defaults to "Modern Light" if not saved)
-    QString savedTheme = projectSettings.value("theme", "Modern Light").toString();
-    switchToTheme(savedTheme);
-
+    if(!user.contains("Startup/Theme") && legacy && projectSettings.contains("theme")) {
+        switchToTheme(projectSettings.value("theme").toString());
+        user.setValue("Startup/Theme",UStyleManager::instance()->getThemeName());
+    }
+    updateThemeMenuState();
     // Feature flags: component special forms
     // Priority: environment variable > settings value > default(true)
     const QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
@@ -2429,10 +2472,12 @@ void UGEngineControlWidget::readSettings()
         imagesWindow->setCentralWidget(images);
     }
     imagesWindow->resize(images->size());
-    imagesWindow->restoreGeometry(projectSettings.value("ImagesGeometry").toByteArray());
-    imagesWindow->restoreState(projectSettings.value("ImagesState").toByteArray());
-
-    readComponentGuiSettings(projectSettings);
+    user.beginGroup(NMSDK::Gui::projectUiKey(projectSettings.fileName()));
+    auto& layout=legacy && user.childKeys().isEmpty() && user.childGroups().isEmpty()?projectSettings:user;
+    if(watchWindow && user.contains("WatchGeometry"))watchWindow->restoreGeometry(user.value("WatchGeometry").toByteArray());
+    imagesWindow->restoreGeometry(layout.value("ImagesGeometry").toByteArray());
+    imagesWindow->restoreState(layout.value("ImagesState").toByteArray());
+    readComponentGuiSettings(layout);
 
     if(propertyChanger)
         propertyChanger->ALoadParameters();
@@ -2733,6 +2778,7 @@ void UGEngineControlWidget::AUpdateInterface(void)
 {
  QString baseCaption=(application->GetProgramName()+" ").c_str();
  baseCaption += QCoreApplication::applicationVersion();
+ baseCaption += property("workspaceCaption").toString();
  if(!application->GetUserName().empty())
  {
   baseCaption=baseCaption+" ["+application->GetUserName().c_str();
@@ -3168,6 +3214,7 @@ void UGEngineControlWidget::loadComponentGuiLayoutFromXml(RDK::USerStorageXML &x
         context.componentClassName = s.componentClassName;
         context.componentLongName = s.componentLongName;
         context.channelIndex = s.channelIndex;
+        if(componentWorkspaces.contains(context.componentClassName))continue;
 
         UVisualControllerWidget* widget = m_componentGuiService.createOrActivate(this, context);
         if(!widget)
@@ -3201,7 +3248,10 @@ void UGEngineControlWidget::loadComponentGuiLayoutFromXml(RDK::USerStorageXML &x
         QSettings projectSettings(QString::fromLocal8Bit(application->GetProjectPath().c_str()) + "settings.qt",
                                   QSettings::IniFormat);
         projectSettings.beginGroup(accessibleName());
-        readComponentGuiSettings(projectSettings);
+        auto user=NMSDK::Gui::preferences();
+        const bool legacy=!user.value("Ui/v1/IgnoreLegacy").toBool();
+        user.beginGroup(NMSDK::Gui::projectUiKey(projectSettings.fileName()));
+        readComponentGuiSettings(legacy && user.childGroups().isEmpty()?projectSettings:user);
         projectSettings.endGroup();
     }
 
@@ -3760,7 +3810,6 @@ void UGEngineControlWidget::on_actionImages_triggered()
 
 void UGEngineControlWidget::createThemeMenu()
 {
-    // Create Theme submenu in Window menu
     QMenu* themeMenu = new QMenu(tr("Theme"), this);
 
     QActionGroup* themeGroup = new QActionGroup(this);
@@ -3777,35 +3826,16 @@ void UGEngineControlWidget::createThemeMenu()
     // Connect theme actions
     connect(m_lightThemeAction, &QAction::triggered, this, [this]() {
         switchToTheme("Modern Light");
-        // Save theme to settings when user manually switches
-        if (application)
-        {
-            QSettings projectSettings(QString::fromLocal8Bit(
-                                 application->GetProjectPath().c_str())+"settings.qt",
-                               QSettings::IniFormat);
-            projectSettings.beginGroup(accessibleName());
-            projectSettings.setValue("theme", "Modern Light");
-            projectSettings.endGroup();
-        }
+        NMSDK::Gui::preferences().setValue("Startup/Theme",UStyleManager::instance()->getThemeName());
     });
 
     connect(m_darkThemeAction, &QAction::triggered, this, [this]() {
         switchToTheme("Modern Dark");
-        // Save theme to settings when user manually switches
-        if (application)
-        {
-            QSettings projectSettings(QString::fromLocal8Bit(
-                                 application->GetProjectPath().c_str())+"settings.qt",
-                               QSettings::IniFormat);
-            projectSettings.beginGroup(accessibleName());
-            projectSettings.setValue("theme", "Modern Dark");
-            projectSettings.endGroup();
-        }
+        NMSDK::Gui::preferences().setValue("Startup/Theme",UStyleManager::instance()->getThemeName());
     });
 
-    // Add theme menu to Window menu
-    ui->menuWindow->addSeparator();
-    ui->menuWindow->addMenu(themeMenu);
+    findChild<QMenu*>("workspaceView")->addMenu(themeMenu);
+    connect(themeMenu,&QMenu::aboutToShow,this,&UGEngineControlWidget::updateThemeMenuState);
 
     // Update menu state based on current theme
     updateThemeMenuState();
@@ -3910,7 +3940,7 @@ void UGEngineControlWidget::updateRecentConfigsMenu()
 {
     ui->menuRecentConfigs->clear();
 
-    QSettings registrySettings("NeuroModeler", "NeuroModeler");
+    auto registrySettings=NMSDK::Gui::preferences();
     QStringList paths = registrySettings.value("RecentConfigs").toStringList();
 
     if (paths.isEmpty())
@@ -3940,7 +3970,7 @@ void UGEngineControlWidget::addToRecentConfigs(const QString& path)
     if (canonical.isEmpty())
         return;
 
-    QSettings registrySettings("NeuroModeler", "NeuroModeler");
+    auto registrySettings=NMSDK::Gui::preferences();
     QStringList paths = registrySettings.value("RecentConfigs").toStringList();
     paths.removeAll(canonical);
     paths.prepend(canonical);
