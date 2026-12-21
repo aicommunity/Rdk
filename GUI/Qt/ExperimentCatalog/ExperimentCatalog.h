@@ -64,14 +64,17 @@ public:
     QComboBox *filter,*variant;
     QTabBar* kind;
     QSplitter *split,*papers;
-    QWidget* metadata;
+    QWidget *metadata,*historyPane=nullptr;
     QLabel *heading,*paperTitle,*variantTitle;
+    QCheckBox* showAllVariants=nullptr;
     QListWidget *list; ExperimentHistoryWidget *history;
     QTableWidget *configs,*experiments;
     QTabWidget* details=nullptr;
     ExperimentArticleWidget *detail,*readme,*abstractText;
     QPushButton *copy,*explore,*favourite,*recentButton;
     QLineEdit* search;
+    int lastNonHistoryTab=0;
+    void openHistoryTab(bool on);
 
 
 };
