@@ -41,6 +41,12 @@ UModernDiagramDocumentView::UModernDiagramDocumentView(QWidget* parent)
     setMinimumSize(140,90);
     setFrameShape(QFrame::NoFrame);
     setCacheMode(QGraphicsView::CacheNone);
+    contextTimer=new QTimer(this);
+    contextTimer->setSingleShot(true);
+    connect(contextTimer,&QTimer::timeout,this,[this]{
+        if(contextRequested && !pendingContextPath.isEmpty())
+            contextRequested(pendingContextPath,pendingContextGlobal);
+    });
 }
 
 void UModernDiagramDocumentView::loadLevel(const UDiagramDocument& doc,const QString& scope,
@@ -344,6 +350,7 @@ void UModernDiagramDocumentView::mouseReleaseEvent(QMouseEvent* e){
 void UModernDiagramDocumentView::mouseDoubleClickEvent(QMouseEvent* e){
     e->accept();
     start.clear();
+    if(contextTimer)contextTimer->stop();
     if(e->button()==Qt::RightButton){
         if(upRequested)upRequested();
         return;
@@ -351,6 +358,16 @@ void UModernDiagramDocumentView::mouseDoubleClickEvent(QMouseEvent* e){
     if(e->button()!=Qt::LeftButton)return;
     const auto path=pathAt(e->pos());
     if(!path.isEmpty() && opened)opened(path);
+}
+void UModernDiagramDocumentView::contextMenuEvent(QContextMenuEvent* e){
+    if(!contextRequested){UModernDiagramView::contextMenuEvent(e);return;}
+    const auto path=pathAt(e->pos());
+    if(path.isEmpty()){e->accept();return;}
+    pendingContextPath=path;
+    pendingContextGlobal=e->globalPos();
+    // Defer slightly past double-click window so right double-click still goes up.
+    contextTimer->start(QApplication::doubleClickInterval());
+    e->accept();
 }
 void UModernDiagramDocumentView::drawForeground(QPainter* painter,const QRectF& rect){
     Q_UNUSED(rect);

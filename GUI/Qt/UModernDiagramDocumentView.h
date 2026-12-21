@@ -6,6 +6,7 @@
 #include <functional>
 class UModernDiagramNodeItem;
 class UModernDiagramLinkItem;
+class QTimer;
 
 // Model-independent input to the modern diagram. Paths are absolute within
 // the document. Positions use Rdk kernel coordinates, not screen pixels.
@@ -38,6 +39,7 @@ public:
     QRectF extent() const;
     QImage renderLevel() const;
     std::function<void(QString)> selected, opened;
+    std::function<void(QString, QPoint)> contextRequested;
     std::function<void(const UDiagramPositions&)> moved;
     std::function<void()> zoomChanged, upRequested;
     QMap<QString, UModernDiagramNodeItem*> nodes;
@@ -49,10 +51,14 @@ protected:
     void mouseReleaseEvent(QMouseEvent*) override;
     void mouseMoveEvent(QMouseEvent*) override;
     void mouseDoubleClickEvent(QMouseEvent*) override;
+    void contextMenuEvent(QContextMenuEvent*) override;
     void drawForeground(QPainter*,const QRectF&) override;
     bool viewportEvent(QEvent* e) override { return QGraphicsView::viewportEvent(e); }
 private:
     QString current, level;
+    QTimer* contextTimer = nullptr;
+    QString pendingContextPath;
+    QPoint pendingContextGlobal;
     QMap<QString, QGraphicsItem*> boundary;
     QMap<QString, QString> tips;
     QSet<QString> fixed;
