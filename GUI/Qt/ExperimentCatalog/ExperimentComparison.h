@@ -26,6 +26,7 @@ class ExperimentComparisonWidget : public QWidget {
     bool ru;
     void draw();
     bool eventFilter(QObject*,QEvent*) override;
+    void changeEvent(QEvent*) override;
 public:
     explicit ExperimentComparisonWidget(bool russian);
     QVBoxLayout* controls;
