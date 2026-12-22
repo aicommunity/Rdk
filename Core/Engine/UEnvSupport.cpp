@@ -251,7 +251,7 @@ bool UIdVector::operator == (const UIdVector &copy) const
  if(Size != copy.Size)
   return false;
 
- return !memcmp(Buffer,copy.Buffer,Size*sizeof(UId));
+ return Size==0 || !memcmp(Buffer,copy.Buffer,Size*sizeof(UId));
 }
 
 bool UIdVector::operator != (const UIdVector &copy) const
@@ -267,7 +267,7 @@ bool UIdVector::operator < (const UIdVector &copy) const
  if(Size > copy.Size)
   return false;
 
- if(memcmp(Buffer,copy.Buffer,Size*sizeof(UId))<0)
+ if(Size && memcmp(Buffer,copy.Buffer,Size*sizeof(UId))<0)
   return true;
 
  return false;

@@ -388,7 +388,7 @@ struct XMLDLLENTRY XMLNode
     XMLNode(const XMLNode &A);                                     ///< to allow shallow/fast copy:
     XMLNode& operator=( const XMLNode& A );                        ///< to allow shallow/fast copy:
 
-    XMLNode(): d(NULL){};
+    XMLNode(): d(NULL), characterEncoding(char_encoding_UTF8), emptyXMLClear(), emptyXMLAttribute() {}
 	static XMLNode emptyXMLNode;
 //	static XMLClear emptyXMLClear;
 //	static XMLAttribute emptyXMLAttribute;

@@ -44,3 +44,38 @@ TEST(UPropertyDirectUpdate, LastDirectUpdateWins)
     EXPECT_DOUBLE_EQ(comp.Threshold.GetData(), 0.3);
 }
 
+namespace {
+class TestPropertyOwner : public TestDirectUpdateComponent
+{
+public:
+    int calls = 0;
+    bool accept(const long long& value) {
+        ++calls;
+        return value >= 0;
+    }
+    UProperty<long long, TestPropertyOwner, ptPubParameter> limit;
+    explicit TestPropertyOwner(bool locked)
+        : limit("Limit", this, &TestPropertyOwner::accept, locked)
+    {
+        limit = 17;
+    }
+};
+}
+
+TEST(UPropertyDirectUpdate, ConstructorInvokesOwnerAndRejectedWritePreservesValue)
+{
+    for (bool locked : {false, true}) {
+        TestPropertyOwner component(locked);
+        EXPECT_EQ(component.GetCalculationDurationThreshold(), -1);
+        EXPECT_EQ(component.GetMaxCalculationDuration(), -1);
+        EXPECT_EQ(component.calls, 1);
+        EXPECT_EQ(component.limit.GetData(), 17);
+        EXPECT_THROW(component.limit = -2, UIProperty::EPropertySetterFail);
+        EXPECT_EQ(component.calls, 2);
+        EXPECT_EQ(component.limit.GetData(), 17);
+        component.limit = 19;
+        EXPECT_EQ(component.calls, 3);
+        EXPECT_EQ(component.limit.GetData(), 19);
+    }
+}
+

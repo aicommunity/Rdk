@@ -54,6 +54,7 @@
 #define _CRT_SECURE_NO_DEPRECATE
 #endif
 #include "xmlParser.h"
+#include <new>
 #ifdef _XMLWINDOWS
 //#ifdef _DEBUG
 //#define _CRTDBG_MAP_ALLOC
@@ -1190,8 +1191,9 @@ XMLNode XMLNode::addChild_priv(int memoryIncrease, XMLSTR lpszName, char isDecla
 {
     if (!lpszName) return emptyXMLNode;
     d->pChild=(XMLNode*)addToOrder(memoryIncrease,&pos,d->nChild,d->pChild,sizeof(XMLNode),eNodeChild);
-    d->pChild[pos].d=NULL;
-    d->pChild[pos]=XMLNode(d,lpszName,isDeclaration);
+    // addToOrder provides raw storage. Assignment alone leaves the encoding
+    // and the empty attribute/clear values uninitialised in that slot.
+    new (d->pChild+pos) XMLNode(d,lpszName,isDeclaration);
     d->nChild++;
     return d->pChild[pos];
 }
@@ -2354,8 +2356,7 @@ XMLNode XMLNode::deepCopy() const
         p->nChild=n; p->pChild=(XMLNode*)malloc(n*sizeof(XMLNode));
         while (n--)
         {
-            p->pChild[n].d=NULL;
-            p->pChild[n]=d->pChild[n].deepCopy();
+            new (p->pChild+n) XMLNode(d->pChild[n].deepCopy());
             p->pChild[n].d->pParent=p;
         }
     }
@@ -2382,6 +2383,9 @@ XMLNode XMLNode::addChild(XMLNode childNode, int pos)
 //     int nc=d->nChild;
 //     d->pChild=(XMLNode*)myRealloc(d->pChild,(nc+1),memoryIncrease,sizeof(XMLNode));
     d->pChild=(XMLNode*)addToOrder(0,&pos,d->nChild,d->pChild,sizeof(XMLNode),eNodeChild);
+    // The parent reference was acquired above (or transferred by detach).
+    new (d->pChild+pos) XMLNode();
+    d->pChild[pos].characterEncoding=childNode.characterEncoding;
     d->pChild[pos].d=dc;
     d->nChild++;
     return childNode;
