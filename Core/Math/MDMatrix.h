@@ -690,7 +690,9 @@ const MDMatrix<T>& MDMatrix<T>::operator = (const MDMatrix<T> &copy)
  if (&copy == this)
   return *this;
  Resize(copy.Rows, copy.Cols);
- memcpy(Data,copy.Data,Rows*Cols*sizeof(T));
+ // Empty matrices can have null storage, even after a successful resize.
+ if (Rows && Cols)
+  memcpy(Data,copy.Data,Rows*Cols*sizeof(T));
  return *this;
 };
 
@@ -706,14 +708,16 @@ MDMatrix<T>& MDMatrix<T>::operator = (T value)
 template<class T>
 MDMatrix<T>& MDMatrix<T>::operator = (const T* data)
 {
- memcpy(Data,data,Rows*Cols*sizeof(T));
+ if (Rows && Cols)
+  memcpy(Data,data,Rows*Cols*sizeof(T));
  return *this;
 }
 
 template<class T>
 MDMatrix<T>& MDMatrix<T>::operator = (const void* data)
 {
- memcpy(Data,data,Rows*Cols*sizeof(T));
+ if (Rows && Cols)
+  memcpy(Data,data,Rows*Cols*sizeof(T));
  return *this;
 }
 

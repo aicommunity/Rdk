@@ -40,6 +40,14 @@ namespace RDK {
 
 namespace detail
 {
+ // Pass both operands by value. GCC 13 with UBSan can otherwise check the
+ // property member access against the owner's vptr during construction.
+ template<class Owner, class Setter, class Value>
+ inline bool InvokePropertySetter(Owner* owner, Setter setter, const Value& value)
+ {
+  return (owner->*setter)(value);
+ }
+
  // To allow ADL with custom begin/end
  using std::begin;
  using std::end;
@@ -729,7 +737,7 @@ virtual void SetData(const T &value)
 
   if (this->Owner)
   {
-   if (this->SetterR && !(this->Owner->*(this->SetterR))(value))
+   if (this->SetterR && !detail::InvokePropertySetter(this->Owner, this->SetterR, value))
     throw UIProperty::EPropertySetterFail(this->GetOwnerName(),this->GetName());
   }
 
@@ -744,7 +752,7 @@ virtual void SetData(const T &value)
 
  if (this->Owner)
  {
-  if (this->SetterR && !(this->Owner->*(this->SetterR))(value))
+  if (this->SetterR && !detail::InvokePropertySetter(this->Owner, this->SetterR, value))
    throw UIProperty::EPropertySetterFail(this->GetOwnerName(),this->GetName());
  }
 
@@ -1035,7 +1043,7 @@ virtual void SetData(const T &value)
     I=value.begin(); J=value.end();
     while(I != J)
     {
-     if(!(this->Owner->*VSetterR)(*I))
+     if(!detail::InvokePropertySetter(this->Owner, VSetterR, *I))
       throw UIProperty::EPropertySetterFail(this->GetOwnerName(),this->GetName());
 
      ++I;
@@ -1043,7 +1051,7 @@ virtual void SetData(const T &value)
    }
    else
    {
-    if(this->SetterR && !(this->Owner->*(this->SetterR))(value))
+    if(this->SetterR && !detail::InvokePropertySetter(this->Owner, this->SetterR, value))
      throw UIProperty::EPropertySetterFail(this->GetOwnerName(),this->GetName());
    }
   }
@@ -1065,7 +1073,7 @@ virtual void SetData(const T &value)
    I=value.begin(); J=value.end();
    while(I != J)
    {
-    if(!(this->Owner->*VSetterR)(*I))
+    if(!detail::InvokePropertySetter(this->Owner, VSetterR, *I))
      throw UIProperty::EPropertySetterFail(this->GetOwnerName(),this->GetName());
 
     ++I;
@@ -1073,7 +1081,7 @@ virtual void SetData(const T &value)
   }
   else
   {
-   if(this->SetterR && !(this->Owner->*(this->SetterR))(value))
+   if(this->SetterR && !detail::InvokePropertySetter(this->Owner, this->SetterR, value))
     throw UIProperty::EPropertySetterFail(this->GetOwnerName(),this->GetName());
   }
  }
@@ -1241,7 +1249,7 @@ const typename UProperty<T, OwnerT, type, true>::TV& operator () (size_t i) cons
 // Устанавливает значение элемента массива
 bool operator () (size_t i, const typename UProperty<T, OwnerT, type, true>::TV &value)
 {
- if(VSetterR && !(this->Owner->*VSetterR)(value))
+ if(VSetterR && !detail::InvokePropertySetter(this->Owner, VSetterR, value))
   throw UIProperty::EPropertySetterFail(this->GetOwnerName(),this->GetName());
 
  if(this->IsConnectedFlag)

@@ -12,6 +12,52 @@
 
 using namespace RDK;
 
+TEST(EnvironmentId, EmptyPathCanBeComparedWithClearedStorage)
+{
+    const UIdVector empty;
+    UIdVector path(17);
+    EXPECT_NE(path, empty);
+    EXPECT_TRUE(empty < path);
+    path.Clear();
+    EXPECT_EQ(path, empty);
+    EXPECT_EQ(empty, path);
+    EXPECT_FALSE(path < empty);
+    EXPECT_FALSE(empty < path);
+}
+
+TEST(XmlTextEncoding, CopyConstructedChildrenAndMovedSubtreesAreReadable)
+{
+    XMLNode empty;
+    XMLNode copy(empty);
+    EXPECT_TRUE(copy.isEmpty());
+    XMLNode root = XMLNode::createXMLTopNode(_CXML("Root"));
+    XMLNode child = root.addChild(_CXML("Child"));
+    child.addChild(_CXML("Grandchild"));
+    XMLNode cloned = root.deepCopy();
+    XMLNode other = XMLNode::createXMLTopNode(_CXML("Other"));
+    other.addChild(child);
+    EXPECT_EQ(root.nChildNode(), 0);
+    EXPECT_EQ(other.nChildNode(), 1);
+    EXPECT_STREQ(other.getChildNode(0).getChildNode(0).getName(), _CXML("Grandchild"));
+    EXPECT_STREQ(cloned.getChildNode(0).getChildNode(0).getName(), _CXML("Grandchild"));
+}
+
+TEST(MatrixStorage, EmptyCopyDoesNotRequireBackingStorage)
+{
+    const MDMatrix<double> empty;
+    MDMatrix<double> clone(empty);
+    EXPECT_EQ(clone.GetSize(), 0);
+    clone = static_cast<const double*>(nullptr);
+    clone = static_cast<const void*>(nullptr);
+    clone.Assign(1, 2, 1.);
+    clone = empty;
+    EXPECT_EQ(clone.GetSize(), 0);
+    clone.Assign(1, 2, 0.);
+    const double values[] = {2., 3.};
+    clone = values;
+    EXPECT_DOUBLE_EQ(clone(0, 1), 3.);
+}
+
 TEST(XmlTextEncoding, Utf8BomAndDeclarationPreserveNumericTagsAndText)
 {
     const std::string body="<Project><Channels><00><Value>4000</Value></00></Channels><Text>&lt;x&gt; &amp; text</Text></Project>";
