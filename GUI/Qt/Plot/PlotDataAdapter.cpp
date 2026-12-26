@@ -8,6 +8,8 @@
 #include "../../Core/Math/UWatchablePropertyTypes.h"
 #include "../../Core/Engine/UStorage.h"
 #include <QObject>
+#include <QLocale>
+#include <QSettings>
 
 #include "rdk.h"
 #include <rdk_application.h>
@@ -29,29 +31,63 @@ int resolveWatchChannel(int channel)
     return resolved >= 0 && resolved < Core_GetNumChannels() ? resolved : -1;
 }
 
+bool watchUsesRussian()
+{
+    auto language = qEnvironmentVariable("NMSDK_TRAINING_LANGUAGE");
+    if (language.isEmpty())
+        language = QSettings("NeuroModeler", "NeuroModeler").value("Startup/Language").toString();
+    return language == "ru" || (language.isEmpty() && QLocale().language() == QLocale::Russian);
+}
+
+static bool fitsPropertyShape(const std::type_info& type, const PropertyRef& ref)
+{
+    // The core samples scalar values regardless of both coordinates, and
+    // vector values regardless of the column. Watch must keep exact addresses.
+    if (RDK::isScalarWatchableLanguageType(type))
+        return ref.jx == 0 && ref.jy == 0;
+    if (type == typeid(RDK::MDVector<double>) || type == typeid(RDK::MDVector<int>))
+        return ref.jx >= 0 && ref.jy == 0;
+    return ref.jx >= 0 && ref.jy >= 0;
+}
+
+bool watchCellFitsShape(RDK::UEnvironment* env, const PropertyRef& ref)
+{
+    if (!env || ref.jx < 0 || ref.jy < 0)
+        return false;
+    if (ref.jx == 0 && ref.jy == 0)
+        return true; // GetDataReader still checks existence and physical bounds.
+    const auto model = env->GetModel();
+    if (!model)
+        return false;
+    const auto component = model->GetComponentL(ref.component.toStdString(), true);
+    const auto property = component ? component->FindProperty(ref.property.toStdString())
+                                    : RDK::UEPtr<RDK::UIProperty>();
+    return property && fitsPropertyShape(property->GetLanguageType(), ref);
+}
+
 QString watchCellIssue(int channel, const PropertyRef& ref)
 {
+    const bool ru = watchUsesRussian();
     if (channel < 0 || resolveWatchChannel(channel) < 0)
-        return QObject::tr("Channel %1 is unavailable.").arg(channel);
+        return (ru ? QObject::tr("Канал %1 недоступен.") : QObject::tr("Channel %1 is unavailable.")).arg(channel);
     const auto model = RDK::GetModelLock<RDK::UContainer>(channel);
     if (!model || ref.component.isEmpty() || ref.property.isEmpty())
-        return QObject::tr("Choose a component and a property.");
+        return ru ? QObject::tr("Выберите компонент и свойство.") : QObject::tr("Choose a component and a property.");
     const auto component = model->GetComponentL(ref.component.toStdString(), true);
     const auto property = component ? component->FindProperty(ref.property.toStdString())
                                     : RDK::UEPtr<RDK::UIProperty>();
     RDK::UControllerDataReader probe;
     if (!property || !probe.Configure(component, property))
-        return QObject::tr("Source %1.%2 is unavailable.").arg(ref.component, ref.property);
-    const auto& type = property->GetLanguageType();
-    const bool scalar = RDK::isScalarWatchableLanguageType(type);
-    const bool vector = type == typeid(RDK::MDVector<double>) || type == typeid(RDK::MDVector<int>);
-    if (ref.jx >= 0 && ref.jy >= 0 && (!scalar || ref.jx == 0) && (!(scalar || vector) || ref.jy == 0))
+        return (ru ? QObject::tr("Источник %1.%2 недоступен.") : QObject::tr("Source %1.%2 is unavailable."))
+            .arg(ref.component, ref.property);
+    if (fitsPropertyShape(property->GetLanguageType(), ref))
     {
         probe.SetMatrixCoord(ref.jx, ref.jy);
         if (probe.Update())
             return {};
     }
-    return QObject::tr("Source %1.%2 (%3, %4) is unavailable.")
+    return (ru ? QObject::tr("Источник %1.%2 (%3, %4) недоступен.")
+               : QObject::tr("Source %1.%2 (%3, %4) is unavailable."))
         .arg(ref.component, ref.property).arg(ref.jx).arg(ref.jy);
 }
 

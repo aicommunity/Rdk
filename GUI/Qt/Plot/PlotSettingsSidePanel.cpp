@@ -74,6 +74,7 @@ PlotSettingsSidePanel::PlotSettingsSidePanel(UWatchTab* tab, QWidget* parent)
 
 void PlotSettingsSidePanel::buildUi()
 {
+    const bool ru = NMSDK::Plot::watchUsesRussian();
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(10, 10, 10, 10);
     root->setSpacing(8);
@@ -261,10 +262,12 @@ void PlotSettingsSidePanel::buildUi()
     m_legendVisible = new QCheckBox(tr("Show legend"), displayBox);
     m_titleVisible = new QCheckBox(tr("Show title"), displayBox);
     m_denseGrid = new QCheckBox(tr("Compact charts (all windows)"), displayBox);
-    m_syncXBtn = new QPushButton(tr("Sync time window duration"), displayBox);
-    m_syncXBtn->setToolTip(tr("Copy the visible duration. Other time plots keep their own start and tracking mode."));
-    m_syncXBoundsBtn = new QPushButton(tr("Freeze at these time bounds"), displayBox);
-    m_syncXBoundsBtn->setToolTip(tr("Use the same start and end on all time plots. Turn off tracking."));
+    m_syncXBtn = new QPushButton(ru ? tr("Синхронизировать длительность") : tr("Sync time window duration"), displayBox);
+    m_syncXBtn->setToolTip(ru ? tr("Скопировать длительность окна. Начало и режим слежения на остальных графиках сохранятся.")
+                             : tr("Copy the visible duration. Other time plots keep their own start and tracking mode."));
+    m_syncXBoundsBtn = new QPushButton(ru ? tr("Зафиксировать границы времени") : tr("Freeze at these time bounds"), displayBox);
+    m_syncXBoundsBtn->setToolTip(ru ? tr("Установить одинаковое начало и конец на всех временных графиках. Отключить слежение.")
+                                   : tr("Use the same start and end on all time plots. Turn off tracking."));
     m_resetViewBtn = new QPushButton(tr("Reset view"), displayBox);
     m_autoScaleBtn = new QPushButton(tr("Auto-scale Y"), displayBox);
     m_toggleLegendsBtn = new QPushButton(tr("Toggle all legends"), displayBox);
@@ -328,9 +331,10 @@ void PlotSettingsSidePanel::buildUi()
     m_channelSpin->setObjectName(QStringLiteral("watchFixedChannel"));
     m_channelSpin->setRange(0, 255);
     m_channelSpin->setKeyboardTracking(false);
-    m_followChannel = new QCheckBox(tr("Follow active channel"), selectedBox);
+    m_followChannel = new QCheckBox(ru ? tr("Следовать за активным каналом") : tr("Follow active channel"), selectedBox);
     m_followChannel->setObjectName(QStringLiteral("watchFollowActiveChannel"));
-    m_followChannel->setToolTip(tr("Use the selected channel instead of a fixed channel number."));
+    m_followChannel->setToolTip(ru ? tr("При переключении канала показывать данные выбранного канала.")
+                                   : tr("Use the selected channel instead of a fixed channel number."));
     m_yShift = new QDoubleSpinBox(selectedBox);
     m_yShift->setLocale(QLocale::c());
     m_yShift->setDecimals(3);
@@ -339,7 +343,7 @@ void PlotSettingsSidePanel::buildUi()
     m_bindingLabel->setWordWrap(true);
     m_bindingLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
     selectedForm->addRow(tr("Name"), m_serieName);
-    selectedForm->addRow(tr("Channel"), m_channelSpin);
+    selectedForm->addRow(ru ? tr("Канал") : tr("Channel"), m_channelSpin);
     selectedForm->addRow(QString(), m_followChannel);
     selectedForm->addRow(tr("Y shift"), m_yShift);
     selectedForm->addRow(tr("Binding"), m_bindingLabel);

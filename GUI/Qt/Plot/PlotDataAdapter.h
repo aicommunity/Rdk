@@ -21,6 +21,9 @@ namespace Plot
 
 /// Return an existing concrete channel, or -1 for an unavailable binding.
 int resolveWatchChannel(int channel);
+/// Called under the same channel lock as reader registration.
+bool watchCellFitsShape(RDK::UEnvironment* env, const PropertyRef& ref);
+bool watchUsesRussian();
 /// Validate a concrete Y(t) source without registering or retaining a live reader.
 QString watchCellIssue(int channel, const PropertyRef& ref);
 bool latestReaderValue(RDK::UControllerDataReader* reader, double& outValue);

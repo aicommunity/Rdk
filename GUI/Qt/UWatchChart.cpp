@@ -1382,10 +1382,12 @@ bool UWatchChart::eventFilter(QObject* watched, QEvent* event)
             {
                 WatchPropertyDragRef ref;
                 QString issue;
+                const bool ru = watchUsesRussian();
                 if (!WatchTab || !WatchPropertyDndPayload::decode(e->mimeData(), ref))
-                    issue = tr("Invalid property address.");
+                    issue = ru ? tr("Неверный адрес свойства.") : tr("Invalid property address.");
                 else if (!canAddVizKind(VizKind::TimeSeries))
-                    issue = tr("XY requires two properties. Use Add series to choose both X and Y.");
+                    issue = ru ? tr("Для XY нужны два свойства. Выберите X и Y через команду добавления ряда.")
+                               : tr("XY requires two properties. Use Add series to choose both X and Y.");
                 else if (event->type() != QEvent::DragMove)
                     issue = watchCellIssue(ref.channel, {ref.component, ref.property, ref.jx, ref.jy});
                 if (issue.isEmpty() && event->type() == QEvent::Drop)
@@ -1394,7 +1396,8 @@ bool UWatchChart::eventFilter(QObject* watched, QEvent* event)
                                                      ref.jx, ref.jy, ref.channel))
                         emit chartActivated(chartIndex);
                     else
-                        issue = tr("Could not add this source to the chart.");
+                        issue = ru ? tr("Не удалось добавить источник на график.")
+                                   : tr("Could not add this source to the chart.");
                 }
                 if (issue.isEmpty())
                     e->acceptProposedAction();

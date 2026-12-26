@@ -75,6 +75,14 @@ RDK::UELockPtr<RDK::UEnvironment> UWatchSerie::lockReaders(double timeInterval)
     const auto binding = toBinding();
     const bool xy = isXYFamily(vizKind);
     const auto bind = [&](const PropertyRef& prop, RDK::UControllerDataReader*& owned) {
+        if (!watchCellFitsShape(env.Get(), prop))
+        {
+            if (owned && getPropertyReader(env.Get(), prop) == owned)
+                env->UnRegisterDataReader(prop.component.toStdString(), prop.property.toStdString(),
+                                          prop.jx, prop.jy);
+            owned = nullptr;
+            return;
+        }
         // A registered reader can be invalidated by a new model or matrix size.
         // Compare, never dereference, the old address until it has been checked.
         if (owned && getPropertyReader(env.Get(), prop) == owned)

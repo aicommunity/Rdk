@@ -397,7 +397,9 @@ QString UWatchQuickAddDialog::targetIssue() const
     if (!chart)
         return tr("Select a target chart.");
     if (!chart->canAddVizKind(NMSDK::Plot::VizKind::TimeSeries))
-        return tr("XY requires two properties. Use Add series to choose both X and Y.");
+        return NMSDK::Plot::watchUsesRussian()
+            ? tr("Для XY нужны два свойства. Выберите X и Y через команду добавления ряда.")
+            : tr("XY requires two properties. Use Add series to choose both X and Y.");
     return {};
 }
 

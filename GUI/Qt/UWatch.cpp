@@ -33,8 +33,7 @@ UWatch::UWatch(QWidget *parent, RDK::UApplication* app)
 {
     ui->setupUi(this);
     setAccessibleName("UWatch");
-    const auto language=qEnvironmentVariable("NMSDK_TRAINING_LANGUAGE");
-    const bool ru=language=="ru" || (language.isEmpty() && QLocale().language()==QLocale::Russian);
+    const bool ru=NMSDK::Plot::watchUsesRussian();
     m_russian = ru;
     m_legacyAction = ui->menu->addAction(QString());
     m_legacyAction->setObjectName("watchLegacyImport");
