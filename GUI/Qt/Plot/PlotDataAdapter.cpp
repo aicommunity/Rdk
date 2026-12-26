@@ -5,6 +5,9 @@
 #include "../../Core/Engine/UEnvironment.h"
 #include "../../Core/Math/MDMatrix.h"
 #include "../../Core/Math/MDVector.h"
+#include "../../Core/Math/UWatchablePropertyTypes.h"
+#include "../../Core/Engine/UStorage.h"
+#include <QObject>
 
 #include "rdk.h"
 #include <rdk_application.h>
@@ -24,6 +27,32 @@ int resolveWatchChannel(int channel)
 {
     const int resolved = channel == FollowActiveChannel ? Core_GetSelectedChannelIndex() : channel;
     return resolved >= 0 && resolved < Core_GetNumChannels() ? resolved : -1;
+}
+
+QString watchCellIssue(int channel, const PropertyRef& ref)
+{
+    if (channel < 0 || resolveWatchChannel(channel) < 0)
+        return QObject::tr("Channel %1 is unavailable.").arg(channel);
+    const auto model = RDK::GetModelLock<RDK::UContainer>(channel);
+    if (!model || ref.component.isEmpty() || ref.property.isEmpty())
+        return QObject::tr("Choose a component and a property.");
+    const auto component = model->GetComponentL(ref.component.toStdString(), true);
+    const auto property = component ? component->FindProperty(ref.property.toStdString())
+                                    : RDK::UEPtr<RDK::UIProperty>();
+    RDK::UControllerDataReader probe;
+    if (!property || !probe.Configure(component, property))
+        return QObject::tr("Source %1.%2 is unavailable.").arg(ref.component, ref.property);
+    const auto& type = property->GetLanguageType();
+    const bool scalar = RDK::isScalarWatchableLanguageType(type);
+    const bool vector = type == typeid(RDK::MDVector<double>) || type == typeid(RDK::MDVector<int>);
+    if (ref.jx >= 0 && ref.jy >= 0 && (!scalar || ref.jx == 0) && (!(scalar || vector) || ref.jy == 0))
+    {
+        probe.SetMatrixCoord(ref.jx, ref.jy);
+        if (probe.Update())
+            return {};
+    }
+    return QObject::tr("Source %1.%2 (%3, %4) is unavailable.")
+        .arg(ref.component, ref.property).arg(ref.jx).arg(ref.jy);
 }
 
 RDK::UControllerDataReader* getPropertyReader(RDK::UEnvironment* env, const PropertyRef& prop)

@@ -84,7 +84,7 @@ public:
     void captureXSourceIntoResult();
     void captureSourcesIntoResult();
     void captureStyleIntoResult();
-    void capturePresetIntoResult();
+    QString capturePresetIntoResult();
 
     UWatchChart* chart() const { return m_chart; }
     RDK::UApplication* app() const { return m_app; }

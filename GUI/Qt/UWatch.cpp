@@ -3,6 +3,19 @@
 #include "UWatch.h"
 #include "ui_UWatch.h"
 #include "WindowWorkArea.h"
+#include "Plot/PlotDataAdapter.h"
+#include "Plot/UWatchSourcePickerWidget.h"
+#include <QDialogButtonBox>
+#include <QHeaderView>
+#include <QLabel>
+#include <QPushButton>
+#include <QStatusBar>
+#include <QStackedWidget>
+#include <QTableWidget>
+#include <QToolButton>
+#include <QVBoxLayout>
+#include <algorithm>
+#include "../../Core/Application/UApplication.h"
 #include <QDebug>
 #include <QStringList>
 #include <QStyle>
@@ -22,6 +35,18 @@ UWatch::UWatch(QWidget *parent, RDK::UApplication* app)
     setAccessibleName("UWatch");
     const auto language=qEnvironmentVariable("NMSDK_TRAINING_LANGUAGE");
     const bool ru=language=="ru" || (language.isEmpty() && QLocale().language()==QLocale::Russian);
+    m_russian = ru;
+    m_legacyAction = ui->menu->addAction(QString());
+    m_legacyAction->setObjectName("watchLegacyImport");
+    m_legacyAction->setVisible(false);
+    auto* legacyButton = new QToolButton(this);
+    legacyButton->setDefaultAction(m_legacyAction);
+    legacyButton->hide();
+    ui->statusbar->addPermanentWidget(legacyButton);
+    connect(m_legacyAction, &QAction::changed, legacyButton, [this, legacyButton] {
+        legacyButton->setVisible(m_legacyAction->isVisible());
+    });
+    connect(m_legacyAction, &QAction::triggered, this, &UWatch::recoverLegacySeries);
     NMSDK::Gui::UiDensityController::instance()->addMenu(menuBar()->addMenu(ru?"Вид":"View"),ru);
     ui->actionChart_settings->setCheckable(true);
     ui->actionSeries_settings->setCheckable(true);
@@ -46,6 +71,9 @@ bool UWatch::event(QEvent* event)
     switch (event->type())
     {
     case QEvent::Show:
+        updateLegacyAction();
+        scheduleScreenFit();
+        break;
     case QEvent::WindowStateChange:
     case QEvent::LayoutRequest:
         scheduleScreenFit();
@@ -272,7 +300,12 @@ void UWatch::createTab()
     if(!tab.empty())
         index = tab.last()->accessibleName().replace("tab_","").toInt()+1;
 
-    const QString tabKey = QString("tab_%0").arg(index);
+    QString tabKey = QString("tab_%0").arg(index);
+    // Imported or renamed tabs may end in a non-numeric key.
+    while (std::any_of(tab.cbegin(), tab.cend(), [&](UWatchTab* t) {
+        return t->accessibleName() == tabKey;
+    }))
+        tabKey = QStringLiteral("tab_%1").arg(++index);
 
     //создаем каждую новую вкладку с именем tab + номер
     // accessibleName задаём сразу: CalcFullName() → ключ XML Interface.xml
@@ -336,6 +369,8 @@ void UWatch::AUpdateInterface(void){}
 // Возврат интерфейса в исходное состояние
 void UWatch::AClearInterface(void)
 {
+    m_legacyRows.clear();
+    m_legacyAction->setVisible(false);
     int count=tab.count();
     for(int i=count-1;i>=0;i--)
     {
@@ -346,10 +381,238 @@ void UWatch::AClearInterface(void)
 }
 
 // Метод, вызываемый после загрузки проекта
-void UWatch::AAfterLoadProject(void){}
+void UWatch::AAfterLoadProject(void)
+{
+    updateLegacyAction();
+}
 
 // Метод, вызываемый перед закрытием проекта
-void UWatch::ABeforeCloseProject(void){}
+void UWatch::ABeforeCloseProject(void)
+{
+    m_legacyRows.clear();
+    m_legacyAction->setVisible(false);
+}
+
+void UWatch::updateLegacyAction()
+{
+    m_legacyRows.clear();
+    if (application && application->GetProjectOpenFlag())
+        m_legacyRows = NMSDK::Plot::readLegacyWatchRows(application->GetInterfaceXml());
+    m_legacyAction->setText((m_russian ? tr("Прежняя разметка · рядов %1 · восстановить…")
+                                       : tr("Legacy layout · %1 series · recover…")).arg(m_legacyRows.size()));
+    m_legacyAction->setVisible(!m_legacyRows.isEmpty());
+}
+
+void UWatch::recoverLegacySeries()
+{
+    using namespace NMSDK::Plot;
+    if (m_legacyRows.isEmpty() || !application)
+        return;
+    const auto source = m_legacyRows;
+    const auto project = application->GetProjectPath();
+    const bool ru = m_russian;
+    QDialog dialog(this);
+    dialog.setObjectName("watchLegacyReview");
+    dialog.setWindowTitle(ru ? tr("Восстановление наблюдений") : tr("Recover observations"));
+    dialog.resize(910, 650);
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* help = new QLabel(ru
+        ? tr("Отметьте проверенные адреса. Чтобы изменить источник Y(t), выберите строку и нажмите «Сопоставить». "
+             "Будет создана новая вкладка. Прежняя разметка сохранится.")
+        : tr("Check the addresses to use. To change a Y(t) source, select the row and click Map. "
+             "A new tab will be created. The original layout will be preserved."));
+    help->setWordWrap(true);
+    help->setTextFormat(Qt::PlainText);
+    layout->addWidget(help);
+    const auto instructions = help->text();
+    auto* pages = new QStackedWidget(&dialog);
+    layout->addWidget(pages, 1);
+    auto* table = new QTableWidget(source.size(), 3);
+    table->setObjectName("watchLegacyRows");
+    table->setHorizontalHeaderLabels({ru ? tr("Панель / ряд") : tr("Panel / series"),
+                                      ru ? tr("Прежний источник") : tr("Original source"),
+                                      ru ? tr("Новый источник Y(t)") : tr("New Y(t) source")});
+    table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    table->verticalHeader()->hide();
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setSelectionMode(QAbstractItemView::SingleSelection);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    pages->addWidget(table);
+    auto* picker = new UWatchSourcePickerWidget(&dialog);
+    picker->configureForWatch(application, true);
+    picker->setMatrixPickMode(MatrixPickMode::SingleCell);
+    picker->setTimeSeriesCompactMode(true);
+    pages->addWidget(picker);
+    auto* change = new QPushButton(ru ? tr("Сопоставить…") : tr("Map…"));
+    change->setObjectName("watchLegacyMap");
+    layout->addWidget(change);
+    auto* assign = new QPushButton(ru ? tr("Назначить выбранный источник строке")
+                                     : tr("Assign selected source to this row"));
+    assign->setObjectName("watchLegacyAssign");
+    layout->addWidget(assign);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    auto* copy = buttons->button(QDialogButtonBox::Ok);
+    copy->setObjectName("watchLegacyCopy");
+    auto* cancel = buttons->button(QDialogButtonBox::Cancel);
+    const auto cancelText = ru ? tr("Отмена") : cancel->text();
+    layout->addWidget(buttons);
+
+    QVector<DataBinding> mapped(source.size());
+    const auto setMapping = [&](int i, const PropertyRef& ref, int channel, bool selected) {
+        auto* item = table->item(i, 0);
+        const QString issue = watchCellIssue(channel, ref);
+        auto* info = table->item(i, 2);
+        if (!issue.isEmpty())
+        {
+            if (selected)
+                QMessageBox::warning(&dialog, dialog.windowTitle(), issue);
+            else
+                info->setText(issue);
+            return false;
+        }
+        mapped[i].channel = channel;
+        mapped[i].y = {DataRoleKind::Property, ref};
+        const QString text = (ru ? tr("Канал %1 · %2.%3 [%4,%5]") : tr("Channel %1 · %2.%3 [%4,%5]"))
+            .arg(channel).arg(ref.component, ref.property).arg(ref.jx).arg(ref.jy);
+        info->setText(text);
+        info->setToolTip(text);
+        item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+        item->setCheckState(selected ? Qt::Checked : Qt::Unchecked);
+        return true;
+    };
+    for (int i = 0; i < source.size(); ++i)
+    {
+        const auto& row = source[i];
+        auto* id = new QTableWidgetItem(row.frame.section('_', -1) + " / " + row.index);
+        id->setToolTip(row.frame + " / " + row.index);
+        id->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        table->setItem(i, 0, id);
+        const auto axis = [](const QString& axisName, const QString& component, const QString& prop,
+                             const QString& number) {
+            if (component.isEmpty() && prop.isEmpty())
+                return QString();
+            return axisName + " " + component + (prop.isEmpty() ? " #" + number : "." + prop) + " ";
+        };
+        const auto before = row.label + "\n" + axis("X", row.xSource, row.xProperty, row.xNumber)
+            + axis("Y", row.ySource, row.yProperty, row.yNumber)
+            + QStringLiteral("[%1,%2]").arg(row.matrixRow).arg(row.matrixCol);
+        auto* original = new QTableWidgetItem(before);
+        original->setToolTip(before);
+        table->setItem(i, 1, original);
+        auto* status = new QTableWidgetItem;
+        table->setItem(i, 2, status);
+        if (row.hasNamedTimeSeries())
+            setMapping(i, {row.ySource, row.yProperty, row.matrixRow, row.matrixCol}, 0, false);
+        else if (row.type == "256")
+            status->setText(ru ? tr("Моменты импульсов. Укажите источник Y(t).")
+                               : tr("Event times. Choose a Y(t) source."));
+        else if (row.matrixRow < 0 || row.matrixCol < 0)
+            status->setText(ru ? tr("Неверный индекс. Укажите ячейку.")
+                               : tr("Invalid index. Choose a cell."));
+        else if (row.xSource.isEmpty() && row.ySource.isEmpty())
+            status->setText(ru ? tr("Укажите компонент и свойство.") : tr("Choose a component and property."));
+        else
+            status->setText(ru ? tr("Номер выхода. Укажите свойство.") : tr("Output number. Choose a property."));
+    }
+    table->resizeRowsToContents();
+    table->selectRow(0);
+    const auto refresh = [&] {
+        int n = 0;
+        for (int i = 0; i < source.size(); ++i)
+            n += table->item(i, 0)->checkState() == Qt::Checked;
+        const bool editing = pages->currentWidget() == picker;
+        copy->setVisible(!editing);
+        copy->setEnabled(!editing && n > 0);
+        change->setVisible(!editing);
+        change->setEnabled(table->currentRow() >= 0);
+        assign->setVisible(editing);
+        cancel->setText(editing ? (ru ? tr("Назад") : tr("Back")) : cancelText);
+        copy->setText((ru ? tr("Создать копию (%1 из %2)") : tr("Create copy (%1 of %2)"))
+                       .arg(n).arg(source.size()));
+        assign->setEnabled(table->currentRow() >= 0 && picker->isComplete() && picker->cells().size() == 1);
+    };
+    connect(table, &QTableWidget::itemChanged, &dialog, refresh);
+    connect(table, &QTableWidget::currentCellChanged, &dialog, refresh);
+    connect(picker, &UWatchSourcePickerWidget::selectionChanged, &dialog, refresh);
+    const auto showTable = [&] {
+        pages->setCurrentWidget(table);
+        help->setText(instructions);
+        refresh();
+    };
+    connect(change, &QPushButton::clicked, &dialog, [&] {
+        if (table->currentRow() < 0)
+            return;
+        const auto original = table->item(table->currentRow(), 1)->text();
+        help->setText((ru ? tr("Выберите источник Y(t) для ряда %1") : tr("Choose a Y(t) source for %1"))
+                      .arg(original));
+        pages->setCurrentWidget(picker);
+        refresh();
+    });
+    connect(assign, &QPushButton::clicked, &dialog, [&] {
+        const auto cells = picker->cells();
+        if (table->currentRow() < 0 || !picker->isComplete() || cells.size() != 1)
+            return;
+        if (!setMapping(table->currentRow(), {picker->componentLongName(), picker->propertyName(),
+                                              cells.first().jx, cells.first().jy}, picker->channelIndex(), true))
+            return;
+        table->resizeRowsToContents();
+        showTable();
+    });
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, [&] {
+        if (pages->currentWidget() == picker)
+            showTable();
+        else
+            dialog.reject();
+    });
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    refresh();
+    if (dialog.exec() != QDialog::Accepted || project != application->GetProjectPath())
+        return;
+
+    PlotDocument doc;
+    for (int i = 0; i < source.size(); ++i)
+    {
+        if (table->item(i, 0)->checkState() != Qt::Checked)
+            continue;
+        const auto& row = source[i];
+        const auto& binding = mapped[i];
+        const auto issue = watchCellIssue(binding.channel, binding.y.prop);
+        if (!issue.isEmpty() || CalculationModeFlag.Get())
+        {
+            QMessageBox::warning(this, dialog.windowTitle(), issue.isEmpty()
+                ? (ru ? tr("Сначала остановите расчёт.") : tr("Stop the calculation first.")) : issue);
+            return;
+        }
+        if (doc.panels.isEmpty() || doc.panels.last().title != row.frame)
+        {
+            PlotPanel panel;
+            panel.title = row.frame;
+            doc.panels.append(panel);
+        }
+        PlotSeries series;
+        series.binding = binding;
+        series.enabled = row.visible;
+        series.yOffset = row.offset;
+        const auto& ref = binding.y.prop;
+        // A manually reassigned signal must not be labelled as the old one.
+        if (row.hasNamedTimeSeries() && binding.channel == 0 && ref.component == row.ySource
+            && ref.property == row.yProperty && ref.jx == row.matrixRow && ref.jy == row.matrixCol)
+            series.visual.displayName = row.label;
+        else
+            series.visual.displayName = table->item(i, 2)->text();
+        series.visual.color = row.color;
+        series.visual.width = row.width;
+        doc.panels.last().series.append(series);
+    }
+    if (!doc.panels.isEmpty())
+    {
+        doc.gridRows = doc.panels.size();
+        reassignPlotObjectIds(doc);
+        createTab();
+        getCurrentTab()->applyPlotDocument(doc);
+    }
+}
 
 // Метод, вызываемый перед сбросом модели
 void UWatch::ABeforeReset(void){}

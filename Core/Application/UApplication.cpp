@@ -1640,6 +1640,9 @@ bool UApplication::CreateAutocreatedProject(const std::string& model_classname,
 bool UApplication::CreateProject(const std::string &file_name, RDK::TProjectConfig &project_config)
 {
  CloseProject();
+ // SaveProject runs before the first OpenProject, including when a previous
+ // load failed without setting ProjectOpenFlag. Start with no inherited XML.
+ InterfaceXml.Destroy();
 
  UApplication::SetNumChannels(project_config.NumChannels);
 
@@ -2584,6 +2587,22 @@ bool UApplication::SaveProject(void)
  FixSavePoint(HistoryXml);
 try
 {
+ // Qt recreates its own interface tree. The original C++Builder Watch layout
+ // remains available for a later import, even after saving a partial mapping.
+ RDK::USerStorageXML legacyWatch;
+ InterfaceXml.SelectRoot();
+ const bool hasLegacyWatch = InterfaceXml.SelectNode("UWatchForm");
+ if(hasLegacyWatch)
+ {
+  std::string form;
+  InterfaceXml.SaveFromNode(form,false);
+  InterfaceXml.SelectRoot();
+  if(form.empty() || !legacyWatch.Load(form,"UWatchForm"))
+  {
+   RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", "Core-SaveProject: cannot preserve UWatchForm");
+   return false;
+  }
+ }
  InterfaceXml.Create(std::string("Interfaces"));
  InterfaceXml.SelectNodeRoot(std::string("Interfaces"));
  RDK::UIVisualControllerStorage::SaveParameters(InterfaceXml);
@@ -2591,6 +2610,14 @@ try
  const size_t n_ctrl = RDK::UIVisualControllerStorage::InterfaceUpdaters.size();
  InterfaceXml.SelectRoot();
  const int n_nodes = InterfaceXml.GetNumNodes();
+ // Keep the shutdown guard below based on live controllers only. A BCB
+ // controller, if present, has already written its own current UWatchForm.
+ if(hasLegacyWatch && !InterfaceXml.GetNumNodes("UWatchForm")
+    && !InterfaceXml.LoadToNode(legacyWatch,false))
+ {
+  RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", "Core-SaveProject: cannot restore UWatchForm");
+  return false;
+ }
  RLOG(RDK_EX_INFO, RDK_SYS_MESSAGE, "sys",
       std::string("Core-SaveProject: Interface controllers=")
           + RDK::sntoa(static_cast<int>(n_ctrl))
@@ -2738,6 +2765,8 @@ bool UApplication::CloseProject(void)
 
 
  RDK::UIVisualControllerStorage::ClearInterface();
+ // Autosave has finished. The next project must never reuse this layout.
+ InterfaceXml.Destroy();
 // if(UServerControlForm)
 //  UServerControlForm->ServerRestartTimer->Enabled=false;
 

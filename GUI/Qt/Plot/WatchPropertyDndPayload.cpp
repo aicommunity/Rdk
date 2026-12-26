@@ -36,9 +36,13 @@ bool WatchPropertyDndPayload::decode(const QMimeData* mime, WatchPropertyDragRef
         return false;
     out.component = parts.at(0).trimmed();
     out.property = parts.at(1).trimmed();
-    out.jx = parts.size() > 2 ? parts.at(2).toInt() : 0;
-    out.jy = parts.size() > 3 ? parts.at(3).toInt() : 0;
-    out.channel = parts.size() > 4 ? parts.at(4).toInt() : 0;
+    const auto address = [&parts](int field, int& value) {
+        bool ok = false;
+        value = parts.value(field).toInt(&ok);
+        return ok && value >= 0;
+    };
+    if (!address(2, out.jx) || !address(3, out.jy) || !address(4, out.channel))
+        return false;
     return !out.component.isEmpty() && !out.property.isEmpty();
 }
 

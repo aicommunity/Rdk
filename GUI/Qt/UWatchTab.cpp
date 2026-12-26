@@ -1432,7 +1432,8 @@ bool UWatchTab::duplicatePanel(int chartIndex)
     int cols = tabColNumber > 0 ? tabColNumber : 1;
     int rows = (need + cols - 1) / cols;
     createGridLayout(rows, cols);
-    setActiveChart(countGraphs() - 1);
+    // Completing a grid row can append blank charts after the copy.
+    setActiveChart(graph.indexOf(dst));
     return true;
 }
 

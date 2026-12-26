@@ -25,6 +25,7 @@
 #include "UVisualControllerWidget.h"
 #include "Plot/WatchDebug.h"
 #include "Plot/WatchPropertyDndPayload.h"
+#include "Plot/PlotDataAdapter.h"
 #include <QDragEnterEvent>
 #include <QDragMoveEvent>
 #include <QDropEvent>
@@ -1359,40 +1360,36 @@ bool UWatchChart::eventFilter(QObject* watched, QEvent* event)
 {
     if (chartView && watched == chartView->viewport())
     {
-        if (event->type() == QEvent::DragEnter)
-        {
-            auto* e = static_cast<QDragEnterEvent*>(event);
-            if (e->mimeData()
-                && e->mimeData()->hasFormat(NMSDK::Plot::WatchPropertyDndPayload::mimeType()))
-            {
-                e->acceptProposedAction();
-                return true;
-            }
-        }
-        if (event->type() == QEvent::DragMove)
-        {
-            auto* e = static_cast<QDragMoveEvent*>(event);
-            if (e->mimeData()
-                && e->mimeData()->hasFormat(NMSDK::Plot::WatchPropertyDndPayload::mimeType()))
-            {
-                e->acceptProposedAction();
-                return true;
-            }
-        }
-        if (event->type() == QEvent::Drop)
+        if (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove
+            || event->type() == QEvent::Drop)
         {
             auto* e = static_cast<QDropEvent*>(event);
-            NMSDK::Plot::WatchPropertyDragRef ref;
-            if (WatchTab && NMSDK::Plot::WatchPropertyDndPayload::decode(e->mimeData(), ref))
+            using namespace NMSDK::Plot;
+            if (e->mimeData() && e->mimeData()->hasFormat(WatchPropertyDndPayload::mimeType()))
             {
-                emit chartActivated(chartIndex);
-                WatchTab->quickAddTimeSeries(chartIndex,
-                                             ref.component,
-                                             ref.property,
-                                             ref.jx,
-                                             ref.jy,
-                                             ref.channel);
-                e->acceptProposedAction();
+                WatchPropertyDragRef ref;
+                QString issue;
+                if (!WatchTab || !WatchPropertyDndPayload::decode(e->mimeData(), ref))
+                    issue = tr("Invalid property address.");
+                else if (!canAddVizKind(VizKind::TimeSeries))
+                    issue = tr("XY requires two properties. Use Add series to choose both X and Y.");
+                else if (event->type() != QEvent::DragMove)
+                    issue = watchCellIssue(ref.channel, {ref.component, ref.property, ref.jx, ref.jy});
+                if (issue.isEmpty() && event->type() == QEvent::Drop)
+                {
+                    if (WatchTab->quickAddTimeSeries(chartIndex, ref.component, ref.property,
+                                                     ref.jx, ref.jy, ref.channel))
+                        emit chartActivated(chartIndex);
+                    else
+                        issue = tr("Could not add this source to the chart.");
+                }
+                if (issue.isEmpty())
+                    e->acceptProposedAction();
+                else
+                {
+                    e->ignore();
+                    QToolTip::showText(QCursor::pos(), issue, chartView->viewport());
+                }
                 return true;
             }
         }

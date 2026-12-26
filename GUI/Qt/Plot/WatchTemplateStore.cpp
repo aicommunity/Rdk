@@ -9,6 +9,7 @@
 #include <QFile>
 #include <QSaveFile>
 #include <QXmlStreamReader>
+#include <QRegularExpression>
 
 namespace NMSDK
 {
@@ -159,6 +160,67 @@ void reassignPlotObjectIds(PlotDocument& doc)
         for (PlotSeries& serie : panel.series)
             serie.id = makePlotObjectId(QStringLiteral("serie"));
     }
+}
+
+QVector<LegacyWatchRow> readLegacyWatchRows(const RDK::USerStorageXML& interfaces)
+{
+    // Historical series use numeric XML tag names. Use the original reader
+    // and a private cursor, leaving the application's current node untouched.
+    std::string text;
+    RDK::USerStorageXML xml;
+    QVector<LegacyWatchRow> rows;
+    if (!interfaces.Save(text, false) || text.find("<UWatchForm") == std::string::npos
+        || !xml.Load(text, "Interfaces") || !xml.SelectNode("UWatchForm"))
+        return rows;
+    const QRegularExpression number(QStringLiteral("^[0-9]+$"));
+    const auto value = [&xml](const char* key) {
+        return QString::fromStdString(xml.ReadString(key, "")).trimmed();
+    };
+    const auto coordinate = [&value](const char* key) {
+        const auto text = value(key);
+        bool ok = false;
+        const int address = text.toInt(&ok);
+        return ok ? address : (text.isEmpty() ? 0 : -1);
+    };
+    const int frames = xml.GetNumNodes();
+    for (int i = 0; i < frames; ++i)
+    {
+        if (!xml.SelectNode(i))
+            continue;
+        const auto frame = QString::fromStdString(xml.GetNodeName());
+        const int count = frame.startsWith(QStringLiteral("UWatchFrame_")) ? xml.GetNumNodes() : 0;
+        for (int j = 0; j < count; ++j)
+        {
+            if (!xml.SelectNode(j))
+                continue;
+            LegacyWatchRow row;
+            row.index = QString::fromStdString(xml.GetNodeName());
+            if (number.match(row.index).hasMatch())
+            {
+                row.frame = frame;
+                row.label = value("Legend");
+                row.type = value("Type");
+                row.xSource = value("XDataSourceName");
+                row.xProperty = value("XOutputIndexNew");
+                row.xNumber = value("XOutputIndex");
+                row.ySource = value("YDataSourceName");
+                row.yProperty = value("YOutputIndexNew");
+                row.yNumber = value("YOutputIndex");
+                row.matrixRow = coordinate("MRow");
+                row.matrixCol = coordinate("MCol");
+                row.offset = value("YShift").replace(',', '.').toDouble();
+                row.visible = xml.ReadInteger("Visible", 1) != 0;
+                row.width = qBound(1, xml.ReadInteger("LineWidth", 2), 10);
+                const int bgr = xml.ReadInteger("Color", -1);
+                if (bgr >= 0)
+                    row.color = QColor(bgr & 255, (bgr >> 8) & 255, (bgr >> 16) & 255);
+                rows.append(row);
+            }
+            xml.SelectUp();
+        }
+        xml.SelectUp();
+    }
+    return rows;
 }
 
 } // namespace Plot
