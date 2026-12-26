@@ -36,7 +36,6 @@ UModernDiagramContextMenu::UModernDiagramContextMenu(UModernDiagramWidget* owner
     , m_actionCloneComponent(nullptr)
     , m_actionQuickLink(nullptr)
     , m_actionComponentGui(nullptr)
-    , m_contextMenuNode(nullptr)
 {
     createContextMenu();
 }
@@ -219,17 +218,31 @@ void UModernDiagramContextMenu::showMenu(const QPoint& globalPos, UModernDiagram
     if(!m_contextMenu || !m_owner)
         return;
 
-    m_contextMenuNode = node;
+    // Menu actions run after popup(). Reload() can delete and recreate the
+    // scene items in the meantime, even when the underlying model is unchanged.
+    m_targetName = node ? node->nodeName : QString();
+    m_targetScope = m_owner->m_componentName;
+    m_targetChannel = Core_GetSelectedChannelIndex();
+    m_targetProject = m_owner->m_application
+        ? QString::fromLocal8Bit(m_owner->m_application->GetProjectPath().c_str()) : QString();
     updateActionsState();
     m_contextMenu->popup(globalPos);
 }
 
+UModernDiagramNodeItem* UModernDiagramContextMenu::selectedNode() const
+{
+    if(!m_owner || m_targetName.isEmpty() || m_targetScope!=m_owner->m_componentName ||
+       m_targetChannel!=Core_GetSelectedChannelIndex())
+        return nullptr;
+    if(m_owner->m_application && m_targetProject!=QString::fromLocal8Bit(m_owner->m_application->GetProjectPath().c_str()))
+        return nullptr;
+    return m_owner->m_nodeByName.value(m_targetName,nullptr);
+}
+
 QString UModernDiagramContextMenu::getSelectedComponentLongName() const
 {
-    if(!m_contextMenuNode || !m_owner)
-        return QString();
-    return m_owner->m_componentName.isEmpty() ? m_contextMenuNode->nodeName
-                                             : m_owner->m_componentName + "." + m_contextMenuNode->nodeName;
+    if(!selectedNode())return {};
+    return m_targetScope.isEmpty() ? m_targetName : m_targetScope+"."+m_targetName;
 }
 
 QString UModernDiagramContextMenu::getSelectedComponentClassName() const
@@ -265,14 +278,14 @@ void UModernDiagramContextMenu::updateActionsState()
 
 void UModernDiagramContextMenu::componentViewOrBreakLink()
 {
-    if(!m_owner)
+    if(!selectedNode())
         return;
     m_owner->emitViewLinks(getSelectedComponentLongName());
 }
 
 void UModernDiagramContextMenu::componentCreateLink()
 {
-    if(!m_owner)
+    if(!selectedNode())
         return;
 
     m_firstComponentToConnection = getSelectedComponentLongName();
@@ -292,7 +305,7 @@ void UModernDiagramContextMenu::componentCreateLink()
 
 void UModernDiagramContextMenu::componentFinishLink()
 {
-    if(!m_owner)
+    if(!selectedNode())
         return;
 
     m_owner->emitCreateLinks(m_firstComponentToConnection, getSelectedComponentLongName());
@@ -317,7 +330,7 @@ void UModernDiagramContextMenu::componentCancelLink()
 
 void UModernDiagramContextMenu::componentStartSwitching()
 {
-    if(!m_owner)
+    if(!selectedNode())
         return;
 
     m_startSwitchComponent = getSelectedComponentLongName();
@@ -336,7 +349,7 @@ void UModernDiagramContextMenu::componentStartSwitching()
 
 void UModernDiagramContextMenu::componentFinishSwitching()
 {
-    if(!m_owner)
+    if(!selectedNode())
         return;
 
     m_owner->emitSwitchLinks(m_startSwitchComponent, getSelectedComponentLongName());
@@ -360,7 +373,7 @@ void UModernDiagramContextMenu::componentCancelSwitching()
 
 void UModernDiagramContextMenu::componentStartMoving()
 {
-    if(!m_owner)
+    if(!selectedNode())
         return;
 
     m_startMoveComponent = getSelectedComponentLongName();
@@ -379,7 +392,7 @@ void UModernDiagramContextMenu::componentStartMoving()
 
 void UModernDiagramContextMenu::componentFinishMoving()
 {
-    if(!m_owner)
+    if(!selectedNode())
         return;
 
     QString endMoveComponent = getSelectedComponentLongName();
@@ -435,8 +448,8 @@ public:
 
 void UModernDiagramContextMenu::componentRename()
 {
-    if(!m_contextMenuNode || !m_owner)return;
-    const auto previous=m_contextMenuNode->nodeName;
+    if(!selectedNode())return;
+    const auto previous=m_targetName;
     const auto address=getSelectedComponentLongName().toLocal8Bit();
     const auto parent=m_owner->m_componentName;
     RenameDialog dialog(m_owner);
@@ -444,6 +457,8 @@ void UModernDiagramContextMenu::componentRename()
     dialog.setLabelText(tr("Enter new component name"));
     dialog.setTextValue(previous);
     dialog.rename=[&](const QString& name)->QString{
+        if(!selectedNode() || address!=getSelectedComponentLongName().toLocal8Bit())
+            return tr("The selected component has changed. Close this dialog and select the component again.");
         if(name.isEmpty() || name.contains('.') || name.contains(','))
             return tr("Enter a non-empty name without dots or commas.");
         if(name==previous)return {};
@@ -466,7 +481,7 @@ void UModernDiagramContextMenu::componentRename()
 
 void UModernDiagramContextMenu::actionClassDescriptionTriggered()
 {
-    if(!m_contextMenuNode || !m_owner)
+    if(!selectedNode())
         return;
 
     const char* class_name = Model_GetComponentClassName(getSelectedComponentLongName().toLocal8Bit().constData());
@@ -488,20 +503,20 @@ void UModernDiagramContextMenu::actionClassDescriptionTriggered()
 
 void UModernDiagramContextMenu::componentDelete()
 {
-    if(!m_contextMenuNode || !m_owner)
+    if(!selectedNode())
         return;
 
     QList<UModernDiagramNodeItem*> nodesToDelete;
-    nodesToDelete.append(m_contextMenuNode);
+    nodesToDelete.append(selectedNode());
     m_owner->deleteComponents(nodesToDelete);
 }
 
 void UModernDiagramContextMenu::componentCopyNameToClipboard()
 {
-    if(!m_contextMenuNode)
+    if(!selectedNode())
         return;
     QClipboard *clipboard = QApplication::clipboard();
-    clipboard->setText(m_contextMenuNode->nodeName);
+    clipboard->setText(m_targetName);
 }
 
 void UModernDiagramContextMenu::componentCopyLongNameToClipboard()
@@ -512,7 +527,7 @@ void UModernDiagramContextMenu::componentCopyLongNameToClipboard()
 
 void UModernDiagramContextMenu::componentCopyClassNameToClipboard()
 {
-    if(!m_contextMenuNode || !m_owner)
+    if(!selectedNode())
         return;
     const char *className = Model_GetComponentClassName(getSelectedComponentLongName().toLocal8Bit().constData());
     if(className)
@@ -525,7 +540,7 @@ void UModernDiagramContextMenu::componentCopyClassNameToClipboard()
 
 void UModernDiagramContextMenu::componentReset()
 {
-    if(!m_owner)
+    if(!selectedNode())
         return;
     const QString longName = getSelectedComponentLongName();
     Env_Reset(longName.toLocal8Bit().constData());
@@ -536,7 +551,7 @@ void UModernDiagramContextMenu::componentReset()
 
 void UModernDiagramContextMenu::componentCalculate()
 {
-    if(!m_owner)
+    if(!selectedNode())
         return;
     const QString longName = getSelectedComponentLongName();
     Env_Calculate(longName.toLocal8Bit().constData());
@@ -547,7 +562,7 @@ void UModernDiagramContextMenu::componentCalculate()
 
 void UModernDiagramContextMenu::componentDefault()
 {
-    if(!m_owner)
+    if(!selectedNode())
         return;
 
     QString selectedComponentLongName = getSelectedComponentLongName();
@@ -601,7 +616,7 @@ void UModernDiagramContextMenu::componentGUI()
 
 void UModernDiagramContextMenu::componentCopyXMLDescription()
 {
-    if(!m_owner)
+    if(!selectedNode())
         return;
 
     const char *xmlDescription = Model_SaveComponent(getSelectedComponentLongName().toLocal8Bit().constData());
@@ -615,7 +630,7 @@ void UModernDiagramContextMenu::componentCopyXMLDescription()
 
 void UModernDiagramContextMenu::componentCloneComponent()
 {
-    if(!m_owner)
+    if(!selectedNode())
         return;
 
     int res = Model_CloneComponent(getSelectedComponentLongName().toLocal8Bit().constData(), "");
@@ -628,12 +643,12 @@ void UModernDiagramContextMenu::componentCloneComponent()
 
 void UModernDiagramContextMenu::componentQuickLink()
 {
-    if(!m_contextMenuNode || !m_owner)
+    if(!selectedNode())
         return;
 
     UQuickLinkDialog dialog(m_owner, m_owner->m_componentName, m_owner->m_application);
 
-    if(dialog.exec() == QDialog::Accepted)
+    if(dialog.exec() == QDialog::Accepted && selectedNode())
     {
         QString srcComp = dialog.getSourceComponent();
         QString srcProp = dialog.getSourceProperty();
