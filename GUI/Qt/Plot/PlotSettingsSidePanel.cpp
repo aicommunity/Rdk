@@ -268,6 +268,9 @@ void PlotSettingsSidePanel::buildUi()
     m_syncXBoundsBtn = new QPushButton(ru ? tr("Зафиксировать границы времени") : tr("Freeze at these time bounds"), displayBox);
     m_syncXBoundsBtn->setToolTip(ru ? tr("Установить одинаковое начало и конец на всех временных графиках. Отключить слежение.")
                                    : tr("Use the same start and end on all time plots. Turn off tracking."));
+    // Cyrillic fallback fonts may need an extra pixel in the content rectangle.
+    for (auto* action : {m_syncXBtn, m_syncXBoundsBtn})
+        action->setMinimumHeight(qMax(action->fontMetrics().height() + 10, action->sizeHint().height() + 4));
     m_resetViewBtn = new QPushButton(tr("Reset view"), displayBox);
     m_autoScaleBtn = new QPushButton(tr("Auto-scale Y"), displayBox);
     m_toggleLegendsBtn = new QPushButton(tr("Toggle all legends"), displayBox);
