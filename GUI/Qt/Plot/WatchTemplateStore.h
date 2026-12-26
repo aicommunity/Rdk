@@ -34,6 +34,26 @@ bool loadWatchTemplateFile(const QString& filePath, PlotDocument& doc, QString* 
 /// Assign fresh PanelId/SerieId values (safe when applying a template onto a live tab).
 void reassignPlotObjectIds(PlotDocument& doc);
 
+/// One original BCB entry, including incomplete addresses and repeated signals.
+struct LegacyWatchRow
+{
+    QString frame, index, label, type;
+    QString xSource, xProperty, xNumber, ySource, yProperty, yNumber;
+    int matrixRow = 0, matrixCol = 0;
+    double offset = 0;
+    QColor color = Qt::blue;
+    int width = 2;
+    bool visible = true;
+    bool hasNamedTimeSeries() const
+    {
+        // 0x100 contains event times, not scalar Y(t) samples.
+        return type == QStringLiteral("512") && xSource.isEmpty()
+            && !ySource.isEmpty() && !yProperty.isEmpty() && matrixRow >= 0 && matrixCol >= 0;
+    }
+};
+
+QVector<LegacyWatchRow> readLegacyWatchRows(const RDK::USerStorageXML& interfaces);
+
 } // namespace Plot
 } // namespace NMSDK
 

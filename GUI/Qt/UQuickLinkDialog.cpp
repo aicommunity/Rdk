@@ -1,5 +1,8 @@
 #include "UQuickLinkDialog.h"
 #include <QHeaderView>
+#include <QHash>
+#include "../../Deploy/Include/rdk_cpp_init.h"
+#include "../../Core/Engine/UNet.h"
 #include <QMessageBox>
 
 UQuickLinkDialog::UQuickLinkDialog(QWidget *parent, const QString& componentName, RDK::UApplication *app)
@@ -68,9 +71,14 @@ UQuickLinkDialog::UQuickLinkDialog(QWidget *parent, const QString& componentName
 
     // Кнопки
     QHBoxLayout* buttonLayout = new QHBoxLayout();
-    buttonLayout->addStretch();
+    m_preview = new QLabel(this);
+    m_preview->setTextFormat(Qt::PlainText);
+    m_preview->setWordWrap(true);
+    m_preview->setMinimumWidth(0);
+    buttonLayout->addWidget(m_preview,1);
 
     m_createButton = new QPushButton(tr("Create Link"));
+    m_createButton->setToolTip(tr("Создать связь между выбранными свойствами / Connect the selected properties"));
     m_createButton->setEnabled(false);
     buttonLayout->addWidget(m_createButton);
 
@@ -86,14 +94,20 @@ UQuickLinkDialog::UQuickLinkDialog(QWidget *parent, const QString& componentName
     // Подключаем сигналы
     connect(m_outputFilter, &QLineEdit::textChanged, this, &UQuickLinkDialog::onFilterChanged);
     connect(m_inputFilter, &QLineEdit::textChanged, this, &UQuickLinkDialog::onFilterChanged);
-    connect(m_outputTree, &QTreeWidget::itemClicked, this, &UQuickLinkDialog::onOutputSelected);
-    connect(m_inputTree, &QTreeWidget::itemClicked, this, &UQuickLinkDialog::onInputSelected);
-    connect(m_createButton, &QPushButton::clicked, this, &QDialog::accept);
+    for (auto* tree : {m_outputTree, m_inputTree})
+    {
+        connect(tree, &QTreeWidget::currentItemChanged, this, &UQuickLinkDialog::validateSelection);
+        connect(tree, &QTreeWidget::itemSelectionChanged, this, &UQuickLinkDialog::validateSelection);
+        connect(tree, &QTreeWidget::itemCollapsed, this, &UQuickLinkDialog::validateSelection);
+        connect(tree, &QTreeWidget::itemExpanded, this, &UQuickLinkDialog::validateSelection);
+    }
+    connect(m_createButton, &QPushButton::clicked, this, &UQuickLinkDialog::accept);
     connect(m_cancelButton, &QPushButton::clicked, this, &QDialog::reject);
 
     // Заполняем списки
     populateOutputs();
     populateInputs();
+    annotatePorts();
 }
 
 UQuickLinkDialog::~UQuickLinkDialog()
@@ -104,12 +118,13 @@ QString UQuickLinkDialog::getSelectedOutput() const
 {
     if(m_selectedSourceComponent.isEmpty())
         return m_selectedSourceProperty;
-    return m_selectedSourceComponent + "." + m_selectedSourceProperty;
+    return getSourceComponent() + "." + m_selectedSourceProperty;
 }
 
 QString UQuickLinkDialog::getSourceComponent() const
 {
-    return m_selectedSourceComponent;
+    return m_componentName.isEmpty() || m_selectedSourceComponent.isEmpty()
+        ?m_selectedSourceComponent:m_componentName+"."+m_selectedSourceComponent;
 }
 
 QString UQuickLinkDialog::getSourceProperty() const
@@ -121,12 +136,13 @@ QString UQuickLinkDialog::getSelectedInput() const
 {
     if(m_selectedTargetComponent.isEmpty())
         return m_selectedTargetProperty;
-    return m_selectedTargetComponent + "." + m_selectedTargetProperty;
+    return getTargetComponent() + "." + m_selectedTargetProperty;
 }
 
 QString UQuickLinkDialog::getTargetComponent() const
 {
-    return m_selectedTargetComponent;
+    return m_componentName.isEmpty() || m_selectedTargetComponent.isEmpty()
+        ?m_selectedTargetComponent:m_componentName+"."+m_selectedTargetComponent;
 }
 
 QString UQuickLinkDialog::getTargetProperty() const
@@ -147,48 +163,117 @@ void UQuickLinkDialog::onFilterChanged(const QString& text)
     }
 }
 
-void UQuickLinkDialog::onOutputSelected(QTreeWidgetItem* item, int column)
-{
-    Q_UNUSED(column);
-
-    if(!item || item->childCount() > 0)
-    {
-        // Это группа, а не конечный элемент
-        m_selectedSourceComponent.clear();
-        m_selectedSourceProperty.clear();
-    }
-    else
-    {
-        m_selectedSourceComponent = item->data(0, Qt::UserRole).toString();
-        m_selectedSourceProperty = item->data(1, Qt::UserRole).toString();
-    }
-
-    validateSelection();
-}
-
-void UQuickLinkDialog::onInputSelected(QTreeWidgetItem* item, int column)
-{
-    Q_UNUSED(column);
-
-    if(!item || item->childCount() > 0)
-    {
-        // Это группа, а не конечный элемент
-        m_selectedTargetComponent.clear();
-        m_selectedTargetProperty.clear();
-    }
-    else
-    {
-        m_selectedTargetComponent = item->data(0, Qt::UserRole).toString();
-        m_selectedTargetProperty = item->data(1, Qt::UserRole).toString();
-    }
-
-    validateSelection();
-}
-
 void UQuickLinkDialog::validateSelection()
 {
-    bool canCreate = !m_selectedSourceProperty.isEmpty() && !m_selectedTargetProperty.isEmpty();
-    m_createButton->setEnabled(canCreate);
+    auto endpoint = [](QTreeWidget* tree, QString& component, QString& property) {
+        component.clear();
+        property.clear();
+        auto* item = tree->currentItem();
+        if (!item || !item->parent() || !item->isSelected() || item->isHidden() ||
+            item->parent()->isHidden() || !item->parent()->isExpanded())
+            return;
+        component = item->data(0, Qt::UserRole).toString();
+        property = item->data(1, Qt::UserRole).toString();
+    };
+    endpoint(m_outputTree, m_selectedSourceComponent, m_selectedSourceProperty);
+    endpoint(m_inputTree, m_selectedTargetComponent, m_selectedTargetProperty);
+    bool ready = !m_selectedSourceProperty.isEmpty() && !m_selectedTargetProperty.isEmpty();
+    QString summary;
+    if(ready)
+    {
+        summary=getSelectedOutput()+QStringLiteral(" → ")+getSelectedInput();
+        try
+        {
+            // Use the same input/output and element-type checks as UConnector::ConnectToItem.
+            auto model=RDK::GetModelLock(Core_GetSelectedChannelIndex());
+            auto source=model->GetComponentL<RDK::UContainer>(getSourceComponent().toLocal8Bit().constData(),true);
+            auto target=model->GetComponentL<RDK::UContainer>(getTargetComponent().toLocal8Bit().constData(),true);
+            if(!source || !target)ready=false;
+            else{
+                auto output=RDK::dynamic_pointer_cast<RDK::UIPropertyOutput>(
+                    source->FindProperty(m_selectedSourceProperty.toLocal8Bit().constData()));
+                auto input=RDK::dynamic_pointer_cast<RDK::UIPropertyInput>(
+                    target->FindProperty(m_selectedTargetProperty.toLocal8Bit().constData()));
+                if(!input || !output)ready=false;
+                else if(!input->CompareElemLanguageType(*output)){
+                    summary+="\n"+tr("The input and output element types are incompatible.");
+                    m_createButton->setEnabled(false);
+                    m_preview->setText(summary);
+                    return;
+                }
+                else if(auto matrix=RDK::dynamic_pointer_cast<RDK::UVBaseDataProperty<RDK::MDMatrix<double>>>(output)){
+                    // Runtime shape can change. Do not prohibit connections on the basis of a snapshot.
+                    try {
+                        const auto& data=matrix->GetData();
+                        if(data.GetRows()>0 && data.GetCols()>0)
+                            summary+=tr("\nРазмер выхода / Output size %1 × %2").arg(data.GetRows()).arg(data.GetCols());
+                    }catch(...){/* A lazy output may be unavailable before the first step. */}
+                }
+            }
+        }
+        catch(...){ready=false;}
+        if(!ready)summary+="\n"+tr("The selected input or output is unavailable.");
+    }
+    m_createButton->setEnabled(ready);
+    m_preview->setText(summary);
+}
+
+void UQuickLinkDialog::accept()
+{
+    validateSelection();
+    if (m_createButton->isEnabled())
+        QDialog::accept();
+}
+
+void UQuickLinkDialog::annotatePorts()
+{
+    QHash<QString,QStringList> sources, aliases;
+    bool available=false;
+    try
+    {
+        auto model=RDK::GetModelLock(Core_GetSelectedChannelIndex());
+        auto net=m_componentName.isEmpty()
+            ?RDK::dynamic_pointer_cast<RDK::UNet>(RDK::UEPtr<RDK::UContainer>(model.Get()))
+            :model->GetComponentL<RDK::UNet>(m_componentName.toLocal8Bit().constData(),true);
+        if(net){
+            RDK::UStringLinksList links;
+            net->GetLinks(links,net);
+            for(int i=0;i<links.size();++i){
+                const auto& link=links.GetData()[i];
+                const auto output=QString::fromLocal8Bit((link.Item.Id+"."+link.Item.Name).c_str());
+                for(const auto& input:link.Connector)
+                    sources[QString::fromLocal8Bit((input.Id+"."+input.Name).c_str())].append(output);
+            }
+            for(const auto& pair:net->GetPropertyAliases()){
+                const auto& alias=pair.second;
+                aliases[QString::fromLocal8Bit((alias.ComponentPath+"."+alias.PropertyName).c_str())]
+                    .append(QString::fromLocal8Bit(alias.AliasName.c_str()));
+            }
+            available=true;
+        }
+    }
+    catch(...){available=false;}
+    for(auto* tree:{m_inputTree,m_outputTree}){
+        bool hasAlias=false;
+        for(QTreeWidgetItemIterator it(tree);*it;++it){
+            auto* item=*it;
+            if(!item->parent())continue;
+            const auto key=item->text(0)+"."+item->text(1);
+            const auto full=m_componentName.isEmpty()?key:m_componentName+"."+key;
+            const auto alias=aliases.value(key).join(", ");
+            hasAlias|=!alias.isEmpty();
+            item->setText(2,alias);
+            QString tip=full;
+            if(tree==m_inputTree){
+                const auto names=sources.value(key,sources.value(full));
+                const auto state=!available?tr("Unknown"):names.isEmpty()?tr("Free"):names.join(", ");
+                item->setText(3,state);
+                tip+="\n"+state;
+            }
+            for(int i=0;i<4;++i)item->setToolTip(i,tip);
+        }
+        tree->setColumnHidden(2,!hasAlias);
+    }
 }
 
 void UQuickLinkDialog::populateOutputs()
@@ -321,6 +406,9 @@ void UQuickLinkDialog::filterTree(QTreeWidget* tree, const QString& filter)
 
         topItem->setHidden(!hasVisibleChildren && !filter.isEmpty());
     }
+    if (tree->currentItem() && tree->currentItem()->isHidden())
+        tree->setCurrentItem(nullptr);
+    validateSelection();
 }
 
 QTreeWidgetItem* UQuickLinkDialog::createPropertyItem(const QString& componentName,

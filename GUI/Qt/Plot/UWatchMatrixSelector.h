@@ -35,6 +35,7 @@ public:
 
     /// Bind to matrix/vector property. Returns false if not a matrix/vector type.
     bool bind(const QString& component, const QString& property);
+    bool bind(const QString& component, const QString& property, int channel);
     void clearBinding();
 
     bool isScalarProperty() const { return m_scalar; }
@@ -59,6 +60,7 @@ private:
 
     QString m_component;
     QString m_property;
+    int m_channel = -1;
     int m_propertyType = 0; // 0 unknown, 1..4 as UMatrixFormDialog
     bool m_scalar = true;
     MatrixPickMode m_mode = MatrixPickMode::SingleCell;

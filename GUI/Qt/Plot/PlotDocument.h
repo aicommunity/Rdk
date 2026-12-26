@@ -76,6 +76,10 @@ struct DataRole
     PropertyRef prop;
 };
 
+// Only an explicit user choice may follow the current channel. A missing
+// nonnegative address must never fall back to the currently selected model.
+constexpr int FollowActiveChannel = -1;
+
 struct DataBinding
 {
     int channel = 0;

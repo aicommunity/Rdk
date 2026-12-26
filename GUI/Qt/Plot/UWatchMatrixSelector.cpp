@@ -1,4 +1,5 @@
 #include "UWatchMatrixSelector.h"
+#include "PlotDataAdapter.h"
 
 #include "rdk.h"
 #include <rdk_application.h>
@@ -77,6 +78,7 @@ void UWatchMatrixSelector::clearBinding()
 {
     m_component.clear();
     m_property.clear();
+    m_channel = -1;
     m_propertyType = 0;
     m_scalar = true;
     m_label->setText(tr("Scalar / no matrix selection needed"));
@@ -91,14 +93,21 @@ void UWatchMatrixSelector::clearBinding()
 
 bool UWatchMatrixSelector::bind(const QString& component, const QString& property)
 {
-    RDK::UELockPtr<RDK::UNet> model = RDK::GetModelLock<RDK::UNet>();
+    return bind(component, property, NMSDK::Plot::resolveWatchChannel(NMSDK::Plot::FollowActiveChannel));
+}
+
+bool UWatchMatrixSelector::bind(const QString& component, const QString& property, int channel)
+{
+    if (channel < 0 || NMSDK::Plot::resolveWatchChannel(channel) < 0)
+        return false;
+    RDK::UELockPtr<RDK::UNet> model = RDK::GetModelLock<RDK::UNet>(channel);
     if (!model)
         return false;
 
     RDK::UEPtr<RDK::UNet> comp;
     if (component.isEmpty())
     {
-        comp = RDK::GetModel<RDK::UNet>();
+        comp = model.Get();
     }
     else
     {
@@ -122,6 +131,7 @@ bool UWatchMatrixSelector::bind(const QString& component, const QString& propert
         m_table->setRowCount(0);
         m_table->setColumnCount(0);
         m_scalar = true;
+        m_channel = channel;
         m_propertyType = 0;
         m_component = component;
         m_property = property;
@@ -144,6 +154,7 @@ bool UWatchMatrixSelector::bind(const QString& component, const QString& propert
         return false;
 
     m_scalar = false;
+    m_channel = channel;
     m_component = component;
     m_property = property;
     m_propertyType = type;
@@ -232,6 +243,11 @@ void UWatchMatrixSelector::refreshValues()
         return;
     if (!m_table)
         return;
+    if (m_channel < 0 || NMSDK::Plot::resolveWatchChannel(m_channel) < 0)
+    {
+        clearBinding();
+        return;
+    }
 
     // Preserve selection across refresh. Clearing the table (even briefly) makes
     // isReady()/wizard isComplete() flicker to false and QWizard Next swallows clicks.
@@ -257,7 +273,9 @@ void UWatchMatrixSelector::refreshValues()
     {
         RDK::MDMatrix<double> m;
         {
-            RDK::UELockPtr<RDK::UEngine> engine = RDK::GetEngineLock();
+            RDK::UELockPtr<RDK::UEngine> engine = RDK::GetEngineLock(m_channel);
+            if (!engine)
+                return;
             m = engine->Model_GetComponentPropertyData<RDK::MDMatrix<double>>(comp.c_str(), prop.c_str());
         }
         rows = m.GetRows();
@@ -269,7 +287,9 @@ void UWatchMatrixSelector::refreshValues()
     {
         RDK::MDMatrix<int> m;
         {
-            RDK::UELockPtr<RDK::UEngine> engine = RDK::GetEngineLock();
+            RDK::UELockPtr<RDK::UEngine> engine = RDK::GetEngineLock(m_channel);
+            if (!engine)
+                return;
             m = engine->Model_GetComponentPropertyData<RDK::MDMatrix<int>>(comp.c_str(), prop.c_str());
         }
         rows = m.GetRows();
@@ -281,7 +301,9 @@ void UWatchMatrixSelector::refreshValues()
     {
         RDK::MDVector<double> m;
         {
-            RDK::UELockPtr<RDK::UEngine> engine = RDK::GetEngineLock();
+            RDK::UELockPtr<RDK::UEngine> engine = RDK::GetEngineLock(m_channel);
+            if (!engine)
+                return;
             m = engine->Model_GetComponentPropertyData<RDK::MDVector<double>>(comp.c_str(), prop.c_str());
         }
         rows = m.GetRows();
@@ -293,7 +315,9 @@ void UWatchMatrixSelector::refreshValues()
     {
         RDK::MDVector<int> m;
         {
-            RDK::UELockPtr<RDK::UEngine> engine = RDK::GetEngineLock();
+            RDK::UELockPtr<RDK::UEngine> engine = RDK::GetEngineLock(m_channel);
+            if (!engine)
+                return;
             m = engine->Model_GetComponentPropertyData<RDK::MDVector<int>>(comp.c_str(), prop.c_str());
         }
         rows = m.GetRows();

@@ -153,6 +153,7 @@ public:
     void setHostChromeVisible(bool visible);
     /// Pause / writeSettings / CloseProject — shared exit path for shell.
     void performSessionTeardown();
+    bool confirmProjectChange();
     void notifyShellMenusChanged();
 
     QToolBar* primaryToolBar() const;

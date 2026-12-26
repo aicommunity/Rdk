@@ -11,12 +11,15 @@
 namespace RDK
 {
 struct UControllerDataReader;
+class UEnvironment;
+template<typename T> class UELockPtr;
 }
 
 class UWatchSerie: public NMSDK_QT_CHARTS_BASE(QLineSeries)
 {
 public:
     UWatchSerie();
+    ~UWatchSerie() override;
 
     /// Stable identity persisted in PlotDocument and retained across capture/restore.
     const QString& plotSeriesId() const { return m_plotSeriesId; }
@@ -63,12 +66,17 @@ public:
     }
 
     void setOnlineStatus(bool online);
+    // The returned lock covers validation and the subsequent buffer read.
+    RDK::UELockPtr<RDK::UEnvironment> lockReaders(double timeInterval);
 
     NMSDK::Plot::DataBinding toBinding() const;
     void applyBinding(const NMSDK::Plot::DataBinding& binding, NMSDK::Plot::VizKind viz);
     NMSDK::Plot::PlotSeries toPlotSeries() const;
 
 private:
+    void releaseReaders();
+    void resetSamples();
+    int m_readerChannel = -1;
     QString m_plotSeriesId;
 };
 

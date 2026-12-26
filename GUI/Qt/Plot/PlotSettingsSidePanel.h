@@ -95,6 +95,7 @@ private:
     QCheckBox* m_fixedYRange = nullptr;
     QCheckBox* m_fixedXRange = nullptr;
     QPushButton* m_syncXBtn = nullptr;
+    QPushButton* m_syncXBoundsBtn = nullptr;
     QPushButton* m_resetViewBtn = nullptr;
     QPushButton* m_autoScaleBtn = nullptr;
     QPushButton* m_toggleLegendsBtn = nullptr;
@@ -116,6 +117,7 @@ private:
     QPushButton* m_upSerieBtn = nullptr;
     QPushButton* m_downSerieBtn = nullptr;
     class QSpinBox* m_channelSpin = nullptr;
+    QCheckBox* m_followChannel = nullptr;
     class QSpinBox* m_lineWidth = nullptr;
     QComboBox* m_lineStyle = nullptr;
     QPushButton* m_gotoSourceBtn = nullptr;

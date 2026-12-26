@@ -138,6 +138,8 @@ void savePlotDocument(RDK::USerStorageXML& xml, const PlotDocument& doc)
             xml.WriteFloat("SerieYShift", serie.yOffset);
             xml.WriteInteger("SerieEnabled", serie.enabled ? 1 : 0);
             xml.WriteInteger("SerieChannel", serie.binding.channel);
+            if (serie.binding.channel == FollowActiveChannel)
+                xml.WriteInteger("SerieFollowActive", 1);
             xml.WriteInteger("SerieWindowSize", serie.binding.windowSize);
             xml.WriteInteger("SerieXyMinIntervalMs", serie.binding.xyMinIntervalMs);
             xml.WriteFloat("SerieXyMinDistance", serie.binding.xyMinDistance);
@@ -252,7 +254,12 @@ bool loadPlotDocument(RDK::USerStorageXML& xml, PlotDocument& destination)
             serie.yOffset = xml.ReadFloat("SerieYShift", 0.0);
             serie.enabled = xml.ReadInteger("SerieEnabled", 1) != 0;
 
-            const int channel = xml.ReadInteger("SerieChannel", 0);
+            // Older documents used a channel number (default 0). A broken
+            // negative number alone must not opt in to following the UI.
+            const int savedChannel = xml.ReadInteger("SerieChannel", 0);
+            const int channel = xml.ReadInteger("SerieFollowActive", 0) == 1
+                                    ? FollowActiveChannel
+                                    : (savedChannel == FollowActiveChannel ? -2 : savedChannel);
             serie.binding.channel = channel;
             serie.binding.windowSize = xml.ReadInteger("SerieWindowSize", 10000);
             serie.binding.xyMinIntervalMs = xml.ReadInteger("SerieXyMinIntervalMs", 0);

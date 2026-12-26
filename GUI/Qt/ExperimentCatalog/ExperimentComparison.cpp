@@ -184,7 +184,8 @@ ExperimentComparisonWidget::ExperimentComparisonWidget(bool russian):ru(russian)
     chart->setMouseTracking(true);
     chart->setCursor(Qt::PointingHandCursor);
     chart->setToolTip(ru?"Увеличить график":"Enlarge chart");
-    auto enlarge=new QPushButton(ru?"Увеличить":"Enlarge");
+    enlarge=new QPushButton(ru?"Увеличить":"Enlarge");
+    enlarge->setEnabled(false);
     tools->addWidget(enlarge);
     auto zoom=[this]{
         const int i=selector->currentIndex();
@@ -234,7 +235,7 @@ void ExperimentComparisonWidget::display(const ComparisonData& next){
     QSignalBlocker block(selector);
     auto previous=selector->currentText();selector->clear();for(auto& plot:values.plots)selector->addItem(plot.title);
     selector->setCurrentIndex(qMax(0,selector->findText(previous)));
-    findChild<QPushButton*>("enlargeComparison")->setEnabled(!next.plots.empty());
+    enlarge->setEnabled(!next.plots.empty());
     chart->setVisible(!next.plots.empty());draw();
 }
 bool ExperimentComparisonWidget::eventFilter(QObject* obj,QEvent* ev){
@@ -247,7 +248,7 @@ bool ExperimentComparisonWidget::eventFilter(QObject* obj,QEvent* ev){
         }
     }
     if(obj==chart && ev->type()==QEvent::MouseButtonRelease){
-        findChild<QPushButton*>("enlargeComparison")->click();return true;
+        enlarge->click();return true;
     }
     if(obj==chart && (ev->type()==QEvent::Resize || ev->type()==QEvent::Show))draw();
     return QWidget::eventFilter(obj,ev);
