@@ -68,7 +68,11 @@ UQuickLinkDialog::UQuickLinkDialog(QWidget *parent, const QString& componentName
 
     // Кнопки
     QHBoxLayout* buttonLayout = new QHBoxLayout();
-    buttonLayout->addStretch();
+    m_preview = new QLabel(this);
+    m_preview->setTextFormat(Qt::PlainText);
+    m_preview->setWordWrap(true);
+    m_preview->setMinimumWidth(0);
+    buttonLayout->addWidget(m_preview,1);
 
     m_createButton = new QPushButton(tr("Create Link"));
     m_createButton->setEnabled(false);
@@ -86,9 +90,14 @@ UQuickLinkDialog::UQuickLinkDialog(QWidget *parent, const QString& componentName
     // Подключаем сигналы
     connect(m_outputFilter, &QLineEdit::textChanged, this, &UQuickLinkDialog::onFilterChanged);
     connect(m_inputFilter, &QLineEdit::textChanged, this, &UQuickLinkDialog::onFilterChanged);
-    connect(m_outputTree, &QTreeWidget::itemClicked, this, &UQuickLinkDialog::onOutputSelected);
-    connect(m_inputTree, &QTreeWidget::itemClicked, this, &UQuickLinkDialog::onInputSelected);
-    connect(m_createButton, &QPushButton::clicked, this, &QDialog::accept);
+    for (auto* tree : {m_outputTree, m_inputTree})
+    {
+        connect(tree, &QTreeWidget::currentItemChanged, this, &UQuickLinkDialog::validateSelection);
+        connect(tree, &QTreeWidget::itemSelectionChanged, this, &UQuickLinkDialog::validateSelection);
+        connect(tree, &QTreeWidget::itemCollapsed, this, &UQuickLinkDialog::validateSelection);
+        connect(tree, &QTreeWidget::itemExpanded, this, &UQuickLinkDialog::validateSelection);
+    }
+    connect(m_createButton, &QPushButton::clicked, this, &UQuickLinkDialog::accept);
     connect(m_cancelButton, &QPushButton::clicked, this, &QDialog::reject);
 
     // Заполняем списки
@@ -147,48 +156,30 @@ void UQuickLinkDialog::onFilterChanged(const QString& text)
     }
 }
 
-void UQuickLinkDialog::onOutputSelected(QTreeWidgetItem* item, int column)
-{
-    Q_UNUSED(column);
-
-    if(!item || item->childCount() > 0)
-    {
-        // Это группа, а не конечный элемент
-        m_selectedSourceComponent.clear();
-        m_selectedSourceProperty.clear();
-    }
-    else
-    {
-        m_selectedSourceComponent = item->data(0, Qt::UserRole).toString();
-        m_selectedSourceProperty = item->data(1, Qt::UserRole).toString();
-    }
-
-    validateSelection();
-}
-
-void UQuickLinkDialog::onInputSelected(QTreeWidgetItem* item, int column)
-{
-    Q_UNUSED(column);
-
-    if(!item || item->childCount() > 0)
-    {
-        // Это группа, а не конечный элемент
-        m_selectedTargetComponent.clear();
-        m_selectedTargetProperty.clear();
-    }
-    else
-    {
-        m_selectedTargetComponent = item->data(0, Qt::UserRole).toString();
-        m_selectedTargetProperty = item->data(1, Qt::UserRole).toString();
-    }
-
-    validateSelection();
-}
-
 void UQuickLinkDialog::validateSelection()
 {
-    bool canCreate = !m_selectedSourceProperty.isEmpty() && !m_selectedTargetProperty.isEmpty();
-    m_createButton->setEnabled(canCreate);
+    auto endpoint = [](QTreeWidget* tree, QString& component, QString& property) {
+        component.clear();
+        property.clear();
+        auto* item = tree->currentItem();
+        if (!item || !item->parent() || !item->isSelected() || item->isHidden() ||
+            item->parent()->isHidden() || !item->parent()->isExpanded())
+            return;
+        component = item->data(0, Qt::UserRole).toString();
+        property = item->data(1, Qt::UserRole).toString();
+    };
+    endpoint(m_outputTree, m_selectedSourceComponent, m_selectedSourceProperty);
+    endpoint(m_inputTree, m_selectedTargetComponent, m_selectedTargetProperty);
+    const bool ready = !m_selectedSourceProperty.isEmpty() && !m_selectedTargetProperty.isEmpty();
+    m_createButton->setEnabled(ready);
+    m_preview->setText(ready ? getSelectedOutput() + QStringLiteral(" → ") + getSelectedInput() : QString());
+}
+
+void UQuickLinkDialog::accept()
+{
+    validateSelection();
+    if (m_createButton->isEnabled())
+        QDialog::accept();
 }
 
 void UQuickLinkDialog::populateOutputs()
@@ -321,6 +312,9 @@ void UQuickLinkDialog::filterTree(QTreeWidget* tree, const QString& filter)
 
         topItem->setHidden(!hasVisibleChildren && !filter.isEmpty());
     }
+    if (tree->currentItem() && tree->currentItem()->isHidden())
+        tree->setCurrentItem(nullptr);
+    validateSelection();
 }
 
 QTreeWidgetItem* UQuickLinkDialog::createPropertyItem(const QString& componentName,

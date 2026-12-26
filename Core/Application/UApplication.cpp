@@ -12,6 +12,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
+#include <random>
 #include <cstdlib>
 #include <filesystem>
 #include <optional>
@@ -1680,10 +1682,7 @@ bool UApplication::CreateProject(const std::string &file_name, RDK::TProjectConf
 
  if(SaveProject())
  {
-  fstream file((ProjectPath+project_config.DescriptionFileName).c_str(),ios::out | ios::trunc);
-  file<<project_config.ProjectDescription;
-  file.flush();
-  file.close();
+  // SaveProject has already verified the description and all channel files.
   return OpenProject(ProjectPath+ProjectFileName);
  }
  else
@@ -2576,6 +2575,7 @@ bool UApplication::SaveProject(void)
 
  int selected_channel_index=Core_GetSelectedChannelIndex();
  bool is_saved(false);
+ bool success=true;
 
  ProjectXml.Create("Project");
  Project->WriteToXml(ProjectXml);
@@ -2613,7 +2613,12 @@ try
  TProjectConfig config=Project->GetConfig();
  ProjectXml.SelectNodeRoot("Project/General");
 
- SaveFileSafe(ProjectPath+config.DescriptionFileName,config.ProjectDescription,"save.tmp",3);
+ if(!config.DescriptionFileName.empty() &&
+    !SaveFileSafe(ProjectPath+config.DescriptionFileName,config.ProjectDescription,"save.tmp",3))
+ {
+  success=false;
+  RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("Core-SaveProject: Cannot write description: ")+config.DescriptionFileName);
+ }
 
  if(!config.InterfaceFileName.empty() && !skip_interface_file)
  {
@@ -2624,10 +2629,12 @@ try
  }
  else if(config.InterfaceFileName.empty() && !skip_interface_file)
  {
-  ProjectXml.WriteString("InterfaceFileName","Interface.xml");
+  config.InterfaceFileName="Interface.xml";
+  ProjectXml.WriteString("InterfaceFileName",config.InterfaceFileName);
   is_saved=InterfaceXml.SaveToFile(ProjectPath+config.InterfaceFileName);
  }
 
+ if(!skip_interface_file)success=success && is_saved;
  if(!skip_interface_file && !is_saved)
  RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("Core-SaveProject: Can't save interface file: ") + config.InterfaceFileName);
 
@@ -2641,6 +2648,7 @@ try
   else
    is_saved=SaveModelToFile(i, channel_config.ModelFileName);
 
+  success=success && is_saved;
   if(!is_saved)
    RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("Core-SaveProject: Can't save model file: ") + channel_config.ModelFileName);
 
@@ -2649,6 +2657,7 @@ try
   else
    is_saved=SaveParametersToFile(i,channel_config.ParametersFileName);
 
+  success=success && is_saved;
   if(!is_saved)
    RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("Core-SaveProject: Can't save parameters file: ") + channel_config.ParametersFileName);
 
@@ -2662,6 +2671,7 @@ try
    else
 	is_saved=SaveStatesToFile(i, channel_config.StatesFileName);
 
+   success=success && is_saved;
    if(!is_saved)
     RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("Core-SaveProject: Can't save states file: ") + channel_config.StatesFileName);
   }
@@ -2675,6 +2685,7 @@ try
 
  is_saved=ProjectXml.SaveToFile(ProjectPath+ProjectFileName);
 
+ success=success && is_saved;
  if(!is_saved)
   RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("Core-SaveProject: Can't save configuration: ") + ProjectFileName);
  else
@@ -2685,6 +2696,7 @@ try
 
  is_saved=HistoryXml.SaveToFile(ProjectPath+"History.xml");
 
+ success=success && is_saved;
  if(!is_saved)
   RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("Core-SaveProject: Can't save history file: ") + ProjectFileName);
  else
@@ -2696,10 +2708,12 @@ try
 }
 catch(RDK::UException &exception)
 {
+ success=false;
+ Core_SelectChannel(selected_channel_index);
 RLOG(exception.GetType(), RDK_SYS_MESSAGE, "sys", std::string("Core-SaveProject Exception: (Name=") + Name + std::string(") ") + exception.what());
 }
 
- return true;
+ return success;
 }
 
 bool UApplication::SaveProjectAs(const std::string &filename)
@@ -2833,7 +2847,7 @@ bool UApplication::CopyProject(const std::string &new_path)
  if(new_path == ProjectPath)
   return true;
 
- SaveProject();
+ if(!SaveProject())return false;
 
  if(RDK::CreateNewDirectory(new_path.c_str()) != 0)
   return false;
@@ -3549,46 +3563,33 @@ bool UApplication::SaveFileSafe(const std::string &file_name, const std::string 
  if(temp_file_name == file_name)
   return false;
 
- bool is_temp_saved(false);
-
- for(int i=0;i<n_pass;i++)
+ // Concurrent instances may share a working directory. Reserve a sibling
+ // exclusively, verify the bytes and replace the destination only on success.
+ namespace fs=std::filesystem;
+ const auto target=fs::path(file_name);
+ const auto prefix=fs::path(temp_file_name).filename().string();
+ std::random_device next;
+ for(int attempt=0;attempt<n_pass;++attempt)
  {
-  bool is_saved=SaveFile(temp_file_name,buffer);
-  if(!is_saved)
+  const auto path=target.parent_path() / (prefix+"."+std::to_string(next()));
+  const std::string name=path.string();
+  auto* file=std::fopen(name.c_str(),"wbx");
+  if(!file)continue;
+  const bool written=buffer.empty() ||
+      std::fwrite(buffer.data(),1,buffer.size(),file)==buffer.size();
+  const bool closed=std::fclose(file)==0;
+  struct RemoveStagingFile
   {
-   RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("SaveFileSafe file: ") + file_name + std::string(" as ") + temp_file_name + std::string(" save attepmt #") + sntoa(i + 1) + " FAILED.");
-   continue;
-  }
-
-  std::string temp_buffer;
-  bool is_loaded=LoadFile(temp_file_name,temp_buffer);
-  if(!is_loaded)
-  {
-   RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("SaveFileSafe file: ") + file_name + std::string(" as ") + temp_file_name + std::string(" test load attepmt #") + sntoa(i + 1) + " FAILED.");
-   continue;
-  }
-
-  if(buffer != temp_buffer)
-  {
-   RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("SaveFileSafe file: ") + file_name + std::string(" as ") + temp_file_name + std::string(" compare attepmt #") + sntoa(i + 1) + " FAILED.");
-   continue;
-  }
-  is_temp_saved=true;
-  break;
+   const fs::path& path;
+   ~RemoveStagingFile(){std::error_code ec;fs::remove(path,ec);}
+  } temporary{path};
+  std::string verified;
+  if(!written || !closed || !LoadFile(name,verified) || verified!=buffer)continue;
+  std::error_code error;
+  fs::rename(path,target,error);
+  if(!error)return true;
  }
-
- if(!is_temp_saved)
- {
-  RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("SaveFileSafe file: ") + file_name + std::string(" as ") + temp_file_name + std::string(" all ") + sntoa(n_pass) + " attepmts FAILED.");
-  return false;
- }
-
- int copy_error=RdkCopyFile(temp_file_name, file_name);
-
- if(!copy_error)
-  return true;
-
-RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("SaveFileSafe file: ") + temp_file_name + std::string(" copy to ") + file_name + std::string(" FAILED with error code ") + sntoa(copy_error));
+ RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("SaveFileSafe: cannot write or verify ")+file_name);
  return false;
 }
 // --------------------------

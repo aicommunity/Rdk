@@ -47,15 +47,12 @@ public:
     /// Возвращает имя свойства-приемника
     QString getTargetProperty() const;
 
+public slots:
+    void accept() override;
+
 private slots:
     /// Обновляет списки при изменении фильтра
     void onFilterChanged(const QString& text);
-
-    /// Обрабатывает выбор выхода
-    void onOutputSelected(QTreeWidgetItem* item, int column);
-
-    /// Обрабатывает выбор входа
-    void onInputSelected(QTreeWidgetItem* item, int column);
 
     /// Проверяет возможность создания связи
     void validateSelection();
@@ -101,6 +98,7 @@ private:
 
     /// Кнопка создания связи
     QPushButton* m_createButton;
+    QLabel* m_preview;
 
     /// Кнопка отмены
     QPushButton* m_cancelButton;

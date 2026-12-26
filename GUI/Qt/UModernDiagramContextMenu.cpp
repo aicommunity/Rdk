@@ -615,6 +615,12 @@ void UModernDiagramContextMenu::componentQuickLink()
                 m_owner->Reload();
                 emit m_owner->updateComponentsList();
             }
+            else
+            {
+                QMessageBox::warning(m_owner, tr("Quick Link"),
+                    tr("Cannot connect %1 to %2. Check both properties and existing connections.")
+                        .arg(dialog.getSelectedOutput(),dialog.getSelectedInput()));
+            }
         }
     }
 }

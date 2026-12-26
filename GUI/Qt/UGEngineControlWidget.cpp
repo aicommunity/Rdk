@@ -1,4 +1,6 @@
 #include <QSignalBlocker>
+#include <QCryptographicHash>
+#include <QTemporaryFile>
 #include "UiDensity.h"
 #include "NmsdkQtCompat.h"
 #include "UGEngineControlWidget.h"
@@ -698,6 +700,7 @@ bool UGEngineControlWidget::openProjectFromGui(const QString& path)
         return false;
     }
     file.close();
+    if(!confirmProjectChange())return false;
 
     RDK::TProjectLoadDiagnostics diagnostics;
     bool loaded = false;
@@ -1225,59 +1228,75 @@ bool UGEngineControlWidget::llmWatchMdiClose(int mdi_id)
     return false;
 }
 
+namespace {
+// UProject::IsModified does not track model edits performed through the diagram.
+// Compare serialized topology and public parameters, excluding live state.
+QByteArray projectSignature(RDK::UApplication* app)
+{
+    if(!app || !app->GetProjectOpenFlag())return {};
+    try
+    {
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        for(int i=0;i<app->GetNumChannels();++i)
+        {
+            const char* xml=MModel_SaveComponent(i,"");
+            if(!xml || !*xml)return {};
+            hash.addData(QByteArray(xml));
+            hash.addData(QByteArray(1,'\0'));
+            const char* parameters=MModel_SaveComponentParameters(i,"");
+            if(!parameters)return {};
+            hash.addData(QByteArray(parameters));
+        }
+        return hash.result();
+    }
+    catch(...){return {};}
+}
+
+bool saveCurrentProject(UGEngineControlWidget* host, RDK::UApplication* app)
+{
+    try
+    {
+        if(app->SaveProject())
+        {
+            host->setProperty("savedProjectSignature",projectSignature(app));
+            return true;
+        }
+    }
+    catch(const std::exception& e){qWarning() << e.what();}
+    catch(...){qWarning() << "Project save failed";}
+    host->setProperty("savedProjectSignature",QByteArray());
+    QMessageBox::critical(host,QObject::tr("Save project"),
+        QObject::tr("Could not save all files in %1. The project is still open. Check the log and retry.")
+            .arg(QString::fromLocal8Bit(app->GetProjectPath().c_str())));
+    return false;
+}
+}
+
+bool UGEngineControlWidget::confirmProjectChange()
+{
+    if(!application || !application->GetProjectOpenFlag())return true;
+    const auto saved=property("savedProjectSignature").toByteArray();
+    if(!saved.isEmpty() && saved==projectSignature(application))return true;
+    if(application->GetProjectConfig().ProjectAutoSaveFlag)
+        return saveCurrentProject(this,application);
+    const auto answer=QMessageBox::question(this,tr("Unsaved changes"),
+        tr("Save changes to %1 before closing the project?").arg(
+            QDir::toNativeSeparators(QString::fromLocal8Bit(application->GetProjectPath().c_str()))),
+        QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Save);
+    return answer==QMessageBox::Discard ||
+           (answer==QMessageBox::Save && saveCurrentProject(this,application));
+}
+
 void UGEngineControlWidget::actionCreateConfig()
 {
- if(application->GetProjectOpenFlag())
- {
-  // Убеждаемся, что виджет видим и активен перед показом диалога (важно для Windows)
-  if (!isVisible() || !isActiveWindow()) {
-      raise();
-      activateWindow();
-  }
-
-  QMessageBox::StandardButton reply = QMessageBox::question(this, "Warning", "Another configuration is open. Close?", QMessageBox::Save|QMessageBox::Close|QMessageBox::Cancel);
-  if (reply == QMessageBox::Save)
-  {
-   application->SaveProject();
-   application->CloseProject();
-  }
-  else
-  if(reply == QMessageBox::Close)
-  {
-   application->CloseProject();
-  }
-  else
-   return;
- }
-
- createConfigurationWizardWidget->restart();
- createConfigurationWizardWidget->show();
- UpdateInterface();
-// if(application->GetProjectOpenFlag())
+    createConfigurationWizardWidget->beginCreation([this]{return confirmProjectChange();});
+    createConfigurationWizardWidget->show();
 }
 
 void UGEngineControlWidget::actionCreateSimple()
 {
   try
   {
-    // Закрытие проекта
-    if(application->GetProjectOpenFlag())
-    {
-        // Убеждаемся, что виджет видим и активен перед показом диалога (важно для Windows)
-        if (!isVisible() || !isActiveWindow()) {
-            raise();
-            activateWindow();
-        }
-
-        QMessageBox::StandardButton reply = QMessageBox::question(this, "Info", "Close current config?", QMessageBox::Yes|QMessageBox::No);
-        if (reply != QMessageBox::Yes)
-        {
-            return;
-        }
-        application->PauseChannel(-1);
-        application->CloseProject();
-    }
-
     const std::string default_path = application->GetDefaultConfigsDirectory();
     const QString default_path_q = QString::fromLocal8Bit(default_path.c_str());
 
@@ -1295,7 +1314,7 @@ void UGEngineControlWidget::actionCreateSimple()
         file_name = application->PrepareNewProjectIniPath(true, default_path, &err);
         if(file_name.empty())
         {
-            QMessageBox::critical(this, "Error at creatng simple project",
+            QMessageBox::critical(this, "Cannot create project",
                                   QString::fromStdString(
                                       err.empty() ? "Failed to prepare project path" : err),
                                   QMessageBox::Ok);
@@ -1314,7 +1333,7 @@ void UGEngineControlWidget::actionCreateSimple()
         file_name = application->PrepareNewProjectIniPath(false, path_dialog, &err);
         if(file_name.empty())
         {
-            QMessageBox::critical(this, "Error at creatng simple project",
+            QMessageBox::critical(this, "Cannot create project",
                                   QString::fromStdString(
                                       err.empty() ? "Failed to prepare project path" : err),
                                   QMessageBox::Ok);
@@ -1322,28 +1341,41 @@ void UGEngineControlWidget::actionCreateSimple()
         }
     }
 
-    const std::string classname = "Model";
-    application->CreateProject(file_name, classname);
+    const auto destination=QString::fromLocal8Bit(file_name.c_str());
+    QTemporaryFile test(QFileInfo(destination).dir().filePath(".nmsdk-check-XXXXXX"));
+    if(QFileInfo::exists(destination) || !test.open())
+    {
+        QMessageBox::warning(this,tr("New project"),tr("Choose a writable folder without an existing project.ini."));
+        return;
+    }
+    test.close();
+    if(!confirmProjectChange())return;
+    if(!application->CreateProject(file_name, "Model"))
+    {
+        QMessageBox::critical(this,tr("New project"),tr("Cannot create %1.").arg(destination));
+        return;
+    }
 
     RDK::UIVisualControllerStorage::UpdateInterface();
   }
   catch(RDK::UException& e)
   {
-    QMessageBox::critical(this,"Error at creatng simple project", QString(e.what()), QMessageBox::Ok);
+    QMessageBox::critical(this,"Cannot create project", QString(e.what()), QMessageBox::Ok);
   }
   catch(std::exception& e)
   {
-    QMessageBox::critical(this,"Error at creatng simple project", QString(e.what()), QMessageBox::Ok);
+    QMessageBox::critical(this,"Cannot create project", QString(e.what()), QMessageBox::Ok);
   }
 }
 
 void UGEngineControlWidget::actionSaveConfig()
 {
-    application->SaveProject();
+    if(application && application->GetProjectOpenFlag())saveCurrentProject(this,application);
 }
 
 void UGEngineControlWidget::actionCloseConfig()
 {
+ if(!confirmProjectChange())return;
  try
  {
   application->PauseChannel(-1);
@@ -1378,9 +1410,14 @@ void UGEngineControlWidget::actionCopyConfig()
  }
 
  QString res_path=QFileDialog::getExistingDirectory(this, tr("Create project directory"), default_path, QFileDialog::ShowDirsOnly);
+ if(res_path.isEmpty())return;
  res_path+="/";
-
- application->CopyProject(res_path.toLocal8Bit().constData());
+ if(!application->CopyProject(res_path.toLocal8Bit().constData()))
+ {
+  QMessageBox::critical(this,tr("Copy project"),tr("Cannot save the project or create a copy in %1.").arg(res_path));
+  return;
+ }
+ setProperty("savedProjectSignature",projectSignature(application));
 
  // Убеждаемся, что виджет видим и активен перед показом диалога (важно для Windows)
  if (!isVisible() || !isActiveWindow()) {
@@ -1393,6 +1430,7 @@ void UGEngineControlWidget::actionCopyConfig()
  {
   std::string project_file_name=application->GetProjectFileName();
   actionCloseConfig();
+  if(application->GetProjectOpenFlag())return;
   std::string open_file_name=res_path.toLocal8Bit().constData();
   open_file_name+=project_file_name;
   application->OpenProject(open_file_name);
@@ -1448,8 +1486,11 @@ void UGEngineControlWidget::actionAutoCopyConfig()
     std::string date_time_str=RDK::get_text_time(curr_time, '.', '_');
     config_path+=std::string(" ")+date_time_str+"/";
 
-    application->CopyProject(config_path);
-    std::string name = application->GetProjectFileName();
+    if(!application->CopyProject(config_path))
+    {
+        QMessageBox::critical(this,tr("Copy project"),tr("Cannot save the project or create a copy."));
+        return;
+    }
     application->OpenProject(config_path+application->GetProjectFileName());
     addToRecentConfigs(QString::fromLocal8Bit((application->GetProjectPath()+application->GetProjectFileName()).c_str()));
   }
@@ -1715,7 +1756,7 @@ void UGEngineControlWidget::applyMaxCalcTime(double seconds)
 
 void UGEngineControlWidget::actionConfigOptions()
 {
- createConfigurationWizardWidget->restart();
+ createConfigurationWizardWidget->beginEditing();
  UGuiWindowActivation::raiseAndActivateWidget(createConfigurationWizardWidget);
 }
 
@@ -2749,6 +2790,7 @@ void UGEngineControlWidget::closeEvent(QCloseEvent *event)
   return;
  }
 
+ if(!confirmProjectChange()){event->ignore();return;}
  performSessionTeardown();
  event->accept();
 }
@@ -2850,6 +2892,7 @@ void UGEngineControlWidget::AClearInterface(void)
 // Метод, вызываемый после загрузки проекта
 void UGEngineControlWidget::AAfterLoadProject(void)
 {
+ setProperty("savedProjectSignature",projectSignature(application));
  UpdateInterface();
  syncMaxCalcTimeFromProject();
  updateCopyConfigFolderPathAction();
