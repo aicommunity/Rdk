@@ -1,5 +1,6 @@
 #include "NmsdkQtCompat.h"
 #include "UCreateConfigurationWizardWidget.h"
+#include "ProjectFileChecks.h"
 #include "ui_UCreateConfigurationWizardWidget.h"
 #include "UMarkdownViewerWidget.h"
 
@@ -1093,10 +1094,10 @@ void UCreateConfigurationWizardWidget::accept()
     QString projectIniPath = projectDir + "/project.ini";
 
     // Создаем проект
-    if(!QDir(projectDir).exists() || projectDir.trimmed().isEmpty() ||
-       QFileInfo::exists(projectIniPath) || !QFileInfo(projectDir).isWritable())
+    const auto problem=NMSDK::Gui::newProjectError(projectDir.trimmed().isEmpty()?QString():projectIniPath);
+    if(!problem.isEmpty())
     {
-     QMessageBox::warning(this,tr("New project"),tr("Choose a writable project folder without an existing project.ini."));
+     QMessageBox::warning(this,tr("New project"),problem);
      return;
     }
     if(confirmReplacement && !confirmReplacement())

@@ -1,6 +1,6 @@
 #include <QSignalBlocker>
 #include <QCryptographicHash>
-#include <QTemporaryFile>
+#include "ProjectFileChecks.h"
 #include "UiDensity.h"
 #include "NmsdkQtCompat.h"
 #include "UGEngineControlWidget.h"
@@ -424,6 +424,15 @@ UGEngineControlWidget::UGEngineControlWidget(QWidget *parent, RDK::UApplication 
     // GUI actions:
 
     // file menu actions:
+    auto hint=[](QAction* action,const QString& text){
+        action->setToolTip(text);
+        action->setStatusTip(text);
+    };
+    hint(ui->actionCreateConfig,tr("Создать проект в мастере / Create a project using the wizard"));
+    hint(ui->actionCreateSimple,tr("Создать пустую модель / Create an empty model"));
+    hint(ui->actionSaveConfig,tr("Сохранить модель и параметры проекта / Save model and project settings"));
+    hint(ui->actionCopyConfig,tr("Сохранить проект и создать копию / Save the project and create a copy"));
+    hint(ui->actionWatchWindow,tr("Выбрать канал и наблюдаемые свойства / Choose channel and properties to plot"));
     connect(ui->actionCreateConfig, SIGNAL(triggered(bool)), this, SLOT(actionCreateConfig()));
     connect(ui->actionCreateSimple, SIGNAL(triggered(bool)), this, SLOT(actionCreateSimple()));
     connect(ui->actionLoadConfig, SIGNAL(triggered(bool)), this, SLOT(actionLoadConfig()));
@@ -700,6 +709,21 @@ bool UGEngineControlWidget::openProjectFromGui(const QString& path)
         return false;
     }
     file.close();
+    // OpenProject closes the current model first. Parse the proposed project
+    // separately so a readable non-project cannot displace the current one.
+    if(application->GetProjectOpenFlag()){
+        bool valid=false;
+        try {
+            RDK::USerStorageXML candidate;
+            valid=candidate.LoadFromFile(path.toLocal8Bit().constData(),"Project") &&
+                  candidate.GetNodeName()=="Project" && candidate.GetNumNodes()>0;
+        }catch(...){valid=false;}
+        if(!valid){
+            statusBar()->showMessage(tr("Invalid project file. The current model is still open. %1")
+                                     .arg(QDir::toNativeSeparators(path)),15000);
+            return false;
+        }
+    }
     if(!confirmProjectChange())return false;
 
     RDK::TProjectLoadDiagnostics diagnostics;
@@ -1326,7 +1350,7 @@ void UGEngineControlWidget::actionCreateSimple()
         const std::string path_dialog =
             QFileDialog::getExistingDirectory(this, tr("Select project directory"), default_path_q,
                                               QFileDialog::ShowDirsOnly)
-                .toUtf8()
+                .toLocal8Bit()
                 .data();
         if(path_dialog.empty())
             return;
@@ -1342,13 +1366,12 @@ void UGEngineControlWidget::actionCreateSimple()
     }
 
     const auto destination=QString::fromLocal8Bit(file_name.c_str());
-    QTemporaryFile test(QFileInfo(destination).dir().filePath(".nmsdk-check-XXXXXX"));
-    if(QFileInfo::exists(destination) || !test.open())
+    const auto problem=NMSDK::Gui::newProjectError(destination);
+    if(!problem.isEmpty())
     {
-        QMessageBox::warning(this,tr("New project"),tr("Choose a writable folder without an existing project.ini."));
+        QMessageBox::warning(this,tr("New project"),problem);
         return;
     }
-    test.close();
     if(!confirmProjectChange())return;
     if(!application->CreateProject(file_name, "Model"))
     {
@@ -1428,14 +1451,8 @@ void UGEngineControlWidget::actionCopyConfig()
  QMessageBox::StandardButton reply = QMessageBox::question(this, "Info", "Current configuration has been copied to selected destination. Switch to new destination? If you select NO we continue work with previous configuration.", QMessageBox::Yes|QMessageBox::No);
  if(reply == QMessageBox::Yes)
  {
-  std::string project_file_name=application->GetProjectFileName();
-  actionCloseConfig();
-  if(application->GetProjectOpenFlag())return;
-  std::string open_file_name=res_path.toLocal8Bit().constData();
-  open_file_name+=project_file_name;
-  application->OpenProject(open_file_name);
-  RDK::UIVisualControllerStorage::UpdateInterface(true);
-  addToRecentConfigs(QString::fromLocal8Bit((application->GetProjectPath()+application->GetProjectFileName()).c_str()));
+  const QString file=QString::fromLocal8Bit(application->GetProjectFileName().c_str());
+  openProjectFromGui(QDir(res_path).filePath(file));
  }
 
  }

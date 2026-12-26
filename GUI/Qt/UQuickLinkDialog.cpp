@@ -78,6 +78,7 @@ UQuickLinkDialog::UQuickLinkDialog(QWidget *parent, const QString& componentName
     buttonLayout->addWidget(m_preview,1);
 
     m_createButton = new QPushButton(tr("Create Link"));
+    m_createButton->setToolTip(tr("Создать связь между выбранными свойствами / Connect the selected properties"));
     m_createButton->setEnabled(false);
     buttonLayout->addWidget(m_createButton);
 
@@ -199,6 +200,14 @@ void UQuickLinkDialog::validateSelection()
                     m_createButton->setEnabled(false);
                     m_preview->setText(summary);
                     return;
+                }
+                else if(auto matrix=RDK::dynamic_pointer_cast<RDK::UVBaseDataProperty<RDK::MDMatrix<double>>>(output)){
+                    // Runtime shape can change. Do not prohibit connections on the basis of a snapshot.
+                    try {
+                        const auto& data=matrix->GetData();
+                        if(data.GetRows()>0 && data.GetCols()>0)
+                            summary+=tr("\nРазмер выхода / Output size %1 × %2").arg(data.GetRows()).arg(data.GetCols());
+                    }catch(...){/* A lazy output may be unavailable before the first step. */}
                 }
             }
         }

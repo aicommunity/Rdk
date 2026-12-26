@@ -384,8 +384,16 @@ void UWatchChart::adaptTicks()
 {
     if(!axisX || !axisY)return;
     const int dx=qMax(64,fontMetrics().horizontalAdvance("-0.000e+00")+8);
-    const int x=qBound(2,(width()-90)/dx+1,9);
-    const int y=qBound(2,(height()-90)/(fontMetrics().height()+9)+1,5);
+    const bool isSmallPanel=m_denseChrome && WatchTab && WatchTab->countGraphs()>=16 &&
+        !WatchTab->isChartExpanded() && width()<540;
+    // Keep real units on each panel. The generic placeholder contains no scale information.
+    const bool show=!(isSmallPanel && axisY->titleText()==QStringLiteral("Output parameter"));
+    if(axisY->isTitleVisible()!=show)axisY->setTitleVisible(show);
+    int x=qBound(2,(width()-90)/dx+1,9);
+    int y=qBound(2,(height()-90)/(fontMetrics().height()+9)+1,5);
+    // Prefer a labelled midpoint over long one-third and two-third labels.
+    if(isSmallPanel && x==4)x=3;
+    if(isSmallPanel && y==4)y=3;
     if(axisX->tickCount()!=x)axisX->setTickCount(x);
     if(axisY->tickCount()!=y)axisY->setTickCount(y);
     for(auto* axis:{axisX,axisY}){
@@ -557,6 +565,7 @@ void UWatchChart::setAxisXname(QString name)
 void UWatchChart::setAxisYname(QString name)
 {
     axisY->setTitleText(name);
+    adaptTicks();
     emit UpdateTabGuiSignal(false);
 }
 
@@ -920,6 +929,7 @@ bool UWatchChart::event(QEvent* event)
         auto* help=static_cast<QHelpEvent*>(event);
         QStringList names;
         if(m_titleVisible)names<<m_chartTitle;
+        names<<axisX->titleText()<<axisY->titleText();
         if(m_legendVisible)for(auto* s:chart->series())names<<s->name();
         QToolTip::showText(help->globalPos(),names.join("\n").toHtmlEscaped().replace("\n","<br>"),this);
         return true;
@@ -1037,12 +1047,14 @@ bool UWatchChart::renderImage(QIODevice& output, const QString& suffix) const
     if (!chartView)
         return false;
     const bool labels=axisX->labelsVisible(),title=axisX->isTitleVisible();
+    const bool yTitle=axisY->isTitleVisible();
     const auto oldTitle=chart->title();
     const bool legend=chart->legend()->isVisible();
     const auto original=chartView->size();
     auto restore=qScopeGuard([&]{
         chart->setTitle(oldTitle);chart->legend()->setVisible(legend);
         axisX->setLabelsVisible(labels);axisX->setTitleVisible(title);
+        axisY->setTitleVisible(yTitle);
         chartView->resize(original);
         chart->layout()->activate();
     });
@@ -1050,6 +1062,7 @@ bool UWatchChart::renderImage(QIODevice& output, const QString& suffix) const
     chart->setTitle(m_titleVisible?m_chartTitle:QString());
     chart->legend()->setVisible(m_legendVisible);
     axisX->setLabelsVisible(true);axisX->setTitleVisible(true);
+    axisY->setTitleVisible(true);
     chart->layout()->activate();
     if (suffix == QLatin1String("svg"))
     {

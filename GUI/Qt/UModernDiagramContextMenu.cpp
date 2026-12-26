@@ -113,6 +113,8 @@ void UModernDiagramContextMenu::createContextMenu()
 
     m_actionQuickLink = new QAction(m_contextMenu);
     m_actionQuickLink->setText("Quick Link...");
+    m_actionQuickLink->setToolTip(tr("Соединить выход и вход / Connect an output to an input"));
+    m_actionQuickLink->setStatusTip(m_actionQuickLink->toolTip());
 
     QAction* actionRenameComponent = new QAction(m_contextMenu);
     actionRenameComponent->setText("Rename");
