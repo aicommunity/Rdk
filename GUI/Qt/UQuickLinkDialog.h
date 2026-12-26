@@ -63,6 +63,7 @@ private:
 
     /// Заполняет дерево входов
     void populateInputs();
+    void annotatePorts();
 
     /// Фильтрует элементы дерева по тексту
     void filterTree(QTreeWidget* tree, const QString& filter);

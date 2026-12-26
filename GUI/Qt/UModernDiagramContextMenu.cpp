@@ -7,6 +7,7 @@
 #include "UComponentFormRegistry.h"
 
 #include <QInputDialog>
+#include <functional>
 #include <QMessageBox>
 #include <QClipboard>
 #include <QApplication>
@@ -404,27 +405,61 @@ void UModernDiagramContextMenu::componentCancelMoving()
     m_actionCancelSwitching->setEnabled(false);
 }
 
+namespace {
+class RenameDialog final : public QInputDialog
+{
+public:
+    using QInputDialog::QInputDialog;
+    std::function<QString(const QString&)> rename;
+    void done(int code) override
+    {
+        if(code==QDialog::Accepted)
+        {
+            const QString error=rename(textValue().trimmed());
+            if(!error.isEmpty())
+            {
+                setLabelText(error);
+                if(auto* field=findChild<QLineEdit*>()){
+                    field->setFocus();
+                    field->selectAll();
+                }
+                return;
+            }
+        }
+        QInputDialog::done(code);
+    }
+};
+}
+
 void UModernDiagramContextMenu::componentRename()
 {
-    if(!m_contextMenuNode || !m_owner)
-        return;
-
-    bool ok;
-    QString text = QInputDialog::getText(m_owner, tr("Rename component"),
-                                         tr("Enter new component name: "), QLineEdit::Normal,
-                                         m_contextMenuNode->nodeName, &ok);
-    if (ok && !text.isEmpty())
-    {
-        std::string new_name(text.toLocal8Bit().constData());
-        Model_SetComponentPropertyData(getSelectedComponentLongName().toLocal8Bit().constData(), "Name", &new_name);
-
-        emit m_owner->updateComponentsList();
-        m_owner->Reload();
-        // Выбрать компонент с новым именем
-        QString newFullName = m_owner->m_componentName.isEmpty() ? text : m_owner->m_componentName + "." + text;
-        m_owner->selectComponent(newFullName);
-        emit m_owner->componentSelected(newFullName);
-    }
+    if(!m_contextMenuNode || !m_owner)return;
+    const auto previous=m_contextMenuNode->nodeName;
+    const auto address=getSelectedComponentLongName().toLocal8Bit();
+    const auto parent=m_owner->m_componentName;
+    RenameDialog dialog(m_owner);
+    dialog.setWindowTitle(tr("Rename component"));
+    dialog.setLabelText(tr("Enter new component name"));
+    dialog.setTextValue(previous);
+    dialog.rename=[&](const QString& name)->QString{
+        if(name.isEmpty() || name.contains('.') || name.contains(','))
+            return tr("Enter a non-empty name without dots or commas.");
+        if(name==previous)return {};
+        const auto all=QString::fromLocal8Bit(Model_GetComponentsNameList(parent.toLocal8Bit())).split(',');
+        if(all.contains(name))return tr("That name is already in use. Enter a different name.");
+        const auto value=name.toLocal8Bit().toStdString();
+        if(Model_SetComponentPropertyData(address,"Name",&value)!=RDK_SUCCESS ||
+           !QString::fromLocal8Bit(Model_GetComponentsNameList(parent.toLocal8Bit())).split(',').contains(name))
+            return tr("The model rejected this name. Check the spelling and try again.");
+        return {};
+    };
+    if(dialog.exec()!=QDialog::Accepted || dialog.textValue().trimmed()==previous)return;
+    const auto name=dialog.textValue().trimmed();
+    const auto fullName=parent.isEmpty()?name:parent+"."+name;
+    emit m_owner->updateComponentsList();
+    m_owner->Reload();
+    m_owner->selectComponent(fullName);
+    emit m_owner->componentSelected(fullName);
 }
 
 void UModernDiagramContextMenu::actionClassDescriptionTriggered()
