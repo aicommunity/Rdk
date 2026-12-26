@@ -95,6 +95,7 @@ private:
     QCheckBox* m_fixedYRange = nullptr;
     QCheckBox* m_fixedXRange = nullptr;
     QPushButton* m_syncXBtn = nullptr;
+    QPushButton* m_syncXBoundsBtn = nullptr;
     QPushButton* m_resetViewBtn = nullptr;
     QPushButton* m_autoScaleBtn = nullptr;
     QPushButton* m_toggleLegendsBtn = nullptr;

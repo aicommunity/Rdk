@@ -453,7 +453,8 @@ void UWatchChart::createSerie(int channelIndex, const QString componentName, con
     series.last()->vizKind = NMSDK::Plot::VizKind::TimeSeries;
     series.last()->ySlice = NMSDK::Plot::SliceKind::Cell;
 
-    series.last()->lockReaders(time_interval);
+    if (!WatchTab || !WatchTab->isTemplatePreview())
+        series.last()->lockReaders(time_interval);
     if (vizKind != NMSDK::Plot::VizKind::TimeSeries)
         setVizKind(NMSDK::Plot::VizKind::TimeSeries);
     connectSerieTooltip(series.last());
@@ -506,7 +507,7 @@ void UWatchChart::createSerieXY(int channelIndex,
         series.last()->setPen(p);
     }
 
-    if (!series.last()->isMatrixSliceXY())
+    if (!series.last()->isMatrixSliceXY() && (!WatchTab || !WatchTab->isTemplatePreview()))
         series.last()->lockReaders(0.0);
 
     if (!NMSDK::Plot::isXYFamily(vizKind))
@@ -591,9 +592,19 @@ bool UWatchChart::getIsAxisXtrackable(void) const
 
 void UWatchChart::updateTimeIntervals(double value)
 {
-    if (value < 0.001)
-        value = 0.001;
+    if (!std::isfinite(value) || value <= 0.0)
+        return;
     setAxisXrange(value);
+    // Frozen charts must update immediately, even when no samples arrive.
+    // For tracking charts the next tick can slide this window to the latest data.
+    if (axisX && !NMSDK::Plot::isXYFamily(vizKind) && (!isAxisXtrackable || !checkZoomed()))
+    {
+        const double left = getAxisXmin();
+        setAxisXRange(left, left + value);
+        fixInitialAxesState();
+    }
+    if (WatchTab && WatchTab->isTemplatePreview())
+        return;
 
     for (int i = 0; i < series.size(); i++)
     {
@@ -629,7 +640,6 @@ void UWatchChart::updateTimeIntervals(double value)
         }
     }
 
-    // Axis extents are owned by Track in AUpdateInterface (single W invariant).
     emit UpdateTabGuiSignal(false);
 }
 
@@ -754,6 +764,9 @@ double UWatchChart::getAxisYmax()
 
 double UWatchChart::getAxisXrange(void) const
 {
+ if(axisX && !isAxisXtrackable && !NMSDK::Plot::isXYFamily(vizKind)
+    && axisX->max() > axisX->min())
+     return axisX->max() - axisX->min();
  return axisXrange;
 }
 
@@ -1242,7 +1255,7 @@ NMSDK::Plot::PlotPanel UWatchChart::toPlotPanel() const
     panel.axisYMax = axisY ? axisY->max() : 1.0;
     panel.axisXMin = axisX ? axisX->min() : 0.0;
     panel.axisXMax = axisX ? axisX->max() : 1.0;
-    panel.axisXRange = axisXrange;
+    panel.axisXRange = getAxisXrange();
     panel.legendVisible = m_legendVisible;
     panel.titleVisible = m_titleVisible;
     panel.fixedYRange = m_fixedYRange;
@@ -1283,23 +1296,20 @@ void UWatchChart::applyPlotPanelMeta(const NMSDK::Plot::PlotPanel& panel)
     setAxisYname(panel.axisYName);
     setAxisYmin(panel.axisYMin);
     setAxisYmax(panel.axisYMax);
-    updateTimeIntervals(panel.axisXRange > 0.0 ? panel.axisXRange : 5.0);
     const bool xy = panel.viz == NMSDK::Plot::VizKind::XYLine
                     || panel.viz == NMSDK::Plot::VizKind::XYScatter;
-    if (xy && panel.axisXMax > panel.axisXMin)
-    {
-        setAxisXmin(panel.axisXMin);
-        setAxisXmax(panel.axisXMax);
-    }
+    const bool frozenTime = !xy && !panel.trackLatest && panel.axisXMax > panel.axisXMin;
+    setInteractionTrackLatest(panel.trackLatest);
+    updateTimeIntervals(frozenTime ? panel.axisXMax - panel.axisXMin
+                                   : (panel.axisXRange > 0.0 ? panel.axisXRange : 5.0));
+    if ((xy || frozenTime) && panel.axisXMax > panel.axisXMin)
+        setAxisXRange(panel.axisXMin, panel.axisXMax);
     setLegendVisible(panel.legendVisible);
     setTitleVisible(panel.titleVisible);
-    isAxisXtrackable = panel.trackLatest;
     if (panel.interaction == NMSDK::Plot::InteractionMode::Pan)
         setInteractionPan(true);
     else
         setInteractionPan(false);
-    if (actTrack)
-        actTrack->setChecked(panel.trackLatest || panel.interaction == NMSDK::Plot::InteractionMode::TrackLatest);
     for(auto* axis:{axisX,axisY})
         connect(axis,&QValueAxis::rangeChanged,this,[this]{adaptTicks();});
     fixInitialAxesState();

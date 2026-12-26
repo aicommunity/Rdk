@@ -24,6 +24,9 @@
 #include <QShortcut>
 #include <QKeySequence>
 #include <QFileDialog>
+#include <QDialogButtonBox>
+#include <QPlainTextEdit>
+#include <QLabel>
 #include <QDir>
 #include <QDateTime>
 #include <QMessageBox>
@@ -141,6 +144,8 @@ void UWatchTab::deleteGraph(int index)
 
 void UWatchTab::AUpdateInterface()
 {
+    if (m_templatePreview)
+        return;
     NMSDK::UGuiTelemetryScope telemetry(QStringLiteral("UWatchTab"), accessibleName());
     const int selected = NMSDK::Plot::resolveWatchChannel(NMSDK::Plot::FollowActiveChannel);
     bool refreshInspector = m_lastSelectedChannel != selected;
@@ -496,7 +501,7 @@ QString UWatchTab::savedWatchesRoot() const
 {
     if (!application)
         return {};
-    QString path = QString::fromStdString(application->GetProjectPath());
+    QString path = QString::fromLocal8Bit(application->GetProjectPath().c_str());
     if (path.isEmpty())
         return {};
     if (!path.endsWith(QLatin1Char('/')) && !path.endsWith(QLatin1Char('\\')))
@@ -919,9 +924,11 @@ void UWatchTab::createGridLayout(int rowNumber, int colNumber)
             graph[i]->setChartIndex(i);
     }
 
-    refreshPresentation();
+    // The dense toolbar reads the active chart while refreshing. Its old
+    // index can refer to an already deleted panel after loading a smaller tab.
     if (m_activeChartIndex < 0 || m_activeChartIndex >= gridSlots)
         m_activeChartIndex = 0;
+    refreshPresentation();
     setActiveChart(m_activeChartIndex);
     updateExpandActionsVisibility();
     syncDocumentFromCharts();
@@ -931,7 +938,7 @@ void UWatchTab::createGridLayout(int rowNumber, int colNumber)
 
 UWatchChart *UWatchTab::getChart(int index)
 {
-    return graph[index];
+    return graph.value(index, nullptr);
 }
 
 
@@ -1083,12 +1090,12 @@ void UWatchTab::applyPlotDocument(const NMSDK::Plot::PlotDocument& doc)
             chart->deleteSerie(0);
 
         chart->applyPlotPanelMeta(panel);
-        if (panel.updateIntervalMs > 0)
+        if (!m_templatePreview && panel.updateIntervalMs > 0)
             saveUpdateInterval(panel.updateIntervalMs);
 
         for (const NMSDK::Plot::PlotSeries& serie : panel.series)
         {
-            const double time_interval = panel.axisXRange > 0 ? panel.axisXRange : chart->getAxisXrange();
+            const double time_interval = chart->getAxisXrange();
             const bool serieIsXY = serie.binding.x.kind == NMSDK::Plot::DataRoleKind::Property;
             const NMSDK::Plot::VizKind wantViz = serieIsXY
                 ? (NMSDK::Plot::isXYFamily(panel.viz) ? panel.viz : NMSDK::Plot::VizKind::XYLine)
@@ -1759,8 +1766,116 @@ bool UWatchTab::saveWatchTemplateAs(const QString& filePath)
     return true;
 }
 
-bool UWatchTab::loadWatchTemplateFrom(const QString& filePath, bool reassignIds)
+namespace {
+// A single chart has one X axis family. Keep every binding, moving only
+// incompatible series to a sibling panel before creating any live readers.
+int prepareTemplatePanels(NMSDK::Plot::PlotDocument& doc, QStringList& notes,
+                          bool& needsAddressConfirmation)
 {
+    using namespace NMSDK::Plot;
+    QVector<PlotPanel> extra;
+    int total = 0;
+    for (int i = 0; i < doc.panels.size(); ++i)
+    {
+        auto& panel = doc.panels[i];
+        const bool xy = isXYFamily(panel.viz);
+        QVector<PlotSeries> keep, move;
+        for (auto& serie : panel.series)
+        {
+            ++total;
+            auto& binding = serie.binding;
+            const bool pair = binding.x.kind == DataRoleKind::Property;
+            for (auto* role : {&binding.x, &binding.y})
+            {
+                if (role->kind != DataRoleKind::Property)
+                    continue;
+                auto& p = role->prop;
+                const bool useRow = p.slice != SliceKind::Column;
+                const bool useColumn = p.slice != SliceKind::Row;
+                const QString address = QStringLiteral("%1.%2[%3,%4]").arg(p.component, p.property)
+                                            .arg(p.jx).arg(p.jy);
+                if ((useRow && p.jx < -1) || (useColumn && p.jy < -1))
+                {
+                    notes << QObject::tr("%1: invalid negative index in %2. The tab is unchanged.")
+                                 .arg(serie.visual.displayName, address);
+                    return -1;
+                }
+                // A missing legacy field decodes as -1. Only a user-approved
+                // import may turn it into the first cell. Ignore unused slice axes.
+                if ((useRow && p.jx == -1) || (useColumn && p.jy == -1))
+                {
+                    needsAddressConfirmation = true;
+                    if (useRow && p.jx == -1)
+                        p.jx = 0;
+                    if (useColumn && p.jy == -1)
+                        p.jy = 0;
+                    notes << QObject::tr("%1: missing index in %2. Use [%3,%4]?")
+                                 .arg(serie.visual.displayName, address).arg(p.jx).arg(p.jy);
+                }
+            }
+            if (resolveWatchChannel(binding.channel) < 0)
+                notes << QObject::tr("%1: channel %2 is unavailable. The series will remain offline.")
+                             .arg(serie.visual.displayName).arg(binding.channel);
+            (pair == xy ? keep : move).append(serie);
+        }
+        if (move.isEmpty())
+            continue;
+        PlotPanel other = panel;
+        other.series = move;
+        other.viz = xy ? VizKind::TimeSeries : VizKind::XYLine;
+        other.axisXName = xy ? QObject::tr("time, sec") : move.first().binding.x.prop.property;
+        other.fixedXRange = false;
+        other.trackLatest = xy;
+        other.interaction = xy ? InteractionMode::TrackLatest : InteractionMode::FrozenZoom;
+        const auto family = xy ? QObject::tr("Time") : QObject::tr("XY");
+        if (keep.isEmpty())
+        {
+            panel = other;
+            notes << QObject::tr("Panel %1: all %2 series use %3. The X axis will be adjusted.")
+                         .arg(i + 1).arg(move.size()).arg(family);
+            continue;
+        }
+        panel.series = keep;
+        other.id = makePlotObjectId(QStringLiteral("panel"));
+        other.title = QObject::tr("%1 (%2)").arg(panel.title, family);
+        extra.append(other);
+        notes << QObject::tr("Panel %1: keep %2 series. Move %3 to panel %4 (%5) because the X axes differ.")
+                     .arg(i + 1).arg(keep.size()).arg(move.size()).arg(doc.panels.size() + extra.size()).arg(family);
+    }
+    if (!extra.isEmpty())
+    {
+        doc.panels += extra;
+        doc.gridRows = (doc.panels.size() + doc.gridCols - 1) / doc.gridCols;
+        doc.colSplitterSizes.clear();
+        doc.rowSplitterSizes.clear();
+    }
+    return total;
+}
+
+bool confirmTemplatePlan(QWidget* parent, int count, const QStringList& notes)
+{
+    QDialog dialog(parent);
+    dialog.setObjectName(QStringLiteral("watchTemplateReview"));
+    dialog.setWindowTitle(QObject::tr("Review Watch template"));
+    auto* layout = new QVBoxLayout(&dialog);
+    layout->addWidget(new QLabel(QObject::tr("All %1 series will be kept. Replace this tab?").arg(count), &dialog));
+    auto* details = new QPlainTextEdit(&dialog);
+    details->setReadOnly(true);
+    details->setPlainText(notes.join(QLatin1Char('\n')));
+    layout->addWidget(details);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Open | QDialogButtonBox::Cancel, &dialog);
+    layout->addWidget(buttons);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    dialog.resize(510, 280);
+    return dialog.exec() == QDialog::Accepted;
+}
+} // namespace
+
+bool UWatchTab::loadWatchTemplateFrom(const QString& filePath, bool reassignIds,
+                                      bool confirmAdjustments)
+{
+    m_templateLoadNotes.clear();
     if (CalculationModeFlag.Get())
         return false;
 
@@ -1768,16 +1883,61 @@ bool UWatchTab::loadWatchTemplateFrom(const QString& filePath, bool reassignIds)
     QString err;
     if (!NMSDK::Plot::loadWatchTemplateFile(filePath, doc, &err))
     {
-        QMessageBox::warning(this, tr("Load Watch template"), err);
+        m_templateLoadNotes << err;
+        if (confirmAdjustments)
+            QMessageBox::warning(this, tr("Load Watch template"), err);
         return false;
     }
+    if (doc.gridCols > qMax(8, int(doc.panels.size()))
+        || qint64(doc.gridRows) * doc.gridCols > std::numeric_limits<int>::max())
+    {
+        m_templateLoadNotes << tr("Invalid Watch grid size.");
+        if (confirmAdjustments)
+            QMessageBox::warning(this, tr("Load Watch template"), m_templateLoadNotes.first());
+        return false;
+    }
+    bool needsAddressConfirmation = false;
+    const int expected = prepareTemplatePanels(doc, m_templateLoadNotes, needsAddressConfirmation);
+    if (expected < 0)
+    {
+        if (confirmAdjustments)
+            QMessageBox::warning(this, tr("Load Watch template"), m_templateLoadNotes.last());
+        return false;
+    }
+    if (needsAddressConfirmation && !confirmAdjustments)
+        return false;
     if (reassignIds)
         NMSDK::Plot::reassignPlotObjectIds(doc);
+    {
+        // Exercise the same panel and series builders, without registering
+        // readers or changing the active tab's sampling window on cancellation.
+        UWatchTab preview(nullptr, application);
+        preview.m_templatePreview = true;
+        preview.applyPlotDocument(doc);
+        int actual = 0;
+        for (int i = 0; i < preview.countGraphs(); ++i)
+            actual += preview.getChart(i)->countSeries();
+        preview.deleteGraphs(0);
+        if (actual != expected)
+        {
+            m_templateLoadNotes << tr("The preview could place only %1 of %2 series. The current tab is unchanged.")
+                                       .arg(actual).arg(expected);
+            if (confirmAdjustments)
+                QMessageBox::warning(this, tr("Load Watch template"), m_templateLoadNotes.join(QLatin1Char('\n')));
+            return false;
+        }
+    }
+    if (confirmAdjustments && !m_templateLoadNotes.isEmpty()
+        && !confirmTemplatePlan(this, expected, m_templateLoadNotes))
+        return false;
     // The calculation may have started while the file chooser was open.
     // Creating series registers readers and needs the environment lock.
     if (CalculationModeFlag.Get())
         return false;
+    collapseExpandedChart();
+    deleteGraphs(0); // A document replacement also removes hidden overflow panels.
     applyPlotDocument(doc);
+    m_undoStack->clear();
     syncDocumentFromCharts();
     refreshInspectorIfOpen();
     return true;
@@ -1823,7 +1983,7 @@ void UWatchTab::loadWatchTemplateDialog()
         tr("Watch template (*.watch.xml);;XML (*.xml);;All (*)"));
     if (path.isEmpty())
         return;
-    if (!loadWatchTemplateFrom(path, true) && CalculationModeFlag.Get())
+    if (!loadWatchTemplateFrom(path, true, true) && CalculationModeFlag.Get())
     {
         QToolTip::showText(QCursor::pos(),
                            tr("Pause the calculation before loading a Watch template"),
@@ -1833,14 +1993,12 @@ void UWatchTab::loadWatchTemplateDialog()
 
 void UWatchTab::syncTimeSeriesXRangeFromActive()
 {
-    // Multi-panel X sync for TimeSeries: copy axisXrange + track state from active chart.
     if (m_activeChartIndex < 0 || m_activeChartIndex >= graph.size() || !graph[m_activeChartIndex])
         return;
     UWatchChart* src = graph[m_activeChartIndex];
     if (NMSDK::Plot::isXYFamily(src->getVizKind()))
         return;
-    const double range = src->getAxisXrange();
-    const bool track = src->getIsAxisXtrackable();
+    const double range = src->getAxisXmax() - src->getAxisXmin();
     for (int i = 0; i < graph.size(); ++i)
     {
         if (i == m_activeChartIndex || !graph[i])
@@ -1848,7 +2006,29 @@ void UWatchTab::syncTimeSeriesXRangeFromActive()
         if (NMSDK::Plot::isXYFamily(graph[i]->getVizKind()))
             continue;
         graph[i]->updateTimeIntervals(range);
-        graph[i]->isAxisXtrackable = track;
     }
     syncDocumentFromCharts();
+    refreshInspectorIfOpen();
+}
+
+void UWatchTab::syncTimeSeriesXBoundsFromActive()
+{
+    auto* src = graph.value(m_activeChartIndex, nullptr);
+    if (!src || NMSDK::Plot::isXYFamily(src->getVizKind()))
+        return;
+    const double left = src->getAxisXmin(), right = src->getAxisXmax();
+    if (!(right > left))
+        return;
+    for (auto* chart : graph)
+    {
+        if (!chart || NMSDK::Plot::isXYFamily(chart->getVizKind()))
+            continue;
+        chart->setInteractionTrackLatest(false);
+        chart->updateTimeIntervals(right - left);
+        chart->setAxisXRange(left, right);
+        chart->fixInitialAxesState();
+    }
+    syncSharedModeBarFromActive();
+    syncDocumentFromCharts();
+    refreshInspectorIfOpen();
 }

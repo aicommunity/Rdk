@@ -237,8 +237,9 @@ void PlotSettingsSidePanel::buildUi()
     m_xMax->setMinimumWidth(88);
     m_yMin->setMinimumWidth(88);
     m_yMax->setMinimumWidth(88);
-    m_xRange->setRange(0.001, 1e9);
-    m_xRange->setDecimals(3);
+    m_xRange->setObjectName(QStringLiteral("watchTimeWindow"));
+    m_xRange->setDecimals(6);
+    m_xRange->setRange(0.000001, 1e9);
     axesForm->addRow(tr("X axis"), m_axisXEdit);
     axesForm->addRow(tr("Y axis"), m_axisYEdit);
     m_fixedYRange = new QCheckBox(tr("Fixed Y range"), axesBox);
@@ -260,7 +261,10 @@ void PlotSettingsSidePanel::buildUi()
     m_legendVisible = new QCheckBox(tr("Show legend"), displayBox);
     m_titleVisible = new QCheckBox(tr("Show title"), displayBox);
     m_denseGrid = new QCheckBox(tr("Compact charts (all windows)"), displayBox);
-    m_syncXBtn = new QPushButton(tr("Sync X from active"), displayBox);
+    m_syncXBtn = new QPushButton(tr("Sync time window duration"), displayBox);
+    m_syncXBtn->setToolTip(tr("Copy the visible duration. Other time plots keep their own start and tracking mode."));
+    m_syncXBoundsBtn = new QPushButton(tr("Freeze at these time bounds"), displayBox);
+    m_syncXBoundsBtn->setToolTip(tr("Use the same start and end on all time plots. Turn off tracking."));
     m_resetViewBtn = new QPushButton(tr("Reset view"), displayBox);
     m_autoScaleBtn = new QPushButton(tr("Auto-scale Y"), displayBox);
     m_toggleLegendsBtn = new QPushButton(tr("Toggle all legends"), displayBox);
@@ -269,6 +273,7 @@ void PlotSettingsSidePanel::buildUi()
     displayLayout->addWidget(m_titleVisible);
     displayLayout->addWidget(m_denseGrid);
     displayLayout->addWidget(m_syncXBtn);
+    displayLayout->addWidget(m_syncXBoundsBtn);
     displayLayout->addWidget(m_resetViewBtn);
     displayLayout->addWidget(m_autoScaleBtn);
     displayLayout->addWidget(m_toggleLegendsBtn);
@@ -509,6 +514,11 @@ void PlotSettingsSidePanel::connectLiveApply()
         connect(m_syncXBtn, &QPushButton::clicked, this, [this]() {
             if (m_tab)
                 m_tab->syncTimeSeriesXRangeFromActive();
+        });
+    if (m_syncXBoundsBtn)
+        connect(m_syncXBoundsBtn, &QPushButton::clicked, this, [this]() {
+            if (m_tab)
+                m_tab->syncTimeSeriesXBoundsFromActive();
         });
     if (m_resetViewBtn)
         connect(m_resetViewBtn, &QPushButton::clicked, this, [this]() {
@@ -886,6 +896,8 @@ void PlotSettingsSidePanel::updateAxesModeVisibility()
         m_xRangeLabel->setVisible(!xy);
     if (m_trackLatest)
         m_trackLatest->setVisible(!xy);
+    m_syncXBtn->setVisible(!xy);
+    m_syncXBoundsBtn->setVisible(!xy);
     // Show labels for X min/max when XY
     if (m_xMin && m_xMin->parentWidget())
     {
@@ -1145,8 +1157,8 @@ void PlotSettingsSidePanel::applyChartLive()
     }
     else
     {
+        chart->setInteractionTrackLatest(m_trackLatest->isChecked());
         chart->updateTimeIntervals(m_xRange->value());
-        chart->isAxisXtrackable = m_trackLatest->isChecked();
     }
     chart->setLegendVisible(m_legendVisible->isChecked());
     chart->setTitleVisible(m_titleVisible->isChecked());

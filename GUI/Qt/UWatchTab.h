@@ -59,8 +59,10 @@ public:
                             int jx = 0,
                             int jy = 0,
                             int channel = 0);
-    /// Copy TimeSeries X window / track from active panel to other TS panels.
+    /// Share a duration without changing the other panels' tracking mode.
     void syncTimeSeriesXRangeFromActive();
+    /// Freeze all time panels at the active panel's visible absolute bounds.
+    void syncTimeSeriesXBoundsFromActive();
 
     int UpdateIntervalMs = 200;
     void saveUpdateInterval(int newInterval);
@@ -112,7 +114,10 @@ public:
     /// `<ProjectPath>/WatchTemplates/` or shared Bin/WatchTemplates/.
     QString watchTemplatesDir() const;
     bool saveWatchTemplateAs(const QString& filePath);
-    bool loadWatchTemplateFrom(const QString& filePath, bool reassignIds = true);
+    bool loadWatchTemplateFrom(const QString& filePath, bool reassignIds = true,
+                               bool confirmAdjustments = false);
+    bool isTemplatePreview() const { return m_templatePreview; }
+    const QStringList& templateLoadNotes() const { return m_templateLoadNotes; }
     void saveWatchTemplateDialog();
     void loadWatchTemplateDialog();
     /// Ensures session folder `<SavedWatches>/<datetime>/`; empty on failure.
@@ -150,6 +155,8 @@ private:
     int tabColNumber=0;
     int tabRowNumber=0;
     int m_activeChartIndex = 0;
+    bool m_templatePreview = false;
+    QStringList m_templateLoadNotes;
     int m_lastSelectedChannel = -1;
     int m_expandedIndex = -1;
     bool m_denseMode = false;

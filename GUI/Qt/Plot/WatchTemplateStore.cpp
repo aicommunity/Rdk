@@ -6,6 +6,9 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <QFile>
+#include <QSaveFile>
+#include <QXmlStreamReader>
 
 namespace NMSDK
 {
@@ -21,7 +24,7 @@ QString watchTemplatesRoot(RDK::UApplication* app)
 {
     if (!app)
         return {};
-    QString path = QString::fromStdString(app->GetProjectPath());
+    QString path = QString::fromLocal8Bit(app->GetProjectPath().c_str());
     if (path.isEmpty())
         return {};
     if (!path.endsWith(QLatin1Char('/')) && !path.endsWith(QLatin1Char('\\')))
@@ -87,10 +90,15 @@ bool saveWatchTemplateFile(const QString& filePath, const PlotDocument& doc, QSt
     }
     xml.SelectRoot();
     savePlotDocument(xml, doc);
-    if (!xml.SaveToFile(filePath.toStdString()))
+    // RDK serializes the payload. Qt owns Unicode file names and commits
+    // the complete document atomically, including when replacing a template.
+    std::string bytes;
+    QSaveFile file(filePath);
+    if (!xml.Save(bytes) || bytes.empty() || !file.open(QIODevice::WriteOnly)
+        || file.write(bytes.data(), qint64(bytes.size())) != qint64(bytes.size()) || !file.commit())
     {
         if (errorOut)
-            *errorOut = QStringLiteral("Failed to write %1").arg(filePath);
+            *errorOut = QStringLiteral("Failed to write %1: %2").arg(filePath, file.errorString());
         return false;
     }
     return true;
@@ -104,11 +112,29 @@ bool loadWatchTemplateFile(const QString& filePath, PlotDocument& doc, QString* 
             *errorOut = QStringLiteral("File not found");
         return false;
     }
+    QFile file(filePath);
+    if (!file.open(QIODevice::ReadOnly))
+    {
+        if (errorOut)
+            *errorOut = file.errorString();
+        return false;
+    }
+    const QByteArray bytes = file.readAll();
+    QXmlStreamReader check(bytes);
+    while (!check.atEnd())
+        check.readNext();
+    if (check.hasError() || file.error() != QFileDevice::NoError)
+    {
+        if (errorOut)
+            *errorOut = check.hasError() ? check.errorString() : file.errorString();
+        return false;
+    }
     RDK::USerStorageXML xml;
-    if (!xml.LoadFromFile(filePath.toStdString(), kTemplateRoot))
+    const auto text = bytes.toStdString();
+    if (!xml.Load(text, kTemplateRoot))
     {
         // Fallback: try empty root / first node for hand-edited files.
-        if (!xml.LoadFromFile(filePath.toStdString(), ""))
+        if (!xml.Load(text, ""))
         {
             if (errorOut)
                 *errorOut = QStringLiteral("Failed to parse %1").arg(filePath);
