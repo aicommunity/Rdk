@@ -1,4 +1,5 @@
 #include <QSignalBlocker>
+#include "ProjectSettingsWriter.h"
 #include <QCryptographicHash>
 #include "ProjectFileChecks.h"
 #include "UiDensity.h"
@@ -700,6 +701,12 @@ void UGEngineControlWidget::loadProjectExternal(const QString &config_path)
 
 bool UGEngineControlWidget::openProjectFromGui(const QString& path)
 {
+    const auto recoveryError=NMSDK::Gui::recoverPendingSave(path);
+    if(!recoveryError.isEmpty())
+    {
+        statusBar()->showMessage(recoveryError,15000);
+        return false;
+    }
     QFile file(path);
     if (!QFileInfo(file).isFile() || !file.open(QIODevice::ReadOnly))
     {
@@ -2423,7 +2430,7 @@ void UGEngineControlWidget::writeSettings()
 {
     if(!application) return;
 
-    QSettings projectSettings(QString::fromLocal8Bit(
+    RDK::ProjectSettingsWriter projectSettings(QString::fromLocal8Bit(
                          application->GetProjectPath().c_str())+"settings.qt",
                        QSettings::IniFormat);
     projectSettings.beginGroup(accessibleName());
@@ -2432,7 +2439,7 @@ void UGEngineControlWidget::writeSettings()
     user.setValue("Ui/v1/Windows/Designer/geometry",saveGeometry());
     user.setValue("Ui/v1/Windows/Designer/state",saveState());
     if(!application->GetProjectOpenFlag())return;
-    user.beginGroup(NMSDK::Gui::projectUiKey(projectSettings.fileName()));
+    user.beginGroup(NMSDK::Gui::projectUiKey(projectSettings.projectFile));
     if(watchWindow)user.setValue("WatchGeometry",watchWindow->saveGeometry());
     projectSettings.setValue("EnableComponentSpecialFormsQt", m_componentSpecialFormsEnabled);
     projectSettings.setValue("EnableComponentSpecialFormsQt.MotionControl", m_componentSpecialFormsMotionControlEnabled);
