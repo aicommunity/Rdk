@@ -180,7 +180,7 @@ void UWatchSourcePickerWidget::updateBindingFromList()
 
     if (!watchable)
         m_matrix->clearBinding();
-    else if (!m_matrix->bind(comp, prop))
+    else if (!m_matrix->bind(comp, prop, channelIndex()))
         m_matrix->clearBinding();
 
     applyLayoutModes();

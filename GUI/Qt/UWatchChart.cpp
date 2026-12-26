@@ -453,19 +453,7 @@ void UWatchChart::createSerie(int channelIndex, const QString componentName, con
     series.last()->vizKind = NMSDK::Plot::VizKind::TimeSeries;
     series.last()->ySlice = NMSDK::Plot::SliceKind::Cell;
 
-    RDK::UELockPtr<RDK::UEnvironment> env=RDK::GetEnvironmentLock();
-
-    RDK::UControllerDataReader * data_reader = env->RegisterDataReader(componentName.toStdString(),
-                                                                       propertyName.toStdString(),
-                                                                       jx,
-                                                                       jy);
-    if(data_reader)
-    {
-        series.last()->data_reader = data_reader;
-        data_reader->SetTimeInterval(time_interval);
-        if (data_reader->NumPoints > 0)
-            series.last()->windowSize = qMax(series.last()->windowSize, data_reader->NumPoints);
-    }
+    series.last()->lockReaders(time_interval);
     if (vizKind != NMSDK::Plot::VizKind::TimeSeries)
         setVizKind(NMSDK::Plot::VizKind::TimeSeries);
     connectSerieTooltip(series.last());
@@ -518,22 +506,8 @@ void UWatchChart::createSerieXY(int channelIndex,
         series.last()->setPen(p);
     }
 
-    const bool sliceXY = series.last()->isMatrixSliceXY();
-    if (!sliceXY)
-    {
-        RDK::UELockPtr<RDK::UEnvironment> env = RDK::GetEnvironmentLock();
-        if (env)
-        {
-            series.last()->x_data_reader = env->RegisterDataReader(
-                xComponent.toStdString(), xProperty.toStdString(), xJx < 0 ? 0 : xJx, xJy < 0 ? 0 : xJy);
-            series.last()->data_reader = env->RegisterDataReader(
-                yComponent.toStdString(), yProperty.toStdString(), yJx < 0 ? 0 : yJx, yJy < 0 ? 0 : yJy);
-            if (series.last()->x_data_reader)
-                series.last()->x_data_reader->SetTimeInterval(0);
-            if (series.last()->data_reader)
-                series.last()->data_reader->SetTimeInterval(0);
-        }
-    }
+    if (!series.last()->isMatrixSliceXY())
+        series.last()->lockReaders(0.0);
 
     if (!NMSDK::Plot::isXYFamily(vizKind))
         setVizKind(viz);
@@ -555,22 +529,6 @@ bool UWatchChart::canAddVizKind(NMSDK::Plot::VizKind kind) const
 
 void UWatchChart::deleteSerie(int serieIndex)
 {
-    RDK::UELockPtr<RDK::UEnvironment> env=RDK::GetEnvironmentLock();
-    if (env && series[serieIndex] && !series[serieIndex]->isMatrixSliceXY())
-    {
-        env->UnRegisterDataReader(series[serieIndex]->nameComponent.toStdString(),
-                                  series[serieIndex]->nameProperty.toStdString(),
-                                  series[serieIndex]->Jx,
-                                  series[serieIndex]->Jy);
-        if (!series[serieIndex]->xNameComponent.isEmpty())
-        {
-            env->UnRegisterDataReader(series[serieIndex]->xNameComponent.toStdString(),
-                                      series[serieIndex]->xNameProperty.toStdString(),
-                                      series[serieIndex]->xJx < 0 ? 0 : series[serieIndex]->xJx,
-                                      series[serieIndex]->xJy < 0 ? 0 : series[serieIndex]->xJy);
-        }
-    }
-
     delete series[serieIndex];
     series.remove(serieIndex);
     emit UpdateTabGuiSignal(false);
@@ -637,9 +595,6 @@ void UWatchChart::updateTimeIntervals(double value)
         value = 0.001;
     setAxisXrange(value);
 
-    RDK::UELockPtr<RDK::UEnvironment> env = RDK::GetEnvironmentLock();
-    if (!env)
-        return;
     for (int i = 0; i < series.size(); i++)
     {
         UWatchSerie* serie = series[i];
@@ -649,12 +604,9 @@ void UWatchChart::updateTimeIntervals(double value)
         if (NMSDK::Plot::isXYFamily(serie->vizKind))
             continue;
 
-        RDK::UControllerDataReader* reader = env->GetDataReader(
-            serie->nameComponent.toStdString(),
-            serie->nameProperty.toStdString(),
-            serie->Jx < 0 ? 0 : serie->Jx,
-            serie->Jy < 0 ? 0 : serie->Jy);
-        if (!reader)
+        auto env = serie->lockReaders(value);
+        auto* reader = serie->data_reader;
+        if (!env || !reader)
             continue;
 
         reader->SetTimeInterval(value);

@@ -8,6 +8,7 @@
 
 #include "rdk.h"
 #include <rdk_application.h>
+#include <rdk_init.h>
 
 #include <algorithm>
 #include <cmath>
@@ -18,6 +19,12 @@ namespace NMSDK
 {
 namespace Plot
 {
+
+int resolveWatchChannel(int channel)
+{
+    const int resolved = channel == FollowActiveChannel ? Core_GetSelectedChannelIndex() : channel;
+    return resolved >= 0 && resolved < Core_GetNumChannels() ? resolved : -1;
+}
 
 RDK::UControllerDataReader* getPropertyReader(RDK::UEnvironment* env, const PropertyRef& prop)
 {
@@ -230,7 +237,7 @@ QVector<QPointF> samplePropertyPair(RDK::UEnvironment* env,
 
 namespace {
 
-bool readSliceVector(const PropertyRef& prop, QVector<double>& out)
+bool readSliceVector(RDK::UEngine* engine, const PropertyRef& prop, QVector<double>& out)
 {
     out.clear();
     if (prop.component.isEmpty() || prop.property.isEmpty())
@@ -238,10 +245,6 @@ bool readSliceVector(const PropertyRef& prop, QVector<double>& out)
 
     const std::string comp = prop.component.toStdString();
     const std::string name = prop.property.toStdString();
-
-    RDK::UELockPtr<RDK::UEngine> engine = RDK::GetEngineLock();
-    if (!engine)
-        return false;
 
     // Try matrix double
     try
@@ -358,9 +361,17 @@ bool readSliceVector(const PropertyRef& prop, QVector<double>& out)
 
 QVector<QPointF> sampleMatrixSlicePair(const PlotSeries& series, double yOffset)
 {
+    const int channel = resolveWatchChannel(series.binding.channel);
+    if (channel < 0)
+        return {};
+    // Both axes must see one model under a single lock.
+    auto engine = RDK::GetEngineLock(channel);
+    if (!engine)
+        return {};
     QVector<double> xs;
     QVector<double> ys;
-    if (!readSliceVector(series.binding.x.prop, xs) || !readSliceVector(series.binding.y.prop, ys))
+    if (!readSliceVector(engine.Get(), series.binding.x.prop, xs)
+        || !readSliceVector(engine.Get(), series.binding.y.prop, ys))
         return {};
 
     const int n = qMin(xs.size(), ys.size());

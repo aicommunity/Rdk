@@ -150,6 +150,7 @@ private:
     int tabColNumber=0;
     int tabRowNumber=0;
     int m_activeChartIndex = 0;
+    int m_lastSelectedChannel = -1;
     int m_expandedIndex = -1;
     bool m_denseMode = false;
     QList<int> m_savedColSizes;

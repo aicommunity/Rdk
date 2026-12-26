@@ -36,6 +36,7 @@ struct UWatchSeriesWizardResult
     } form = Form::SingleCell;
 
     int channel = 0;
+    int xChannel = -1; // XY currently has one shared channel for both properties.
     QString yComponent;
     QString yProperty;
     QVector<UWatchMatrixSelector::CellRef> yCells;

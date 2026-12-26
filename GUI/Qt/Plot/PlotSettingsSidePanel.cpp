@@ -6,6 +6,7 @@
 #include "../UWatchSerie.h"
 #include "../UStyleManager.h"
 #include "PlotDocument.h"
+#include "PlotDataAdapter.h"
 
 #include <QAbstractButton>
 #include <QButtonGroup>
@@ -319,7 +320,12 @@ void PlotSettingsSidePanel::buildUi()
     styleForm(selectedForm);
     m_serieName = new QLineEdit(selectedBox);
     m_channelSpin = new QSpinBox(selectedBox);
+    m_channelSpin->setObjectName(QStringLiteral("watchFixedChannel"));
     m_channelSpin->setRange(0, 255);
+    m_channelSpin->setKeyboardTracking(false);
+    m_followChannel = new QCheckBox(tr("Follow active channel"), selectedBox);
+    m_followChannel->setObjectName(QStringLiteral("watchFollowActiveChannel"));
+    m_followChannel->setToolTip(tr("Use the selected channel instead of a fixed channel number."));
     m_yShift = new QDoubleSpinBox(selectedBox);
     m_yShift->setLocale(QLocale::c());
     m_yShift->setDecimals(3);
@@ -329,6 +335,7 @@ void PlotSettingsSidePanel::buildUi()
     m_bindingLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
     selectedForm->addRow(tr("Name"), m_serieName);
     selectedForm->addRow(tr("Channel"), m_channelSpin);
+    selectedForm->addRow(QString(), m_followChannel);
     selectedForm->addRow(tr("Y shift"), m_yShift);
     selectedForm->addRow(tr("Binding"), m_bindingLabel);
     m_gotoSourceBtn = new QPushButton(tr("Copy source path"), selectedBox);
@@ -535,7 +542,22 @@ void PlotSettingsSidePanel::connectLiveApply()
         });
 
     connect(m_serieName, &QLineEdit::editingFinished, this, seriesLive);
-    connect(m_channelSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, seriesLive);
+    auto applyChannel = [this]() {
+        if (m_refreshing || !m_tab || m_chartIndex < 0 || m_chartIndex >= m_tab->countGraphs())
+            return;
+        auto* chart = m_tab->getChart(m_chartIndex);
+        if (!chart || m_serieIndex < 0 || m_serieIndex >= chart->countSeries())
+            return;
+        auto* serie = chart->getSerie(m_serieIndex);
+        serie->indexChannel = m_followChannel->isChecked()
+                                  ? NMSDK::Plot::FollowActiveChannel : m_channelSpin->value();
+        m_tab->syncDocumentFromCharts();
+        static_cast<UVisualControllerWidget*>(m_tab)->AUpdateInterface();
+        refreshFromTab();
+        emit requestApply();
+    };
+    connect(m_channelSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, applyChannel);
+    connect(m_followChannel, &QCheckBox::toggled, this, applyChannel);
     connect(m_yShift, &QDoubleSpinBox::editingFinished, this, [this]() {
         if (m_refreshing || !m_tab || m_chartIndex < 0 || m_chartIndex >= m_tab->countGraphs())
             return;
@@ -594,7 +616,9 @@ void PlotSettingsSidePanel::updatePanelBrowser()
                        + QStringLiteral(" → ") + path;
             if (serie->Jx >= 0 || serie->Jy >= 0)
                 path += QStringLiteral("[%1,%2]").arg(serie->Jx).arg(serie->Jy);
-            sourcePaths.push_back(path);
+            sourcePaths.push_back(serie->indexChannel == NMSDK::Plot::FollowActiveChannel
+                                      ? tr("Active channel · %1").arg(path)
+                                      : tr("Channel %1 · %2").arg(serie->indexChannel).arg(path));
         }
 
         const QString kind = NMSDK::Plot::vizKindToString(chart->getVizKind());
@@ -983,7 +1007,13 @@ void PlotSettingsSidePanel::onSeriesSelectionChanged()
     QSignalBlocker b2(m_channelSpin);
     QSignalBlocker b3(m_yShift);
     m_serieName->setText(s->name());
-    m_channelSpin->setValue(s->indexChannel);
+    QSignalBlocker b4(m_followChannel);
+    const bool follows = s->indexChannel == NMSDK::Plot::FollowActiveChannel;
+    m_followChannel->setChecked(follows);
+    m_channelSpin->setEnabled(!follows);
+    const int shown = follows ? NMSDK::Plot::resolveWatchChannel(s->indexChannel) : s->indexChannel;
+    m_channelSpin->setRange(qMin(0, shown), qMax(255, shown));
+    m_channelSpin->setValue(shown);
     m_yShift->setValue(s->YShift);
     if (m_lineWidth)
     {
@@ -1141,7 +1171,6 @@ void PlotSettingsSidePanel::applySeriesLive()
     if (!s)
         return;
     chart->setSerieName(m_serieIndex, m_serieName->text());
-    s->indexChannel = m_channelSpin->value();
     if (m_lineWidth)
         chart->setSerieWidth(m_serieIndex, m_lineWidth->value());
     if (m_lineStyle)
@@ -1151,7 +1180,12 @@ void PlotSettingsSidePanel::applySeriesLive()
     if (m_serieIndex >= 0 && m_serieIndex < m_seriesList->count())
     {
         QSignalBlocker blocker(m_seriesList);
-        m_seriesList->item(m_serieIndex)->setText(m_serieName->text());
+        QString label = m_serieName->text();
+        if (!s->isVisible())
+            label += tr(" [hidden]");
+        if (!s->isOnline)
+            label += tr(" [offline]");
+        m_seriesList->item(m_serieIndex)->setText(label);
     }
     emit requestApply();
 }

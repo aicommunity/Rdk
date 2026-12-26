@@ -349,6 +349,13 @@ public:
     bool validatePage() override
     {
         m_wizard->captureYSourceIntoResult();
+        const auto sources = m_wizard->result();
+        if (NMSDK::Plot::isXYFamily(sources.viz) && sources.xChannel != sources.channel)
+        {
+            setSubTitle(tr("Both axes must use channel %1. Select Y on this channel or go back to change X.")
+                            .arg(sources.xChannel));
+            return false;
+        }
         return isComplete();
     }
 
@@ -1163,6 +1170,7 @@ void UWatchSeriesWizard::captureXSourceIntoResult()
     if (!x || m_result.viz == NMSDK::Plot::VizKind::TimeSeries)
         return;
 
+    m_result.xChannel = x->channelIndex();
     m_result.xComponent = x->componentLongName();
     m_result.xProperty = x->propertyName();
     const auto xc = x->cells();

@@ -142,11 +142,9 @@ void UWatchTab::deleteGraph(int index)
 void UWatchTab::AUpdateInterface()
 {
     NMSDK::UGuiTelemetryScope telemetry(QStringLiteral("UWatchTab"), accessibleName());
-
-    RDK::UELockPtr<RDK::UEnvironment> env = RDK::GetEnvironmentLock();
-    if (!env) {
-        return;
-    }
+    const int selected = NMSDK::Plot::resolveWatchChannel(NMSDK::Plot::FollowActiveChannel);
+    bool refreshInspector = m_lastSelectedChannel != selected;
+    m_lastSelectedChannel = selected;
 
     for (int graphIndex = 0; graphIndex < graph.count(); graphIndex++) {
         if (graph[graphIndex] && graph[graphIndex]->chartView) {
@@ -166,43 +164,6 @@ void UWatchTab::AUpdateInterface()
         const NMSDK::Plot::VizKind panelViz = graph[graphIndex]->getVizKind();
         const bool panelIsXY = NMSDK::Plot::isXYFamily(panelViz);
 
-        int i = 0;
-        while (i < graph[graphIndex]->countSeries())
-        {
-            UWatchSerie* serie = graph[graphIndex]->getSerie(i);
-            if (serie && serie->isMatrixSliceXY())
-            {
-                ++i;
-                continue;
-            }
-            RDK::UControllerDataReader* data_reader = env->GetDataReader(
-                serie->nameComponent.toStdString(),
-                serie->nameProperty.toStdString(),
-                serie->Jx < 0 ? 0 : serie->Jx,
-                serie->Jy < 0 ? 0 : serie->Jy);
-            bool xOk = true;
-            if (serie->vizKind == NMSDK::Plot::VizKind::XYLine
-                || serie->vizKind == NMSDK::Plot::VizKind::XYScatter)
-            {
-                xOk = env->GetDataReader(
-                          serie->xNameComponent.toStdString(),
-                          serie->xNameProperty.toStdString(),
-                          serie->xJx < 0 ? 0 : serie->xJx,
-                          serie->xJy < 0 ? 0 : serie->xJy)
-                      != nullptr;
-            }
-            if (!data_reader || !xOk) {
-                // Offline instead of dropping entire series on transient reader gaps.
-                if (serie)
-                    serie->setOnlineStatus(false);
-                ++i;
-            } else {
-                if (serie)
-                    serie->setOnlineStatus(true);
-                ++i;
-            }
-        }
-
         for (int serieIndex = 0; serieIndex < graph[graphIndex]->countSeries(); serieIndex++)
         {
             UWatchSerie *current_serie = graph[graphIndex]->getSerie(serieIndex);
@@ -210,52 +171,35 @@ void UWatchTab::AUpdateInterface()
                 continue;
 
             const bool isXY = NMSDK::Plot::isXYFamily(current_serie->vizKind);
+            const bool wasOnline = current_serie->isOnline;
             NMSDK::Plot::PlotSeries dto = current_serie->toPlotSeries();
             QVector<QPointF> samplePoints;
 
             if (current_serie->isMatrixSliceXY())
             {
                 samplePoints = NMSDK::Plot::sampleMatrixSlicePair(dto, current_serie->YShift);
-                current_serie->setOnlineStatus(!samplePoints.isEmpty()
-                                               || current_serie->isOnline);
-            }
-            else if (!current_serie->isOnline)
-            {
-                continue;
-            }
-            else if (isXY && dto.binding.x.kind == NMSDK::Plot::DataRoleKind::Property)
-            {
-                samplePoints = NMSDK::Plot::samplePropertyPair(
-                    env.Get(),
-                    dto,
-                    current_serie->YShift,
-                    current_serie->xyRing,
-                    current_serie->xyLastXSimTime,
-                    current_serie->xyLastYSimTime,
-                    current_serie->xyLastAcceptSimTime);
+                current_serie->setOnlineStatus(!samplePoints.isEmpty());
+                refreshInspector |= wasOnline != current_serie->isOnline;
             }
             else
             {
-                UWatchChart* chart = graph[graphIndex];
-                if (chart->checkZoomed())
+                auto* chart = graph[graphIndex];
+                auto env = current_serie->lockReaders(chart->getAxisXrange());
+                refreshInspector |= wasOnline != current_serie->isOnline;
+                if (!env || !current_serie->isOnline)
+                    continue;
+                if (isXY)
+                {
+                    samplePoints = NMSDK::Plot::samplePropertyPair(
+                        env.Get(), dto, current_serie->YShift, current_serie->xyRing,
+                        current_serie->xyLastXSimTime, current_serie->xyLastYSimTime,
+                        current_serie->xyLastAcceptSimTime);
+                }
+                else if (chart->checkZoomed())
                     samplePoints = NMSDK::Plot::sampleTimeSeries(env.Get(), dto, current_serie->YShift,
                                                                  chart->getAxisXmin(), chart->getAxisXmax());
                 else
                     samplePoints = NMSDK::Plot::sampleTimeSeries(env.Get(), dto, current_serie->YShift);
-            }
-
-            if (!current_serie->isMatrixSliceXY())
-            {
-                RDK::UControllerDataReader* data_reader = env->GetDataReader(
-                    current_serie->nameComponent.toStdString(),
-                    current_serie->nameProperty.toStdString(),
-                    current_serie->Jx < 0 ? 0 : current_serie->Jx,
-                    current_serie->Jy < 0 ? 0 : current_serie->Jy);
-                current_serie->setOnlineStatus(data_reader != nullptr);
-            }
-            else
-            {
-                current_serie->setOnlineStatus(!samplePoints.isEmpty());
             }
 
             if (!samplePoints.isEmpty())
@@ -352,15 +296,8 @@ void UWatchTab::AUpdateInterface()
                 if (graph[graphIndex]->countSeries() > 0)
                 {
                     UWatchSerie* s0 = graph[graphIndex]->getSerie(0);
-                    RDK::UControllerDataReader* rd = nullptr;
-                    if (s0 && env)
-                    {
-                        rd = env->GetDataReader(
-                            s0->nameComponent.toStdString(),
-                            s0->nameProperty.toStdString(),
-                            s0->Jx < 0 ? 0 : s0->Jx,
-                            s0->Jy < 0 ? 0 : s0->Jy);
-                    }
+                    auto env = s0->lockReaders(W);
+                    auto* rd = env ? s0->data_reader : nullptr;
                     if (rd)
                     {
                         rTi = rd->TimeInterval;
@@ -397,6 +334,8 @@ void UWatchTab::AUpdateInterface()
             graph[graphIndex]->commitUpdate();
         }
     }
+    if (refreshInspector)
+        refreshInspectorIfOpen();
 }
 
 
@@ -411,35 +350,23 @@ void UWatchTab::AClearInterface()
 
 /// Безопасно считывает данные серии из ядра
 /// @deprecated Используется только для обратной совместимости.
-/// В AUpdateInterface теперь используется прямой доступ с единой блокировкой.
+/// Захват среды определяется привязкой ряда, как и для обновления графика.
 void UWatchTab::ReadSeriesDataSafe(int graphIndex, int serieIndex, std::list<double> &xdata, std::list<double> &ydata)
 {
-    RDK::UELockPtr<RDK::UEnvironment> env = RDK::GetEnvironmentLock();
-    if (!env) {
-        xdata.clear();
-        ydata.clear();
+    xdata.clear();
+    ydata.clear();
+    if (graphIndex < 0 || graphIndex >= countGraphs())
         return;
-    }
-
-    UWatchSerie *serie = graph[graphIndex]->getSerie(serieIndex);
-    if (!serie) {
-        xdata.clear();
-        ydata.clear();
+    auto* chart = getChart(graphIndex);
+    if (!chart || serieIndex < 0 || serieIndex >= chart->countSeries())
         return;
-    }
-
-    RDK::UControllerDataReader* data_reader = env->GetDataReader(
-        serie->nameComponent.toStdString(),
-        serie->nameProperty.toStdString(),
-        serie->Jx,
-        serie->Jy);
-
-    if (!data_reader)
-    {
-        xdata.clear();
-        ydata.clear();
+    auto* serie = chart->getSerie(serieIndex);
+    if (!serie || serie->isMatrixSliceXY())
         return;
-    }
+    auto env = serie->lockReaders(chart->getAxisXrange());
+    auto* data_reader = serie->data_reader;
+    if (!env || !data_reader || !serie->isOnline)
+        return;
 
     xdata = data_reader->XData;
     ydata = data_reader->YData;
@@ -581,6 +508,7 @@ bool UWatchTab::exportChartToPath(int chartIndex, const QString& path)
 {
     if (chartIndex < 0 || chartIndex >= graph.count() || !graph[chartIndex])
         return false;
+    AUpdateInterface(); // A channel may have changed since the last timer tick.
     return graph[chartIndex]->exportImage(path);
 }
 
@@ -595,6 +523,7 @@ QString UWatchTab::exportGeneratedChart(int index, const QDir& dir, const QStrin
 
 void UWatchTab::exportChartBatch(const QString& dirPath, const QString& timestamp)
 {
+    AUpdateInterface();
     const QDir dir(dirPath);
     int saved = 0;
     QStringList failed;
@@ -705,6 +634,7 @@ bool UWatchTab::quickSaveOneChart(int chartIndex)
     const QString stem = QStringLiteral("%1_%2_%3")
                              .arg(chartIndex + 1, 2, 10, QLatin1Char('0'))
                              .arg(chart->sanitizedTitleForFile(), tick);
+    AUpdateInterface();
     const QString path = exportGeneratedChart(chartIndex, QDir(dir), stem);
     if (path.isEmpty())
     {
