@@ -78,3 +78,7 @@ target_compile_definitions(Test_ComponentGuiLifecycle PRIVATE
 )
 
 add_test(NAME Test_ComponentGuiLifecycle COMMAND Test_ComponentGuiLifecycle)
+
+add_executable(Test_ProjectFileSet Test_ProjectFileSet.cpp)
+target_link_libraries(Test_ProjectFileSet PRIVATE GTest::gtest Nmsdk::Qt::Core)
+add_test(NAME ProjectFileSet COMMAND Test_ProjectFileSet)

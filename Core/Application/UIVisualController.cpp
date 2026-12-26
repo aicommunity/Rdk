@@ -5,6 +5,7 @@
 #include <set>
 #include <typeinfo>
 #include "UIVisualController.h"
+#include "ProjectSettingsOutput.h"
 #include "../../Core/Utilities/USupport.h"
 #include "../../Core/System/rdk_system.h"
 #include "../../Deploy/Include/rdk_cpp_initdll.h"
@@ -265,14 +266,17 @@ void UIVisualControllerStorage::SaveParameters(RDK::USerStorageXML &xml)
   }
   catch(RDK::UException &ex)
   {
+	if(RDK::project_files::SettingsOutput::active) RDK::project_files::SettingsOutput::active->failed=true;
 	RDK::Logging::ChannelLog(RDK_GLOB_MESSAGE, RDK_EX_FATAL, (std::string("UIVisualControllerStorage::SaveParameters - ")+ex.what()+std::string(" in ")+ctrl->GetName()).c_str());
   }
   catch(std::exception &ex)
   {
+	if(RDK::project_files::SettingsOutput::active) RDK::project_files::SettingsOutput::active->failed=true;
 	RDK::Logging::ChannelLog(RDK_GLOB_MESSAGE, RDK_EX_FATAL, (std::string("UIVisualControllerStorage::SaveParameters - ")+ex.what()+std::string(" in ")+ctrl->GetName()).c_str());
   }
   catch(...)
   {
+	if(RDK::project_files::SettingsOutput::active) RDK::project_files::SettingsOutput::active->failed=true;
 	RDK::Logging::ChannelLog(RDK_GLOB_MESSAGE, RDK_EX_FATAL, (std::string("UIVisualControllerStorage::SaveParameters - unhandled exception")+std::string(" in ")+ctrl->GetName()).c_str());
   }
  }
