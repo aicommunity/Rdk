@@ -2923,22 +2923,48 @@ void UApplication::ReloadParameters(void)
 
 bool UApplication::CopyProject(const std::string &new_path)
 {
- if(!ProjectOpenFlag)
+ if(!ProjectOpenFlag || new_path.empty() || ProjectFileName.empty())
   return false;
 
- if(new_path.empty())
-  return false;
+ namespace fs=std::filesystem;
+ try
+ {
+  const auto source=fs::canonical(ProjectPath);
+  const fs::path destination(new_path);
+  if(fs::exists(destination))
+  {
+   // Reject aliases of the current directory and never merge two projects.
+   if(!fs::is_directory(destination) || fs::equivalent(source,destination)
+      || !fs::is_empty(destination))return false;
+  }
+  else if(!fs::create_directory(destination))return false;
 
- if(new_path == ProjectPath)
+  if(!SaveProject())return false;
+  const auto configuration=source/ProjectFileName;
+  project_files::FileSet reader(configuration);
+  project_files::FileSet copy(destination/ProjectFileName);
+  if(!fs::is_empty(destination))return false;
+  // Keep the existing flat copy contract. Publish project.ini last, only
+  // after every regular file has been copied successfully.
+  const auto stage=[&](const fs::path& file)
+  {
+   return fs::is_regular_file(fs::symlink_status(file))
+       && fs::copy_file(file,copy.stage(destination/file.filename()));
+  };
+  if(!stage(configuration))return false;
+  for(const auto& item:fs::directory_iterator(source))
+  {
+   if(item.is_directory() || fs::equivalent(item.path(),configuration))continue;
+   if(!stage(item.path()))return false;
+  }
+  copy.commit();
   return true;
-
- if(!SaveProject())return false;
-
- if(RDK::CreateNewDirectory(new_path.c_str()) != 0)
+ }
+ catch(const std::exception& e)
+ {
+  RLOG(RDK_EX_ERROR,RDK_SYS_MESSAGE,"sys",std::string("Core-CopyProject: ")+e.what());
   return false;
-
- RDK::CopyDir(ProjectPath, new_path, "*.*");
- return true;
+ }
 }
 
 /// Сохраняет только файл настроек проекта
