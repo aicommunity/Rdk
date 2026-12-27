@@ -191,19 +191,22 @@ QVector<QPointF> samplePropertyPair(RDK::UEnvironment* env,
 {
     RDK::UControllerDataReader* xReader = getPropertyReader(env, series.binding.x.prop);
     RDK::UControllerDataReader* yReader = getPropertyReader(env, series.binding.y.prop);
-    if (!xReader || !yReader)
-        return sortedByAscendingX(ring);
-
-    if (xReader->YData.empty() || yReader->YData.empty())
-        return sortedByAscendingX(ring);
-
     // Gate on sim-time (XData.back), not FIFO size — size stays fixed once full.
     double xSim = 0.0;
     double ySim = 0.0;
     const bool haveXSim = latestReaderSimTime(xReader, xSim);
     const bool haveYSim = latestReaderSimTime(yReader, ySim);
-    if (!haveXSim && !haveYSim)
-        return sortedByAscendingX(ring);
+    // Reset clears the same readers in place. A refresh may also miss that
+    // empty interval and encounter the first points of a new run instead.
+    const bool empty = !xReader || !yReader || xReader->YData.empty() || yReader->YData.empty()
+                       || (!haveXSim && !haveYSim);
+    if (empty || (haveXSim && xSim < lastXSimTime) || (haveYSim && ySim < lastYSimTime))
+    {
+        ring.clear();
+        lastXSimTime = lastYSimTime = lastAcceptSimTime = -1.0;
+        if (empty)
+            return {};
+    }
 
     const bool xChanged = haveXSim && (lastXSimTime < 0.0 || xSim != lastXSimTime);
     const bool yChanged = haveYSim && (lastYSimTime < 0.0 || ySim != lastYSimTime);
