@@ -1259,11 +1259,11 @@ bool UGEngineControlWidget::llmWatchMdiClose(int mdi_id)
     return false;
 }
 
-namespace {
 // UProject::IsModified does not track model edits performed through the diagram.
-// Compare serialized topology and public parameters, excluding live state.
-QByteArray projectSignature(RDK::UApplication* app)
+// Compare the saved model, parameters and Watch layouts, excluding live state.
+QByteArray UGEngineControlWidget::projectSignature() const
 {
+    auto* app=application;
     if(!app || !app->GetProjectOpenFlag())return {};
     try
     {
@@ -1278,44 +1278,71 @@ QByteArray projectSignature(RDK::UApplication* app)
             if(!parameters)return {};
             hash.addData(QByteArray(parameters));
         }
+        const auto addWatch=[&](const UWatchTab* tab)
+        {
+            if(!tab)return false;
+            auto doc=tab->capturePlotDocument();
+            // Resizing and new samples must not dirty an otherwise unchanged project.
+            doc.colSplitterSizes.clear();
+            doc.rowSplitterSizes.clear();
+            for(auto& panel:doc.panels)
+            {
+                if(!panel.fixedYRange)panel.axisYMin=panel.axisYMax=0;
+                if(!panel.fixedXRange)panel.axisXMin=panel.axisXMax=0;
+                // Legacy curves without an id receive a new one on capture.
+                for(auto& series:panel.series)series.id.clear();
+            }
+            RDK::USerStorageXML xml;
+            if(!xml.Create("Watch"))return false;
+            NMSDK::Plot::savePlotDocument(xml,doc);
+            std::string bytes;
+            if(!xml.Save(bytes,false) || bytes.empty())return false;
+            hash.addData(tab->accessibleName().toUtf8());
+            hash.addData(QByteArray::fromStdString(bytes));
+            return true;
+        };
+        if(watchWindow)
+            for(int i=0;i<watchWindow->watchTabCount();++i)
+                if(!addWatch(watchWindow->watchTabAt(i)))return {};
+        hash.addData(QByteArray(1,'\0'));
+        for(const auto* tab:watchesVector)if(!addWatch(tab))return {};
         return hash.result();
     }
     catch(...){return {};}
 }
 
-bool saveCurrentProject(UGEngineControlWidget* host, RDK::UApplication* app)
+bool UGEngineControlWidget::saveCurrentProject()
 {
     try
     {
-        if(app->SaveProject())
+        if(application->SaveProject())
         {
-            host->setProperty("savedProjectSignature",projectSignature(app));
+            setProperty("savedProjectSignature",projectSignature());
             return true;
         }
     }
     catch(const std::exception& e){qWarning() << e.what();}
     catch(...){qWarning() << "Project save failed";}
-    host->setProperty("savedProjectSignature",QByteArray());
-    QMessageBox::critical(host,QObject::tr("Save project"),
+    setProperty("savedProjectSignature",QByteArray());
+    QMessageBox::critical(this,QObject::tr("Save project"),
         QObject::tr("Could not save all files in %1. The project is still open. Check the log and retry.")
-            .arg(QString::fromLocal8Bit(app->GetProjectPath().c_str())));
+            .arg(QString::fromLocal8Bit(application->GetProjectPath().c_str())));
     return false;
-}
 }
 
 bool UGEngineControlWidget::confirmProjectChange()
 {
     if(!application || !application->GetProjectOpenFlag())return true;
     const auto saved=property("savedProjectSignature").toByteArray();
-    if(!saved.isEmpty() && saved==projectSignature(application))return true;
+    if(!saved.isEmpty() && saved==projectSignature())return true;
     if(application->GetProjectConfig().ProjectAutoSaveFlag)
-        return saveCurrentProject(this,application);
+        return saveCurrentProject();
     const auto answer=QMessageBox::question(this,tr("Unsaved changes"),
         tr("Save changes to %1 before closing the project?").arg(
             QDir::toNativeSeparators(QString::fromLocal8Bit(application->GetProjectPath().c_str()))),
         QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Save);
     return answer==QMessageBox::Discard ||
-           (answer==QMessageBox::Save && saveCurrentProject(this,application));
+           (answer==QMessageBox::Save && saveCurrentProject());
 }
 
 void UGEngineControlWidget::actionCreateConfig()
@@ -1400,7 +1427,7 @@ void UGEngineControlWidget::actionCreateSimple()
 
 void UGEngineControlWidget::actionSaveConfig()
 {
-    if(application && application->GetProjectOpenFlag())saveCurrentProject(this,application);
+    if(application && application->GetProjectOpenFlag())saveCurrentProject();
 }
 
 void UGEngineControlWidget::actionCloseConfig()
@@ -1409,7 +1436,11 @@ void UGEngineControlWidget::actionCloseConfig()
  try
  {
   application->PauseChannel(-1);
-  application->CloseProject();
+  if(!application->CloseProject())
+  {
+   QMessageBox::critical(this,tr("Close project"),tr("Autosave failed. The project is still open. Check the log and retry."));
+   return;
+  }
   RDK::UIVisualControllerStorage::UpdateInterface(true);
   AUpdateInterface();
  }
@@ -1439,15 +1470,15 @@ void UGEngineControlWidget::actionCopyConfig()
   }
  }
 
- QString res_path=QFileDialog::getExistingDirectory(this, tr("Create project directory"), default_path, QFileDialog::ShowDirsOnly);
+ QString res_path=QFileDialog::getExistingDirectory(this, tr("Select an empty directory for the copy"), default_path, QFileDialog::ShowDirsOnly);
  if(res_path.isEmpty())return;
  res_path+="/";
  if(!application->CopyProject(res_path.toLocal8Bit().constData()))
  {
-  QMessageBox::critical(this,tr("Copy project"),tr("Cannot save the project or create a copy in %1.").arg(res_path));
+  QMessageBox::critical(this,tr("Copy project"),tr("Cannot save the project or create a copy in %1. Choose a different, empty, writable directory.").arg(res_path));
   return;
  }
- setProperty("savedProjectSignature",projectSignature(application));
+ setProperty("savedProjectSignature",projectSignature());
 
  // Убеждаемся, что виджет видим и активен перед показом диалога (важно для Windows)
  if (!isVisible() || !isActiveWindow()) {
@@ -1515,8 +1546,8 @@ void UGEngineControlWidget::actionAutoCopyConfig()
         QMessageBox::critical(this,tr("Copy project"),tr("Cannot save the project or create a copy."));
         return;
     }
-    application->OpenProject(config_path+application->GetProjectFileName());
-    addToRecentConfigs(QString::fromLocal8Bit((application->GetProjectPath()+application->GetProjectFileName()).c_str()));
+    setProperty("savedProjectSignature",projectSignature());
+    openProjectFromGui(QString::fromLocal8Bit((config_path+application->GetProjectFileName()).c_str()));
   }
   catch(RDK::UException& e)
   {
@@ -1619,21 +1650,20 @@ void UGEngineControlWidget::setHostChromeVisible(bool visible)
         ensureBreadcrumbsToolBarRow();
 }
 
-void UGEngineControlWidget::performSessionTeardown()
+bool UGEngineControlWidget::performSessionTeardown()
 {
-    if(application)
-        application->PauseChannel(-1);
-    writeSettings();
-    if(application && application->GetProjectOpenFlag())
+    try
     {
-        try
-        {
-            application->CloseProject();
-        }
-        catch(...)
-        {
-        }
+        if(application)application->PauseChannel(-1);
+        const bool open=application && application->GetProjectOpenFlag();
+        // Autosave stages settings.qt together with the other project files.
+        if(!open || !application->GetProjectConfig().ProjectAutoSaveFlag)writeSettings();
+        if(!open || application->CloseProject())return true;
     }
+    catch(const std::exception& e){qWarning() << e.what();}
+    catch(...){qWarning() << "Project close failed";}
+    QMessageBox::critical(this,tr("Close project"),tr("Cannot close the project. Check the log and retry."));
+    return false;
 }
 
 void UGEngineControlWidget::notifyShellMenusChanged()
@@ -2815,7 +2845,7 @@ void UGEngineControlWidget::closeEvent(QCloseEvent *event)
  }
 
  if(!confirmProjectChange()){event->ignore();return;}
- performSessionTeardown();
+ if(!performSessionTeardown()){event->ignore();return;}
  event->accept();
 }
 
@@ -2916,7 +2946,7 @@ void UGEngineControlWidget::AClearInterface(void)
 // Метод, вызываемый после загрузки проекта
 void UGEngineControlWidget::AAfterLoadProject(void)
 {
- setProperty("savedProjectSignature",projectSignature(application));
+ setProperty("savedProjectSignature",projectSignature());
  UpdateInterface();
  syncMaxCalcTimeFromProject();
  updateCopyConfigFolderPathAction();
@@ -2970,6 +3000,7 @@ void UGEngineControlWidget::AAfterCalculate(void)
 // Сохраняет параметры интерфейса в xml
 void UGEngineControlWidget::ASaveParameters(RDK::USerStorageXML &xml)
 {
+    if(RDK::project_files::SettingsOutput::active)writeSettings();
     // Штатно: реестр MDI Watches/Images; тело каждого виджета пишет storage.
     xml.WriteInteger("WatchesCount", int(watchesVector.size()));
     xml.SelectNodeForce("Watches");
