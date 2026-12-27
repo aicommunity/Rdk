@@ -10,6 +10,7 @@
 
 #include "NmsdkQtCompat.h"
 #include "UWatchTab.h"
+#include "Plot/WatchTemplateStore.h"
 #include "UVisualControllerMainWidget.h"
 
 
@@ -101,6 +102,11 @@ private:
     void createTab();
     void deleteTab(int index);
     void syncInspectorActions();
+    void updateLegacyAction();
+    void recoverLegacySeries();
+    QAction* m_legacyAction = nullptr;
+    QVector<NMSDK::Plot::LegacyWatchRow> m_legacyRows;
+    bool m_russian = false;
     void fitToScreen();
 
     QPointer<QScreen> m_fitScreen;

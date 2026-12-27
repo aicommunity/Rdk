@@ -87,7 +87,11 @@ private:
     QString m_firstComponentToConnection;
     QString m_startMoveComponent;
     QString m_startSwitchComponent;
-    UModernDiagramNodeItem* m_contextMenuNode;
+    UModernDiagramNodeItem* selectedNode() const;
+    QString m_targetName;
+    QString m_targetScope;
+    QString m_targetProject;
+    int m_targetChannel=-1;
 };
 
 #endif // UMODERNDIAGRAMCONTEXTMENU_H

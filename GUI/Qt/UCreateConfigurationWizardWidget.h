@@ -1,6 +1,7 @@
 #ifndef UCREATEPROJECTWIZARDWIDGET_H
 #define UCREATEPROJECTWIZARDWIDGET_H
 #include <QDir>
+#include <functional>
 #include <QWizard>
 #include <QListWidgetItem>
 #include <QStringListModel>
@@ -25,6 +26,8 @@ class UCreateConfigurationWizardWidget : public QWizard
 public:
   explicit UCreateConfigurationWizardWidget(QWidget *parent = 0, RDK::UApplication *app = NULL);
   ~UCreateConfigurationWizardWidget();
+  void beginCreation(std::function<bool()> confirm);
+  void beginEditing();
 
 public slots:
   // radio buttons Channel Properties - Model selection
@@ -102,6 +105,7 @@ private slots:
   void on_checkBoxDebugSysEventsNone_clicked();
 
 private:
+  std::function<bool()> confirmReplacement;
   Ui::UCreateConfigurationWizardWidget *ui;
 
   /// Конфигурация сервера
@@ -145,9 +149,6 @@ private:
 private slots:
   /// Переключение между режимами просмотра и редактирования
   void toggleEditMode();
-
-  /// Сохранение README.md при выходе из режима редактирования
-  void saveReadme();
 };
 
 #endif // UCREATEPROJECTWIZARDWIDGET_H

@@ -36,6 +36,7 @@ struct UWatchSeriesWizardResult
     } form = Form::SingleCell;
 
     int channel = 0;
+    int xChannel = -1; // XY currently has one shared channel for both properties.
     QString yComponent;
     QString yProperty;
     QVector<UWatchMatrixSelector::CellRef> yCells;
@@ -83,7 +84,7 @@ public:
     void captureXSourceIntoResult();
     void captureSourcesIntoResult();
     void captureStyleIntoResult();
-    void capturePresetIntoResult();
+    QString capturePresetIntoResult();
 
     UWatchChart* chart() const { return m_chart; }
     RDK::UApplication* app() const { return m_app; }

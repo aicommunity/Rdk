@@ -150,8 +150,11 @@ void UGuiShellController::requestApplicationExit()
         m_strip->saveGeometrySettings();
     saveSettings();
 
-    if(m_host)
-        m_host->performSessionTeardown();
+    if(m_host && !m_host->performSessionTeardown())
+    {
+        m_exiting = false;
+        return;
+    }
 
     if(m_strip)
         m_strip->hide();

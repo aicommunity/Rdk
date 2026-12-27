@@ -1,6 +1,7 @@
 #include <QGridLayout>
 #include "UWatchQuickAddDialog.h"
 #include "UWatchSourcePickerWidget.h"
+#include "PlotDataAdapter.h"
 #include "../UWatchTab.h"
 #include "../UWatchChart.h"
 
@@ -49,10 +50,16 @@ UWatchQuickAddDialog::SignalRef fromJson(const QJsonObject& object)
     UWatchQuickAddDialog::SignalRef signal;
     signal.component = object.value(QStringLiteral("component")).toString();
     signal.property = object.value(QStringLiteral("property")).toString();
-    signal.jx = object.value(QStringLiteral("jx")).toInt();
-    signal.jy = object.value(QStringLiteral("jy")).toInt();
-    signal.channel = object.value(QStringLiteral("channel")).toInt();
+    signal.jx = object.value(QStringLiteral("jx")).toInt(-1);
+    signal.jy = object.value(QStringLiteral("jy")).toInt(-1);
+    signal.channel = object.value(QStringLiteral("channel")).toInt(-1);
     return signal;
+}
+
+QString signalIssue(const UWatchQuickAddDialog::SignalRef& signal)
+{
+    return NMSDK::Plot::watchCellIssue(signal.channel,
+        {signal.component, signal.property, signal.jx, signal.jy});
 }
 
 QVector<UWatchQuickAddDialog::SignalRef> readSignals(const QString& key)
@@ -198,13 +205,27 @@ UWatchQuickAddDialog::UWatchQuickAddDialog(RDK::UApplication* app,
     queueLayout->addLayout(queueActions);
     root->addWidget(queueBox);
 
+    m_issue = new QLabel(this);
+    m_issue->setObjectName("watchQuickAddIssue");
+    m_issue->setWordWrap(true);
+    frame->addWidget(m_issue);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     m_acceptButton = buttons->button(QDialogButtonBox::Ok);
     m_acceptButton->setText(tr("Add to chart"));
     connect(buttons, &QDialogButtonBox::accepted, this, [this]() {
         const QVector<SignalRef> selected = selectedSignals();
-        if (selected.isEmpty())
+        if (selected.isEmpty() || !targetIssue().isEmpty())
             return;
+        for (const auto& signal : selected)
+        {
+            const auto issue = signalIssue(signal);
+            if (!issue.isEmpty())
+            {
+                m_issue->setText(issue);
+                m_issue->show();
+                return;
+            }
+        }
         rememberRecentSignals(selected);
         accept();
     });
@@ -212,6 +233,8 @@ UWatchQuickAddDialog::UWatchQuickAddDialog(RDK::UApplication* app,
     frame->addWidget(buttons);
 
     connect(m_picker, &UWatchSourcePickerWidget::selectionChanged,
+            this, &UWatchQuickAddDialog::updateControls);
+    connect(m_targetChart, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, &UWatchQuickAddDialog::updateControls);
     connect(m_matrixPickMode, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, [this](int index) {
@@ -368,13 +391,32 @@ void UWatchQuickAddDialog::refreshQueue()
     }
 }
 
+QString UWatchQuickAddDialog::targetIssue() const
+{
+    auto* chart = m_tab ? m_tab->getChart(targetChartIndex()) : nullptr;
+    if (!chart)
+        return tr("Select a target chart.");
+    if (!chart->canAddVizKind(NMSDK::Plot::VizKind::TimeSeries))
+        return NMSDK::Plot::watchUsesRussian()
+            ? tr("Для XY нужны два свойства. Выберите X и Y через команду добавления ряда.")
+            : tr("XY requires two properties. Use Add series to choose both X and Y.");
+    return {};
+}
+
 void UWatchQuickAddDialog::updateControls()
 {
+    const auto target = targetIssue();
+    const auto* pick = m_quickPicks ? m_quickPicks->currentItem() : nullptr;
+    QString issue = target;
+    if (issue.isEmpty() && pick)
+        issue = signalIssue(fromJson(QJsonDocument::fromJson(pick->data(Qt::UserRole).toByteArray()).object()));
+    m_issue->setText(issue);
+    m_issue->setVisible(!issue.isEmpty());
     const bool currentComplete = m_picker && m_picker->isComplete();
     const SignalRef current{componentLongName(), propertyName(), matrixJx(), matrixJy(), channelIndex()};
     const bool isFavorite = currentComplete && containsSignal(m_favorites, current);
     if (m_queueCurrentBtn)
-        m_queueCurrentBtn->setEnabled(currentComplete);
+        m_queueCurrentBtn->setEnabled(currentComplete && target.isEmpty());
     if (m_favoriteCurrentBtn)
     {
         m_favoriteCurrentBtn->setEnabled(currentComplete);
@@ -382,7 +424,7 @@ void UWatchQuickAddDialog::updateControls()
                                                  : tr("☆ Add current to favorites"));
     }
     if (m_addQuickPickBtn)
-        m_addQuickPickBtn->setEnabled(m_quickPicks && m_quickPicks->currentRow() >= 0);
+        m_addQuickPickBtn->setEnabled(pick && issue.isEmpty());
     if (m_removeFavoriteBtn)
         m_removeFavoriteBtn->setEnabled(m_quickPicks && m_quickPicks->currentItem()
                                         && m_quickPicks->currentItem()->data(Qt::UserRole + 1).toBool());
@@ -393,7 +435,7 @@ void UWatchQuickAddDialog::updateControls()
     if (m_matrixPickMode && m_picker && m_picker->matrixSelector())
         m_matrixPickMode->setEnabled(!m_picker->matrixSelector()->isScalarProperty());
     if (m_acceptButton)
-        m_acceptButton->setEnabled(selectionComplete());
+        m_acceptButton->setEnabled(target.isEmpty() && selectionComplete());
 }
 
 void UWatchQuickAddDialog::queueCurrentSelection()
@@ -412,6 +454,13 @@ void UWatchQuickAddDialog::queueSignal(const SignalRef& signal)
     if (signal.component.isEmpty() || signal.property.isEmpty()
         || containsSignal(m_pending, signal))
         return;
+    const auto issue = signalIssue(signal);
+    if (!issue.isEmpty() || !targetIssue().isEmpty())
+    {
+        m_issue->setText(issue.isEmpty() ? targetIssue() : issue);
+        m_issue->show();
+        return;
+    }
     m_pending.push_back(signal);
     refreshQueue();
     updateControls();
