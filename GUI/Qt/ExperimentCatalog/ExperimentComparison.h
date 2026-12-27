@@ -22,6 +22,7 @@ class ExperimentComparisonWidget : public QWidget {
     QLabel* note;
     QComboBox* selector;
     QLabel* chart;
+    QPushButton* enlarge;
     QSplitter* panes;
     bool ru;
     void draw();

@@ -9,9 +9,13 @@
 #endif
 
 #include "UApplication.h"
+#include "ProjectFileSet.h"
+#include "ProjectSettingsOutput.h"
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
+#include <random>
 #include <cstdlib>
 #include <filesystem>
 #include <optional>
@@ -1074,8 +1078,8 @@ void UApplication::SetStorageBuildMode(int mode)
  if(StorageBuildMode == mode)
      return;
 
+ if(!CloseProject()) return;
  StorageBuildMode = mode;
- CloseProject();
  RDK::GetCoreLock()->SetStorageBuildMode(StorageBuildMode);
 
  int size = GetNumChannels();
@@ -1637,7 +1641,10 @@ bool UApplication::CreateAutocreatedProject(const std::string& model_classname,
 /// Создает проект (через сохранение и открытие)
 bool UApplication::CreateProject(const std::string &file_name, RDK::TProjectConfig &project_config)
 {
- CloseProject();
+ if(!CloseProject()) return false;
+ // SaveProject runs before the first OpenProject, including when a previous
+ // load failed without setting ProjectOpenFlag. Start with no inherited XML.
+ InterfaceXml.Destroy();
 
  UApplication::SetNumChannels(project_config.NumChannels);
 
@@ -1680,10 +1687,7 @@ bool UApplication::CreateProject(const std::string &file_name, RDK::TProjectConf
 
  if(SaveProject())
  {
-  fstream file((ProjectPath+project_config.DescriptionFileName).c_str(),ios::out | ios::trunc);
-  file<<project_config.ProjectDescription;
-  file.flush();
-  file.close();
+  // SaveProject has already verified the description and all channel files.
   return OpenProject(ProjectPath+ProjectFileName);
  }
  else
@@ -2210,11 +2214,30 @@ bool UApplication::UpdateProject(RDK::TProjectConfig &project_config)
 /// Открывает проект с диагностикой
 bool UApplication::OpenProject(const std::string &filename, TProjectLoadDiagnostics* diagnostics)
 {
- CloseProject();
-
- if(diagnostics)
+ if(diagnostics) *diagnostics = TProjectLoadDiagnostics();
+ std::unique_ptr<project_files::FileSet> snapshot;
+ try
  {
-  *diagnostics = TProjectLoadDiagnostics();
+  // Recover before abandoning an open model. An autosave of that model may
+  // itself need this directory, so reacquire the lock after CloseProject.
+  snapshot=std::make_unique<project_files::FileSet>(filename);
+  if(ProjectOpenFlag)
+  {
+   snapshot.reset();
+   if(!CloseProject()) return false;
+   snapshot=std::make_unique<project_files::FileSet>(filename);
+  }
+ }
+ catch(const std::exception& error)
+ {
+  const auto message=std::string("Cannot open a consistent project: ")+error.what();
+  RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", message);
+  if(diagnostics)
+  {
+   diagnostics->isValid=false;
+   diagnostics->errors.push_back(message);
+  }
+  return false;
  }
 
  bool is_loaded(false);
@@ -2239,6 +2262,32 @@ RLOG(RDK_EX_INFO, RDK_SYS_MESSAGE, "sys", std::string("Open configuration ") + f
   UpdateLoggers();
 
  TProjectConfig config=Project->GetConfig();
+ try
+ {
+  auto include=[&](const std::string& path)
+  {
+   if(!path.empty() && !extract_file_path(path).empty()) snapshot->includeFile(path);
+  };
+  include(config.InterfaceFileName);
+  if(!config.DescriptionFileName.empty()) snapshot->includeFile(ProjectPath+config.DescriptionFileName);
+  for(int i=0;i<config.NumChannels;++i)
+  {
+   const auto& channel=config.ChannelsConfig[i];
+   include(channel.ModelFileName);
+   include(channel.ParametersFileName);
+   if(config.ProjectAutoSaveStatesFlag) include(channel.StatesFileName);
+  }
+ }
+ catch(const std::exception& error)
+ {
+  RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("Core-OpenProject: ")+error.what());
+  if(diagnostics)
+  {
+   diagnostics->errors.push_back(error.what());
+   diagnostics->isValid=false;
+  }
+  return false;
+ }
 // EngineControl->GetEngineStateThread()->SetLogFlag(config.EventsLogFlag);
 // EngineControl->GetEngineStateThread()->CloseEventsLogFile();
 // EngineControl->GetEngineStateThread()->SetLogDir(ProjectPath);
@@ -2576,21 +2625,70 @@ bool UApplication::SaveProject(void)
 
  int selected_channel_index=Core_GetSelectedChannelIndex();
  bool is_saved(false);
+ bool success=true;
 
+ try
+ {
+ project_files::FileSet files(ProjectPath+ProjectFileName);
+ const auto configuration=files.stage(ProjectPath+ProjectFileName);
+ const auto saveXml=[this](const std::string& path, const USerStorageXML& xml)
+ {
+  std::string bytes;
+  return xml.Save(bytes) && !bytes.empty() && SaveFileSafe(path,bytes,"save.tmp",3);
+ };
  ProjectXml.Create("Project");
  Project->WriteToXml(ProjectXml);
 
  HistoryXml.LoadFromFile(ProjectPath+"History.xml", "History");
  FixSavePoint(HistoryXml);
-try
-{
+ // Qt recreates its own interface tree. The original C++Builder Watch layout
+ // remains available for a later import, even after saving a partial mapping.
+ RDK::USerStorageXML legacyWatch;
+ InterfaceXml.SelectRoot();
+ const bool hasLegacyWatch = InterfaceXml.SelectNode("UWatchForm");
+ if(hasLegacyWatch)
+ {
+  std::string form;
+  InterfaceXml.SaveFromNode(form,false);
+  InterfaceXml.SelectRoot();
+  if(form.empty() || !legacyWatch.Load(form,"UWatchForm"))
+  {
+   RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", "Core-SaveProject: cannot preserve UWatchForm");
+   return false;
+  }
+ }
  InterfaceXml.Create(std::string("Interfaces"));
  InterfaceXml.SelectNodeRoot(std::string("Interfaces"));
- RDK::UIVisualControllerStorage::SaveParameters(InterfaceXml);
+ {
+  std::string stagedSettings;
+  project_files::SettingsOutput settings([&](const std::string& file)
+  {
+   if(file != ProjectPath+"settings.qt")
+    throw std::runtime_error("Unexpected controller settings path");
+   if(stagedSettings.empty())
+   {
+    stagedSettings=files.stage(file);
+    if(std::filesystem::exists(file)) std::filesystem::copy_file(file,stagedSettings);
+    else if(!SaveFileSafe(stagedSettings,"","save.tmp",3))
+     throw std::runtime_error("Cannot initialize project settings");
+   }
+   return stagedSettings;
+  });
+  RDK::UIVisualControllerStorage::SaveParameters(InterfaceXml);
+  if(settings.failed) success=false;
+ }
 
  const size_t n_ctrl = RDK::UIVisualControllerStorage::InterfaceUpdaters.size();
  InterfaceXml.SelectRoot();
  const int n_nodes = InterfaceXml.GetNumNodes();
+ // Keep the shutdown guard below based on live controllers only. A BCB
+ // controller, if present, has already written its own current UWatchForm.
+ if(hasLegacyWatch && !InterfaceXml.GetNumNodes("UWatchForm")
+    && !InterfaceXml.LoadToNode(legacyWatch,false))
+ {
+  RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", "Core-SaveProject: cannot restore UWatchForm");
+  return false;
+ }
  RLOG(RDK_EX_INFO, RDK_SYS_MESSAGE, "sys",
       std::string("Core-SaveProject: Interface controllers=")
           + RDK::sntoa(static_cast<int>(n_ctrl))
@@ -2613,21 +2711,28 @@ try
  TProjectConfig config=Project->GetConfig();
  ProjectXml.SelectNodeRoot("Project/General");
 
- SaveFileSafe(ProjectPath+config.DescriptionFileName,config.ProjectDescription,"save.tmp",3);
+ if(!config.DescriptionFileName.empty() &&
+    !SaveFileSafe(files.stage(ProjectPath+config.DescriptionFileName),config.ProjectDescription,"save.tmp",3))
+ {
+  success=false;
+  RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("Core-SaveProject: Cannot write description: ")+config.DescriptionFileName);
+ }
 
  if(!config.InterfaceFileName.empty() && !skip_interface_file)
  {
   if(extract_file_path(config.InterfaceFileName).empty())
-   is_saved=InterfaceXml.SaveToFile(ProjectPath+config.InterfaceFileName);
+   is_saved=saveXml(files.stage(ProjectPath+config.InterfaceFileName),InterfaceXml);
   else
-   is_saved=InterfaceXml.SaveToFile(config.InterfaceFileName);
+   is_saved=saveXml(files.stage(config.InterfaceFileName),InterfaceXml);
  }
  else if(config.InterfaceFileName.empty() && !skip_interface_file)
  {
-  ProjectXml.WriteString("InterfaceFileName","Interface.xml");
-  is_saved=InterfaceXml.SaveToFile(ProjectPath+config.InterfaceFileName);
+  config.InterfaceFileName="Interface.xml";
+  ProjectXml.WriteString("InterfaceFileName",config.InterfaceFileName);
+  is_saved=saveXml(files.stage(ProjectPath+config.InterfaceFileName),InterfaceXml);
  }
 
+ if(!skip_interface_file)success=success && is_saved;
  if(!skip_interface_file && !is_saved)
  RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("Core-SaveProject: Can't save interface file: ") + config.InterfaceFileName);
 
@@ -2637,18 +2742,20 @@ try
 
   TProjectChannelConfig &channel_config=config.ChannelsConfig[i];
   if(extract_file_path(channel_config.ModelFileName).empty())
-   is_saved=SaveModelToFile(i, ProjectPath+channel_config.ModelFileName);
+   is_saved=SaveModelToFile(i,files.stage(ProjectPath+channel_config.ModelFileName));
   else
-   is_saved=SaveModelToFile(i, channel_config.ModelFileName);
+   is_saved=SaveModelToFile(i,files.stage(channel_config.ModelFileName));
 
+  success=success && is_saved;
   if(!is_saved)
    RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("Core-SaveProject: Can't save model file: ") + channel_config.ModelFileName);
 
   if(extract_file_path(channel_config.ParametersFileName).empty())
-   is_saved=SaveParametersToFile(i, ProjectPath+channel_config.ParametersFileName);
+   is_saved=SaveParametersToFile(i,files.stage(ProjectPath+channel_config.ParametersFileName));
   else
-   is_saved=SaveParametersToFile(i,channel_config.ParametersFileName);
+   is_saved=SaveParametersToFile(i,files.stage(channel_config.ParametersFileName));
 
+  success=success && is_saved;
   if(!is_saved)
    RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("Core-SaveProject: Can't save parameters file: ") + channel_config.ParametersFileName);
 
@@ -2658,10 +2765,11 @@ try
   if(config.ProjectAutoSaveStatesFlag)
   {
    if(extract_file_path(channel_config.StatesFileName).empty())
-	is_saved=SaveStatesToFile(i, ProjectPath+channel_config.StatesFileName);
+	is_saved=SaveStatesToFile(i,files.stage(ProjectPath+channel_config.StatesFileName));
    else
-	is_saved=SaveStatesToFile(i, channel_config.StatesFileName);
+	is_saved=SaveStatesToFile(i,files.stage(channel_config.StatesFileName));
 
+   success=success && is_saved;
    if(!is_saved)
     RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("Core-SaveProject: Can't save states file: ") + channel_config.StatesFileName);
   }
@@ -2673,33 +2781,23 @@ try
  Core_SelectChannel(selected_channel_index);
 
 
- is_saved=ProjectXml.SaveToFile(ProjectPath+ProjectFileName);
-
- if(!is_saved)
-  RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("Core-SaveProject: Can't save configuration: ") + ProjectFileName);
- else
+ if(!success || !saveXml(configuration,ProjectXml) ||
+    !saveXml(files.stage(ProjectPath+"History.xml"),HistoryXml))
  {
-  std::string filename=ProjectPath+ProjectFileName;
-  RLOG(RDK_EX_INFO, RDK_SYS_MESSAGE, "sys", std::string("Configuration ") + filename + " has been saved.");
+  RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("Project files were not committed: ")+ProjectFileName);
+  return false;
+ }
+ files.commit();
+ RLOG(RDK_EX_INFO, RDK_SYS_MESSAGE, "sys", std::string("Configuration and history saved: ")+ProjectPath+ProjectFileName);
+ }
+ catch(const std::exception& error)
+ {
+  Core_SelectChannel(selected_channel_index);
+  RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("Core-SaveProject: ")+error.what());
+  return false;
  }
 
- is_saved=HistoryXml.SaveToFile(ProjectPath+"History.xml");
-
- if(!is_saved)
-  RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("Core-SaveProject: Can't save history file: ") + ProjectFileName);
- else
- {
-  std::string filename=ProjectPath+"history.xml";
-  RLOG(RDK_EX_INFO, RDK_SYS_MESSAGE, "sys", std::string("History file ") + filename + " has been saved.");
- }
-
-}
-catch(RDK::UException &exception)
-{
-RLOG(exception.GetType(), RDK_SYS_MESSAGE, "sys", std::string("Core-SaveProject Exception: (Name=") + Name + std::string(") ") + exception.what());
-}
-
- return true;
+ return success;
 }
 
 bool UApplication::SaveProjectAs(const std::string &filename)
@@ -2717,13 +2815,14 @@ bool UApplication::CloseProject(void)
 
  RDK::TProjectConfig config=GetProjectConfig();
 
- if(config.ProjectAutoSaveFlag)
-  SaveProject();
+ if(config.ProjectAutoSaveFlag && !SaveProject()) return false;
 
  std::string filename=ProjectPath+ProjectFileName;
 
 
  RDK::UIVisualControllerStorage::ClearInterface();
+ // Autosave has finished. The next project must never reuse this layout.
+ InterfaceXml.Destroy();
 // if(UServerControlForm)
 //  UServerControlForm->ServerRestartTimer->Enabled=false;
 
@@ -2824,22 +2923,48 @@ void UApplication::ReloadParameters(void)
 
 bool UApplication::CopyProject(const std::string &new_path)
 {
- if(!ProjectOpenFlag)
+ if(!ProjectOpenFlag || new_path.empty() || ProjectFileName.empty())
   return false;
 
- if(new_path.empty())
-  return false;
+ namespace fs=std::filesystem;
+ try
+ {
+  const auto source=fs::canonical(ProjectPath);
+  const fs::path destination(new_path);
+  if(fs::exists(destination))
+  {
+   // Reject aliases of the current directory and never merge two projects.
+   if(!fs::is_directory(destination) || fs::equivalent(source,destination)
+      || !fs::is_empty(destination))return false;
+  }
+  else if(!fs::create_directory(destination))return false;
 
- if(new_path == ProjectPath)
+  if(!SaveProject())return false;
+  const auto configuration=source/ProjectFileName;
+  project_files::FileSet reader(configuration);
+  project_files::FileSet copy(destination/ProjectFileName);
+  if(!fs::is_empty(destination))return false;
+  // Keep the existing flat copy contract. Publish project.ini last, only
+  // after every regular file has been copied successfully.
+  const auto stage=[&](const fs::path& file)
+  {
+   return fs::is_regular_file(fs::symlink_status(file))
+       && fs::copy_file(file,copy.stage(destination/file.filename()));
+  };
+  if(!stage(configuration))return false;
+  for(const auto& item:fs::directory_iterator(source))
+  {
+   if(item.is_directory() || fs::equivalent(item.path(),configuration))continue;
+   if(!stage(item.path()))return false;
+  }
+  copy.commit();
   return true;
-
- SaveProject();
-
- if(RDK::CreateNewDirectory(new_path.c_str()) != 0)
+ }
+ catch(const std::exception& e)
+ {
+  RLOG(RDK_EX_ERROR,RDK_SYS_MESSAGE,"sys",std::string("Core-CopyProject: ")+e.what());
   return false;
-
- RDK::CopyDir(ProjectPath, new_path, "*.*");
- return true;
+ }
 }
 
 /// Сохраняет только файл настроек проекта
@@ -2861,16 +2986,20 @@ bool UApplication::SaveProjectConfig(void)
    ProjectXml.WriteString("InterfaceFileName","Interface.xml");
   }
 
-  is_saved=ProjectXml.SaveToFile(ProjectPath+ProjectFileName);
-  if(!is_saved)
-  RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("Core-SaveProject: Can't save project config file: ") + ProjectFileName);
+  project_files::FileSet files(ProjectPath+ProjectFileName);
+  std::string bytes;
+  if(!ProjectXml.Save(bytes) || bytes.empty() ||
+     !SaveFileSafe(files.stage(ProjectPath+ProjectFileName),bytes,"save.tmp",3))
+   return false;
+  files.commit();
+  is_saved=true;
  }
- catch(RDK::UException &exception)
+ catch(const std::exception& error)
  {
- RLOG(exception.GetType(), RDK_SYS_MESSAGE, "sys", std::string("Core-SaveProjectConfig Exception: (Name=") + Name + std::string(") ") + exception.what());
+  RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("Core-SaveProjectConfig: ")+error.what());
  }
 
- return true;
+ return is_saved;
 }
 // --------------------------
 
@@ -3549,46 +3678,33 @@ bool UApplication::SaveFileSafe(const std::string &file_name, const std::string 
  if(temp_file_name == file_name)
   return false;
 
- bool is_temp_saved(false);
-
- for(int i=0;i<n_pass;i++)
+ // Concurrent instances may share a working directory. Reserve a sibling
+ // exclusively, verify the bytes and replace the destination only on success.
+ namespace fs=std::filesystem;
+ const auto target=fs::path(file_name);
+ const auto prefix=fs::path(temp_file_name).filename().string();
+ std::random_device next;
+ for(int attempt=0;attempt<n_pass;++attempt)
  {
-  bool is_saved=SaveFile(temp_file_name,buffer);
-  if(!is_saved)
+  const auto path=target.parent_path() / (prefix+"."+std::to_string(next()));
+  const std::string name=path.string();
+  auto* file=std::fopen(name.c_str(),"wbx");
+  if(!file)continue;
+  const bool written=buffer.empty() ||
+      std::fwrite(buffer.data(),1,buffer.size(),file)==buffer.size();
+  const bool closed=std::fclose(file)==0;
+  struct RemoveStagingFile
   {
-   RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("SaveFileSafe file: ") + file_name + std::string(" as ") + temp_file_name + std::string(" save attepmt #") + sntoa(i + 1) + " FAILED.");
-   continue;
-  }
-
-  std::string temp_buffer;
-  bool is_loaded=LoadFile(temp_file_name,temp_buffer);
-  if(!is_loaded)
-  {
-   RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("SaveFileSafe file: ") + file_name + std::string(" as ") + temp_file_name + std::string(" test load attepmt #") + sntoa(i + 1) + " FAILED.");
-   continue;
-  }
-
-  if(buffer != temp_buffer)
-  {
-   RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("SaveFileSafe file: ") + file_name + std::string(" as ") + temp_file_name + std::string(" compare attepmt #") + sntoa(i + 1) + " FAILED.");
-   continue;
-  }
-  is_temp_saved=true;
-  break;
+   const fs::path& path;
+   ~RemoveStagingFile(){std::error_code ec;fs::remove(path,ec);}
+  } temporary{path};
+  std::string verified;
+  if(!written || !closed || !LoadFile(name,verified) || verified!=buffer)continue;
+  std::error_code error;
+  fs::rename(path,target,error);
+  if(!error)return true;
  }
-
- if(!is_temp_saved)
- {
-  RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("SaveFileSafe file: ") + file_name + std::string(" as ") + temp_file_name + std::string(" all ") + sntoa(n_pass) + " attepmts FAILED.");
-  return false;
- }
-
- int copy_error=RdkCopyFile(temp_file_name, file_name);
-
- if(!copy_error)
-  return true;
-
-RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("SaveFileSafe file: ") + temp_file_name + std::string(" copy to ") + file_name + std::string(" FAILED with error code ") + sntoa(copy_error));
+ RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("SaveFileSafe: cannot write or verify ")+file_name);
  return false;
 }
 // --------------------------

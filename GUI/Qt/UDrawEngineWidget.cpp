@@ -1,4 +1,5 @@
 #include "UDrawEngineWidget.h"
+#include "ProjectSettingsWriter.h"
 #include "ui_UDrawEngineWidget.h"
 #include <QDebug>
 #include <QThread>
@@ -79,7 +80,7 @@ void UDrawEngineWidget::ASaveParameters()
 {
   if(!application) return;
 
-  QSettings settings(QString::fromLocal8Bit(
+  RDK::ProjectSettingsWriter settings(QString::fromLocal8Bit(
                        application->GetProjectPath().c_str())+"settings.qt",
                      QSettings::IniFormat);
   settings.beginGroup(accessibleName());

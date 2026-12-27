@@ -1,4 +1,5 @@
 #include <QPushButton>
+#include "ProjectSettingsWriter.h"
  #include "UModernDiagramWidget.h"
 #include "UModernDiagramScene.h"
 #include "UModernDiagramView.h"
@@ -2175,7 +2176,7 @@ void UModernDiagramWidget::saveExternalSourcePositionsToSettings()
     if(!m_application)
         return;
 
-    QSettings settings(QString::fromLocal8Bit(m_application->GetProjectPath().c_str()) + QStringLiteral("settings.qt"),
+    RDK::ProjectSettingsWriter settings(QString::fromLocal8Bit(m_application->GetProjectPath().c_str()) + QStringLiteral("settings.qt"),
                        QSettings::IniFormat);
     settings.beginGroup(QStringLiteral("UModernDiagramWidget_ExternalSourcePositions"));
 
@@ -2729,7 +2730,7 @@ void UModernDiagramWidget::saveExternalSinkPositionsToSettings()
     if(!m_application)
         return;
 
-    QSettings settings(QString::fromLocal8Bit(m_application->GetProjectPath().c_str()) + QStringLiteral("settings.qt"),
+    RDK::ProjectSettingsWriter settings(QString::fromLocal8Bit(m_application->GetProjectPath().c_str()) + QStringLiteral("settings.qt"),
                        QSettings::IniFormat);
     settings.beginGroup(QStringLiteral("UModernDiagramWidget_ExternalSinkPositions"));
     QStringList keys = m_externalSinkPosCache.keys();

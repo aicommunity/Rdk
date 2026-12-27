@@ -25,6 +25,7 @@
 #include "UVisualControllerWidget.h"
 #include "Plot/WatchDebug.h"
 #include "Plot/WatchPropertyDndPayload.h"
+#include "Plot/PlotDataAdapter.h"
 #include <QDragEnterEvent>
 #include <QDragMoveEvent>
 #include <QDropEvent>
@@ -383,8 +384,16 @@ void UWatchChart::adaptTicks()
 {
     if(!axisX || !axisY)return;
     const int dx=qMax(64,fontMetrics().horizontalAdvance("-0.000e+00")+8);
-    const int x=qBound(2,(width()-90)/dx+1,9);
-    const int y=qBound(2,(height()-90)/(fontMetrics().height()+9)+1,5);
+    const bool isSmallPanel=m_denseChrome && WatchTab && WatchTab->countGraphs()>=16 &&
+        !WatchTab->isChartExpanded() && width()<540;
+    // Keep real units on each panel. The generic placeholder contains no scale information.
+    const bool show=!(isSmallPanel && axisY->titleText()==QStringLiteral("Output parameter"));
+    if(axisY->isTitleVisible()!=show)axisY->setTitleVisible(show);
+    int x=qBound(2,(width()-90)/dx+1,9);
+    int y=qBound(2,(height()-90)/(fontMetrics().height()+9)+1,5);
+    // Prefer a labelled midpoint over long one-third and two-third labels.
+    if(isSmallPanel && x==4)x=3;
+    if(isSmallPanel && y==4)y=3;
     if(axisX->tickCount()!=x)axisX->setTickCount(x);
     if(axisY->tickCount()!=y)axisY->setTickCount(y);
     for(auto* axis:{axisX,axisY}){
@@ -453,19 +462,8 @@ void UWatchChart::createSerie(int channelIndex, const QString componentName, con
     series.last()->vizKind = NMSDK::Plot::VizKind::TimeSeries;
     series.last()->ySlice = NMSDK::Plot::SliceKind::Cell;
 
-    RDK::UELockPtr<RDK::UEnvironment> env=RDK::GetEnvironmentLock();
-
-    RDK::UControllerDataReader * data_reader = env->RegisterDataReader(componentName.toStdString(),
-                                                                       propertyName.toStdString(),
-                                                                       jx,
-                                                                       jy);
-    if(data_reader)
-    {
-        series.last()->data_reader = data_reader;
-        data_reader->SetTimeInterval(time_interval);
-        if (data_reader->NumPoints > 0)
-            series.last()->windowSize = qMax(series.last()->windowSize, data_reader->NumPoints);
-    }
+    if (!WatchTab || !WatchTab->isTemplatePreview())
+        series.last()->lockReaders(time_interval);
     if (vizKind != NMSDK::Plot::VizKind::TimeSeries)
         setVizKind(NMSDK::Plot::VizKind::TimeSeries);
     connectSerieTooltip(series.last());
@@ -518,22 +516,8 @@ void UWatchChart::createSerieXY(int channelIndex,
         series.last()->setPen(p);
     }
 
-    const bool sliceXY = series.last()->isMatrixSliceXY();
-    if (!sliceXY)
-    {
-        RDK::UELockPtr<RDK::UEnvironment> env = RDK::GetEnvironmentLock();
-        if (env)
-        {
-            series.last()->x_data_reader = env->RegisterDataReader(
-                xComponent.toStdString(), xProperty.toStdString(), xJx < 0 ? 0 : xJx, xJy < 0 ? 0 : xJy);
-            series.last()->data_reader = env->RegisterDataReader(
-                yComponent.toStdString(), yProperty.toStdString(), yJx < 0 ? 0 : yJx, yJy < 0 ? 0 : yJy);
-            if (series.last()->x_data_reader)
-                series.last()->x_data_reader->SetTimeInterval(0);
-            if (series.last()->data_reader)
-                series.last()->data_reader->SetTimeInterval(0);
-        }
-    }
+    if (!series.last()->isMatrixSliceXY() && (!WatchTab || !WatchTab->isTemplatePreview()))
+        series.last()->lockReaders(0.0);
 
     if (!NMSDK::Plot::isXYFamily(vizKind))
         setVizKind(viz);
@@ -555,22 +539,6 @@ bool UWatchChart::canAddVizKind(NMSDK::Plot::VizKind kind) const
 
 void UWatchChart::deleteSerie(int serieIndex)
 {
-    RDK::UELockPtr<RDK::UEnvironment> env=RDK::GetEnvironmentLock();
-    if (env && series[serieIndex] && !series[serieIndex]->isMatrixSliceXY())
-    {
-        env->UnRegisterDataReader(series[serieIndex]->nameComponent.toStdString(),
-                                  series[serieIndex]->nameProperty.toStdString(),
-                                  series[serieIndex]->Jx,
-                                  series[serieIndex]->Jy);
-        if (!series[serieIndex]->xNameComponent.isEmpty())
-        {
-            env->UnRegisterDataReader(series[serieIndex]->xNameComponent.toStdString(),
-                                      series[serieIndex]->xNameProperty.toStdString(),
-                                      series[serieIndex]->xJx < 0 ? 0 : series[serieIndex]->xJx,
-                                      series[serieIndex]->xJy < 0 ? 0 : series[serieIndex]->xJy);
-        }
-    }
-
     delete series[serieIndex];
     series.remove(serieIndex);
     emit UpdateTabGuiSignal(false);
@@ -597,6 +565,7 @@ void UWatchChart::setAxisXname(QString name)
 void UWatchChart::setAxisYname(QString name)
 {
     axisY->setTitleText(name);
+    adaptTicks();
     emit UpdateTabGuiSignal(false);
 }
 
@@ -633,13 +602,20 @@ bool UWatchChart::getIsAxisXtrackable(void) const
 
 void UWatchChart::updateTimeIntervals(double value)
 {
-    if (value < 0.001)
-        value = 0.001;
-    setAxisXrange(value);
-
-    RDK::UELockPtr<RDK::UEnvironment> env = RDK::GetEnvironmentLock();
-    if (!env)
+    if (!std::isfinite(value) || value <= 0.0)
         return;
+    setAxisXrange(value);
+    // Frozen charts must update immediately, even when no samples arrive.
+    // For tracking charts the next tick can slide this window to the latest data.
+    if (axisX && !NMSDK::Plot::isXYFamily(vizKind) && (!isAxisXtrackable || !checkZoomed()))
+    {
+        const double left = getAxisXmin();
+        setAxisXRange(left, left + value);
+        fixInitialAxesState();
+    }
+    if (WatchTab && WatchTab->isTemplatePreview())
+        return;
+
     for (int i = 0; i < series.size(); i++)
     {
         UWatchSerie* serie = series[i];
@@ -649,12 +625,9 @@ void UWatchChart::updateTimeIntervals(double value)
         if (NMSDK::Plot::isXYFamily(serie->vizKind))
             continue;
 
-        RDK::UControllerDataReader* reader = env->GetDataReader(
-            serie->nameComponent.toStdString(),
-            serie->nameProperty.toStdString(),
-            serie->Jx < 0 ? 0 : serie->Jx,
-            serie->Jy < 0 ? 0 : serie->Jy);
-        if (!reader)
+        auto env = serie->lockReaders(value);
+        auto* reader = serie->data_reader;
+        if (!env || !reader)
             continue;
 
         reader->SetTimeInterval(value);
@@ -677,7 +650,6 @@ void UWatchChart::updateTimeIntervals(double value)
         }
     }
 
-    // Axis extents are owned by Track in AUpdateInterface (single W invariant).
     emit UpdateTabGuiSignal(false);
 }
 
@@ -802,6 +774,9 @@ double UWatchChart::getAxisYmax()
 
 double UWatchChart::getAxisXrange(void) const
 {
+ if(axisX && !isAxisXtrackable && !NMSDK::Plot::isXYFamily(vizKind)
+    && axisX->max() > axisX->min())
+     return axisX->max() - axisX->min();
  return axisXrange;
 }
 
@@ -954,6 +929,7 @@ bool UWatchChart::event(QEvent* event)
         auto* help=static_cast<QHelpEvent*>(event);
         QStringList names;
         if(m_titleVisible)names<<m_chartTitle;
+        names<<axisX->titleText()<<axisY->titleText();
         if(m_legendVisible)for(auto* s:chart->series())names<<s->name();
         QToolTip::showText(help->globalPos(),names.join("\n").toHtmlEscaped().replace("\n","<br>"),this);
         return true;
@@ -1071,12 +1047,14 @@ bool UWatchChart::renderImage(QIODevice& output, const QString& suffix) const
     if (!chartView)
         return false;
     const bool labels=axisX->labelsVisible(),title=axisX->isTitleVisible();
+    const bool yTitle=axisY->isTitleVisible();
     const auto oldTitle=chart->title();
     const bool legend=chart->legend()->isVisible();
     const auto original=chartView->size();
     auto restore=qScopeGuard([&]{
         chart->setTitle(oldTitle);chart->legend()->setVisible(legend);
         axisX->setLabelsVisible(labels);axisX->setTitleVisible(title);
+        axisY->setTitleVisible(yTitle);
         chartView->resize(original);
         chart->layout()->activate();
     });
@@ -1084,6 +1062,7 @@ bool UWatchChart::renderImage(QIODevice& output, const QString& suffix) const
     chart->setTitle(m_titleVisible?m_chartTitle:QString());
     chart->legend()->setVisible(m_legendVisible);
     axisX->setLabelsVisible(true);axisX->setTitleVisible(true);
+    axisY->setTitleVisible(true);
     chart->layout()->activate();
     if (suffix == QLatin1String("svg"))
     {
@@ -1290,7 +1269,7 @@ NMSDK::Plot::PlotPanel UWatchChart::toPlotPanel() const
     panel.axisYMax = axisY ? axisY->max() : 1.0;
     panel.axisXMin = axisX ? axisX->min() : 0.0;
     panel.axisXMax = axisX ? axisX->max() : 1.0;
-    panel.axisXRange = axisXrange;
+    panel.axisXRange = getAxisXrange();
     panel.legendVisible = m_legendVisible;
     panel.titleVisible = m_titleVisible;
     panel.fixedYRange = m_fixedYRange;
@@ -1331,23 +1310,20 @@ void UWatchChart::applyPlotPanelMeta(const NMSDK::Plot::PlotPanel& panel)
     setAxisYname(panel.axisYName);
     setAxisYmin(panel.axisYMin);
     setAxisYmax(panel.axisYMax);
-    updateTimeIntervals(panel.axisXRange > 0.0 ? panel.axisXRange : 5.0);
     const bool xy = panel.viz == NMSDK::Plot::VizKind::XYLine
                     || panel.viz == NMSDK::Plot::VizKind::XYScatter;
-    if (xy && panel.axisXMax > panel.axisXMin)
-    {
-        setAxisXmin(panel.axisXMin);
-        setAxisXmax(panel.axisXMax);
-    }
+    const bool frozenTime = !xy && !panel.trackLatest && panel.axisXMax > panel.axisXMin;
+    setInteractionTrackLatest(panel.trackLatest);
+    updateTimeIntervals(frozenTime ? panel.axisXMax - panel.axisXMin
+                                   : (panel.axisXRange > 0.0 ? panel.axisXRange : 5.0));
+    if ((xy || frozenTime) && panel.axisXMax > panel.axisXMin)
+        setAxisXRange(panel.axisXMin, panel.axisXMax);
     setLegendVisible(panel.legendVisible);
     setTitleVisible(panel.titleVisible);
-    isAxisXtrackable = panel.trackLatest;
     if (panel.interaction == NMSDK::Plot::InteractionMode::Pan)
         setInteractionPan(true);
     else
         setInteractionPan(false);
-    if (actTrack)
-        actTrack->setChecked(panel.trackLatest || panel.interaction == NMSDK::Plot::InteractionMode::TrackLatest);
     for(auto* axis:{axisX,axisY})
         connect(axis,&QValueAxis::rangeChanged,this,[this]{adaptTicks();});
     fixInitialAxesState();
@@ -1397,40 +1373,39 @@ bool UWatchChart::eventFilter(QObject* watched, QEvent* event)
 {
     if (chartView && watched == chartView->viewport())
     {
-        if (event->type() == QEvent::DragEnter)
-        {
-            auto* e = static_cast<QDragEnterEvent*>(event);
-            if (e->mimeData()
-                && e->mimeData()->hasFormat(NMSDK::Plot::WatchPropertyDndPayload::mimeType()))
-            {
-                e->acceptProposedAction();
-                return true;
-            }
-        }
-        if (event->type() == QEvent::DragMove)
-        {
-            auto* e = static_cast<QDragMoveEvent*>(event);
-            if (e->mimeData()
-                && e->mimeData()->hasFormat(NMSDK::Plot::WatchPropertyDndPayload::mimeType()))
-            {
-                e->acceptProposedAction();
-                return true;
-            }
-        }
-        if (event->type() == QEvent::Drop)
+        if (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove
+            || event->type() == QEvent::Drop)
         {
             auto* e = static_cast<QDropEvent*>(event);
-            NMSDK::Plot::WatchPropertyDragRef ref;
-            if (WatchTab && NMSDK::Plot::WatchPropertyDndPayload::decode(e->mimeData(), ref))
+            using namespace NMSDK::Plot;
+            if (e->mimeData() && e->mimeData()->hasFormat(WatchPropertyDndPayload::mimeType()))
             {
-                emit chartActivated(chartIndex);
-                WatchTab->quickAddTimeSeries(chartIndex,
-                                             ref.component,
-                                             ref.property,
-                                             ref.jx,
-                                             ref.jy,
-                                             ref.channel);
-                e->acceptProposedAction();
+                WatchPropertyDragRef ref;
+                QString issue;
+                const bool ru = watchUsesRussian();
+                if (!WatchTab || !WatchPropertyDndPayload::decode(e->mimeData(), ref))
+                    issue = ru ? tr("Неверный адрес свойства.") : tr("Invalid property address.");
+                else if (!canAddVizKind(VizKind::TimeSeries))
+                    issue = ru ? tr("Для XY нужны два свойства. Выберите X и Y через команду добавления ряда.")
+                               : tr("XY requires two properties. Use Add series to choose both X and Y.");
+                else if (event->type() != QEvent::DragMove)
+                    issue = watchCellIssue(ref.channel, {ref.component, ref.property, ref.jx, ref.jy});
+                if (issue.isEmpty() && event->type() == QEvent::Drop)
+                {
+                    if (WatchTab->quickAddTimeSeries(chartIndex, ref.component, ref.property,
+                                                     ref.jx, ref.jy, ref.channel))
+                        emit chartActivated(chartIndex);
+                    else
+                        issue = ru ? tr("Не удалось добавить источник на график.")
+                                   : tr("Could not add this source to the chart.");
+                }
+                if (issue.isEmpty())
+                    e->acceptProposedAction();
+                else
+                {
+                    e->ignore();
+                    QToolTip::showText(QCursor::pos(), issue, chartView->viewport());
+                }
                 return true;
             }
         }
