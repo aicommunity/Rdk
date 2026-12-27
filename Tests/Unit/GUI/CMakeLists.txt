@@ -80,7 +80,9 @@ add_test(NAME Test_PlotDecimation COMMAND Test_PlotDecimation)
 
 add_executable(Test_WatchSeriesIdentity
     Test_WatchSeriesIdentity.cpp
+    ${CMAKE_SOURCE_DIR}/Rdk/Deploy/Include/RdkDummyLibraries.cpp
     ${CMAKE_SOURCE_DIR}/Rdk/GUI/Qt/UWatchSerie.cpp
+    ${CMAKE_SOURCE_DIR}/Rdk/GUI/Qt/Plot/PlotDataAdapter.cpp
     ${CMAKE_SOURCE_DIR}/Rdk/GUI/Qt/Plot/PlotDocument.cpp
 )
 

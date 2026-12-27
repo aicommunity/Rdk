@@ -5,9 +5,15 @@
 #include "../../Core/Engine/UEnvironment.h"
 #include "../../Core/Math/MDMatrix.h"
 #include "../../Core/Math/MDVector.h"
+#include "../../Core/Math/UWatchablePropertyTypes.h"
+#include "../../Core/Engine/UStorage.h"
+#include <QObject>
+#include <QLocale>
+#include <QSettings>
 
 #include "rdk.h"
 #include <rdk_application.h>
+#include <rdk_init.h>
 
 #include <algorithm>
 #include <cmath>
@@ -18,6 +24,72 @@ namespace NMSDK
 {
 namespace Plot
 {
+
+int resolveWatchChannel(int channel)
+{
+    const int resolved = channel == FollowActiveChannel ? Core_GetSelectedChannelIndex() : channel;
+    return resolved >= 0 && resolved < Core_GetNumChannels() ? resolved : -1;
+}
+
+bool watchUsesRussian()
+{
+    auto language = qEnvironmentVariable("NMSDK_TRAINING_LANGUAGE");
+    if (language.isEmpty())
+        language = QSettings("NeuroModeler", "NeuroModeler").value("Startup/Language").toString();
+    return language == "ru" || (language.isEmpty() && QLocale().language() == QLocale::Russian);
+}
+
+static bool fitsPropertyShape(const std::type_info& type, const PropertyRef& ref)
+{
+    // The core samples scalar values regardless of both coordinates, and
+    // vector values regardless of the column. Watch must keep exact addresses.
+    if (RDK::isScalarWatchableLanguageType(type))
+        return ref.jx == 0 && ref.jy == 0;
+    if (type == typeid(RDK::MDVector<double>) || type == typeid(RDK::MDVector<int>))
+        return ref.jx >= 0 && ref.jy == 0;
+    return ref.jx >= 0 && ref.jy >= 0;
+}
+
+bool watchCellFitsShape(RDK::UEnvironment* env, const PropertyRef& ref)
+{
+    if (!env || ref.jx < 0 || ref.jy < 0)
+        return false;
+    if (ref.jx == 0 && ref.jy == 0)
+        return true; // GetDataReader still checks existence and physical bounds.
+    const auto model = env->GetModel();
+    if (!model)
+        return false;
+    const auto component = model->GetComponentL(ref.component.toStdString(), true);
+    const auto property = component ? component->FindProperty(ref.property.toStdString())
+                                    : RDK::UEPtr<RDK::UIProperty>();
+    return property && fitsPropertyShape(property->GetLanguageType(), ref);
+}
+
+QString watchCellIssue(int channel, const PropertyRef& ref)
+{
+    const bool ru = watchUsesRussian();
+    if (channel < 0 || resolveWatchChannel(channel) < 0)
+        return (ru ? QObject::tr("Канал %1 недоступен.") : QObject::tr("Channel %1 is unavailable.")).arg(channel);
+    const auto model = RDK::GetModelLock<RDK::UContainer>(channel);
+    if (!model || ref.component.isEmpty() || ref.property.isEmpty())
+        return ru ? QObject::tr("Выберите компонент и свойство.") : QObject::tr("Choose a component and a property.");
+    const auto component = model->GetComponentL(ref.component.toStdString(), true);
+    const auto property = component ? component->FindProperty(ref.property.toStdString())
+                                    : RDK::UEPtr<RDK::UIProperty>();
+    RDK::UControllerDataReader probe;
+    if (!property || !probe.Configure(component, property))
+        return (ru ? QObject::tr("Источник %1.%2 недоступен.") : QObject::tr("Source %1.%2 is unavailable."))
+            .arg(ref.component, ref.property);
+    if (fitsPropertyShape(property->GetLanguageType(), ref))
+    {
+        probe.SetMatrixCoord(ref.jx, ref.jy);
+        if (probe.Update())
+            return {};
+    }
+    return (ru ? QObject::tr("Источник %1.%2 (%3, %4) недоступен.")
+               : QObject::tr("Source %1.%2 (%3, %4) is unavailable."))
+        .arg(ref.component, ref.property).arg(ref.jx).arg(ref.jy);
+}
 
 RDK::UControllerDataReader* getPropertyReader(RDK::UEnvironment* env, const PropertyRef& prop)
 {
@@ -230,7 +302,7 @@ QVector<QPointF> samplePropertyPair(RDK::UEnvironment* env,
 
 namespace {
 
-bool readSliceVector(const PropertyRef& prop, QVector<double>& out)
+bool readSliceVector(RDK::UEngine* engine, const PropertyRef& prop, QVector<double>& out)
 {
     out.clear();
     if (prop.component.isEmpty() || prop.property.isEmpty())
@@ -238,10 +310,6 @@ bool readSliceVector(const PropertyRef& prop, QVector<double>& out)
 
     const std::string comp = prop.component.toStdString();
     const std::string name = prop.property.toStdString();
-
-    RDK::UELockPtr<RDK::UEngine> engine = RDK::GetEngineLock();
-    if (!engine)
-        return false;
 
     // Try matrix double
     try
@@ -358,9 +426,17 @@ bool readSliceVector(const PropertyRef& prop, QVector<double>& out)
 
 QVector<QPointF> sampleMatrixSlicePair(const PlotSeries& series, double yOffset)
 {
+    const int channel = resolveWatchChannel(series.binding.channel);
+    if (channel < 0)
+        return {};
+    // Both axes must see one model under a single lock.
+    auto engine = RDK::GetEngineLock(channel);
+    if (!engine)
+        return {};
     QVector<double> xs;
     QVector<double> ys;
-    if (!readSliceVector(series.binding.x.prop, xs) || !readSliceVector(series.binding.y.prop, ys))
+    if (!readSliceVector(engine.Get(), series.binding.x.prop, xs)
+        || !readSliceVector(engine.Get(), series.binding.y.prop, ys))
         return {};
 
     const int n = qMin(xs.size(), ys.size());

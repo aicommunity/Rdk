@@ -2,6 +2,7 @@
 #define UCurlFtpClientTestWidget_CPP
 
 #include "UCurlFtpClientTestWidget.h"
+#include "ProjectSettingsWriter.h"
 #include "ui_UCurlFtpClientTestWidget.h"
 #include <QFileDialog>
 #include <QDir>
@@ -265,7 +266,7 @@ void UCurlFtpClientTestWidget::AUpdateInterface()
 
 void UCurlFtpClientTestWidget::ASaveParameters()
 {
-  QSettings settings(QString::fromLocal8Bit(
+  RDK::ProjectSettingsWriter settings(QString::fromLocal8Bit(
                        application->GetProjectPath().c_str())+"settings.qt", QSettings::IniFormat);
   settings.beginGroup(accessibleName());
   settings.setValue("geometry", saveGeometry());

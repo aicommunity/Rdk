@@ -1,5 +1,6 @@
 #include "NmsdkQtCompat.h"
 #include "UCreateConfigurationWizardWidget.h"
+#include "ProjectFileChecks.h"
 #include "ui_UCreateConfigurationWizardWidget.h"
 #include "UMarkdownViewerWidget.h"
 
@@ -160,7 +161,7 @@ void UCreateConfigurationWizardWidget::UpdateInterface(void)
  if(!application)
   return;
 
- if(application->GetProjectOpenFlag())
+ if(!confirmReplacement && application->GetProjectOpenFlag())
  {
   ProjectConfig=application->GetProjectConfig();
   ui->lineEditProjectDirectory->setText((application->GetProjectPath()+application->GetProjectFileName()).c_str());//codec->toUnicode((application->GetProjectPath()+application->GetProjectFileName()).c_str()));
@@ -177,7 +178,7 @@ void UCreateConfigurationWizardWidget::UpdateInterface(void)
  ui->lineEditProjectName->setText(ProjectConfig.ProjectName.c_str());//codec->toUnicode(ProjectConfig.ProjectName.c_str()));
 
  // Загружаем описание из README.md или Description.rtf
- if(markdownViewer && application && application->GetProjectOpenFlag())
+ if(markdownViewer && application && !confirmReplacement && application->GetProjectOpenFlag())
  {
   QString projectPath = QString::fromStdString(application->GetProjectPath());
 
@@ -985,6 +986,18 @@ void UCreateConfigurationWizardWidget::selectDebugEventsChannel(int state)
  SET_CHANNEL_CONFIG_TO_SINGLE_OR_ALL_CHANNELS(DebugSysEventsMask, debug_mask);
 }
 
+void UCreateConfigurationWizardWidget::beginCreation(std::function<bool()> confirm)
+{
+ confirmReplacement=std::move(confirm);
+ restart();
+}
+
+void UCreateConfigurationWizardWidget::beginEditing()
+{
+ confirmReplacement={};
+ restart();
+}
+
 void UCreateConfigurationWizardWidget::showEvent(QShowEvent *ev)
 {
  QWizard::showEvent(ev);
@@ -1001,24 +1014,14 @@ void UCreateConfigurationWizardWidget::accept()
  if(!application)
   return;
 
- // Сохраняем README.md если мы в режиме редактирования
- if(isEditMode)
- {
-  saveReadme();
- }
-
- // first page
  ProjectConfig.ProjectName = ui->lineEditProjectName->text().toLocal8Bit().constData();
-
- // Устанавливаем ProjectDescriptionFileName в README.md если файл существует или был создан
- if(!readmeFilePath.isEmpty() && QFile::exists(readmeFilePath))
+ const bool newProject=confirmReplacement || !application->GetProjectOpenFlag();
+ if(newProject || (markdownEditor && markdownEditor->document()->isModified()))
  {
-  ProjectConfig.DescriptionFileName = "README.md";
- }
- else if(ProjectConfig.DescriptionFileName.empty())
- {
-  // Если файла нет, используем README.md по умолчанию
-  ProjectConfig.DescriptionFileName = "README.md";
+  ProjectConfig.DescriptionFileName="README.md";
+  ProjectConfig.ProjectDescription=markdownEditor->toPlainText().toUtf8().toStdString();
+  if(newProject && ProjectConfig.ProjectDescription.empty())
+   ProjectConfig.ProjectDescription="# "+ProjectConfig.ProjectName+"\n\nProject description.\n";
  }
 
  if(ui->radioButtonSimplePM->isChecked())
@@ -1077,23 +1080,13 @@ void UCreateConfigurationWizardWidget::accept()
  ProjectConfig.EventsLogFlag=ui->checkBoxLogEvents->isChecked();
  ProjectConfig.OverrideLogParameters=ui->checkBoxOverrideLogParameters->isChecked();
 
- if(application->GetProjectOpenFlag())
+ if(!confirmReplacement && application->GetProjectOpenFlag())
  {
-  // Сохраняем README.md если мы редактировали описание
-  if(isEditMode && !markdownEditor->toPlainText().isEmpty())
+  if(!application->UpdateProject(ProjectConfig))
   {
-   saveReadme();
+   QMessageBox::critical(this,tr("Save project"),tr("Cannot save all project files. Check the log and retry."));
+   return;
   }
-
-  // Обновляем ProjectDescriptionFileName если README.md существует
-  QString projectPath = QString::fromStdString(application->GetProjectPath());
-  QString readmePath = projectPath + "README.md";
-  if(QFile::exists(readmePath))
-  {
-   ProjectConfig.DescriptionFileName = "README.md";
-  }
-
-  application->UpdateProject(ProjectConfig);
  }
  else
  {
@@ -1101,34 +1094,20 @@ void UCreateConfigurationWizardWidget::accept()
     QString projectIniPath = projectDir + "/project.ini";
 
     // Создаем проект
-    application->CreateProject(projectIniPath.toLocal8Bit().constData(), ProjectConfig);
+    const auto problem=NMSDK::Gui::newProjectError(projectDir.trimmed().isEmpty()?QString():projectIniPath);
+    if(!problem.isEmpty())
+    {
+     QMessageBox::warning(this,tr("New project"),problem);
+     return;
+    }
+    if(confirmReplacement && !confirmReplacement())
+     return;
+    if(!application->CreateProject(projectIniPath.toLocal8Bit().constData(), ProjectConfig))
+    {
+     QMessageBox::critical(this,tr("New project"),tr("Cannot create %1.").arg(projectIniPath));
+     return;
+    }
 
-    // Создаем README.md если его нет и мы редактировали описание
-    if(isEditMode && !markdownEditor->toPlainText().isEmpty())
-    {
-     QString readmePath = projectDir + "/README.md";
-     saveReadme(); // Сохраняем README.md
-    }
-    else if(!readmeFilePath.isEmpty() && QFile::exists(readmeFilePath))
-    {
-     // Если README.md уже существует, убеждаемся что ProjectDescriptionFileName установлен
-     ProjectConfig.DescriptionFileName = "README.md";
-    }
-    else
-    {
-     // Создаем пустой README.md для нового проекта
-     QString readmePath = projectDir + "/README.md";
-     QFile file(readmePath);
-     if(file.open(QIODevice::WriteOnly | QIODevice::Text))
-     {
-      QTextStream out(&file);
-      NMSDK_QT_TEXT_STREAM_SET_CODEC(out, "UTF-8");
-      out << "# " << ProjectConfig.ProjectName.c_str() << "\n\n";
-      out << "Project description.\n";
-      file.close();
-      ProjectConfig.DescriptionFileName = "README.md";
-     }
-    }
  }
 
  QWizard::accept();
@@ -1234,7 +1213,7 @@ void UCreateConfigurationWizardWidget::toggleEditMode()
  if(isEditMode)
  {
   // Переключаемся в режим просмотра
-  saveReadme(); // Сохраняем изменения перед переключением
+  markdownViewer->setMarkdown(markdownEditor->toPlainText());
 
   markdownViewer->show();
   markdownEditor->hide();
@@ -1246,7 +1225,7 @@ void UCreateConfigurationWizardWidget::toggleEditMode()
   // Переключаемся в режим редактирования
   // Загружаем текущий markdown из файла в редактор, если редактор пуст
   QString currentMarkdown = markdownEditor->toPlainText();
-  if(currentMarkdown.isEmpty() && !readmeFilePath.isEmpty() && QFile::exists(readmeFilePath))
+  if(!markdownEditor->document()->isModified() && currentMarkdown.isEmpty() && !readmeFilePath.isEmpty() && QFile::exists(readmeFilePath))
   {
    QFile file(readmeFilePath);
    if(file.open(QIODevice::ReadOnly | QIODevice::Text))
@@ -1263,37 +1242,5 @@ void UCreateConfigurationWizardWidget::toggleEditMode()
   markdownEditor->setFocus();
   toggleEditButton->setText(tr("View"));
   isEditMode = true;
- }
-}
-
-void UCreateConfigurationWizardWidget::saveReadme()
-{
- if(!markdownEditor || readmeFilePath.isEmpty())
-  return;
-
- QString markdownContent = markdownEditor->toPlainText();
-
- // Сохраняем в файл README.md
- QFile file(readmeFilePath);
- if(file.open(QIODevice::WriteOnly | QIODevice::Text))
- {
-  QTextStream out(&file);
-  NMSDK_QT_TEXT_STREAM_SET_CODEC(out, "UTF-8");
-  out << markdownContent;
-  file.close();
-
-  // Обновляем отображение в viewer
-  if(markdownViewer)
-  {
-   markdownViewer->setMarkdown(markdownContent);
-  }
-
-  // Обновляем ProjectDescriptionFileName в конфигурации
-  ProjectConfig.DescriptionFileName = "README.md";
- }
- else
- {
-  QMessageBox::warning(this, tr("Error"),
-    tr("Failed to save README.md:\n%1").arg(file.errorString()));
  }
 }

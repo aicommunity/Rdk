@@ -6,6 +6,7 @@
 #include "../UWatchSerie.h"
 #include "../UStyleManager.h"
 #include "PlotDocument.h"
+#include "PlotDataAdapter.h"
 
 #include <QAbstractButton>
 #include <QButtonGroup>
@@ -73,6 +74,7 @@ PlotSettingsSidePanel::PlotSettingsSidePanel(UWatchTab* tab, QWidget* parent)
 
 void PlotSettingsSidePanel::buildUi()
 {
+    const bool ru = NMSDK::Plot::watchUsesRussian();
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(10, 10, 10, 10);
     root->setSpacing(8);
@@ -236,8 +238,9 @@ void PlotSettingsSidePanel::buildUi()
     m_xMax->setMinimumWidth(88);
     m_yMin->setMinimumWidth(88);
     m_yMax->setMinimumWidth(88);
-    m_xRange->setRange(0.001, 1e9);
-    m_xRange->setDecimals(3);
+    m_xRange->setObjectName(QStringLiteral("watchTimeWindow"));
+    m_xRange->setDecimals(6);
+    m_xRange->setRange(0.000001, 1e9);
     axesForm->addRow(tr("X axis"), m_axisXEdit);
     axesForm->addRow(tr("Y axis"), m_axisYEdit);
     m_fixedYRange = new QCheckBox(tr("Fixed Y range"), axesBox);
@@ -259,7 +262,15 @@ void PlotSettingsSidePanel::buildUi()
     m_legendVisible = new QCheckBox(tr("Show legend"), displayBox);
     m_titleVisible = new QCheckBox(tr("Show title"), displayBox);
     m_denseGrid = new QCheckBox(tr("Compact charts (all windows)"), displayBox);
-    m_syncXBtn = new QPushButton(tr("Sync X from active"), displayBox);
+    m_syncXBtn = new QPushButton(ru ? tr("Синхронизировать длительность") : tr("Sync time window duration"), displayBox);
+    m_syncXBtn->setToolTip(ru ? tr("Скопировать длительность окна. Начало и режим слежения на остальных графиках сохранятся.")
+                             : tr("Copy the visible duration. Other time plots keep their own start and tracking mode."));
+    m_syncXBoundsBtn = new QPushButton(ru ? tr("Зафиксировать границы времени") : tr("Freeze at these time bounds"), displayBox);
+    m_syncXBoundsBtn->setToolTip(ru ? tr("Установить одинаковое начало и конец на всех временных графиках. Отключить слежение.")
+                                   : tr("Use the same start and end on all time plots. Turn off tracking."));
+    // Cyrillic fallback fonts may need an extra pixel in the content rectangle.
+    for (auto* action : {m_syncXBtn, m_syncXBoundsBtn})
+        action->setMinimumHeight(qMax(action->fontMetrics().height() + 10, action->sizeHint().height() + 4));
     m_resetViewBtn = new QPushButton(tr("Reset view"), displayBox);
     m_autoScaleBtn = new QPushButton(tr("Auto-scale Y"), displayBox);
     m_toggleLegendsBtn = new QPushButton(tr("Toggle all legends"), displayBox);
@@ -268,6 +279,7 @@ void PlotSettingsSidePanel::buildUi()
     displayLayout->addWidget(m_titleVisible);
     displayLayout->addWidget(m_denseGrid);
     displayLayout->addWidget(m_syncXBtn);
+    displayLayout->addWidget(m_syncXBoundsBtn);
     displayLayout->addWidget(m_resetViewBtn);
     displayLayout->addWidget(m_autoScaleBtn);
     displayLayout->addWidget(m_toggleLegendsBtn);
@@ -319,7 +331,13 @@ void PlotSettingsSidePanel::buildUi()
     styleForm(selectedForm);
     m_serieName = new QLineEdit(selectedBox);
     m_channelSpin = new QSpinBox(selectedBox);
+    m_channelSpin->setObjectName(QStringLiteral("watchFixedChannel"));
     m_channelSpin->setRange(0, 255);
+    m_channelSpin->setKeyboardTracking(false);
+    m_followChannel = new QCheckBox(ru ? tr("Следовать за активным каналом") : tr("Follow active channel"), selectedBox);
+    m_followChannel->setObjectName(QStringLiteral("watchFollowActiveChannel"));
+    m_followChannel->setToolTip(ru ? tr("При переключении канала показывать данные выбранного канала.")
+                                   : tr("Use the selected channel instead of a fixed channel number."));
     m_yShift = new QDoubleSpinBox(selectedBox);
     m_yShift->setLocale(QLocale::c());
     m_yShift->setDecimals(3);
@@ -328,7 +346,8 @@ void PlotSettingsSidePanel::buildUi()
     m_bindingLabel->setWordWrap(true);
     m_bindingLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
     selectedForm->addRow(tr("Name"), m_serieName);
-    selectedForm->addRow(tr("Channel"), m_channelSpin);
+    selectedForm->addRow(ru ? tr("Канал") : tr("Channel"), m_channelSpin);
+    selectedForm->addRow(QString(), m_followChannel);
     selectedForm->addRow(tr("Y shift"), m_yShift);
     selectedForm->addRow(tr("Binding"), m_bindingLabel);
     m_gotoSourceBtn = new QPushButton(tr("Copy source path"), selectedBox);
@@ -503,6 +522,11 @@ void PlotSettingsSidePanel::connectLiveApply()
             if (m_tab)
                 m_tab->syncTimeSeriesXRangeFromActive();
         });
+    if (m_syncXBoundsBtn)
+        connect(m_syncXBoundsBtn, &QPushButton::clicked, this, [this]() {
+            if (m_tab)
+                m_tab->syncTimeSeriesXBoundsFromActive();
+        });
     if (m_resetViewBtn)
         connect(m_resetViewBtn, &QPushButton::clicked, this, [this]() {
             if (!m_tab) return;
@@ -535,7 +559,22 @@ void PlotSettingsSidePanel::connectLiveApply()
         });
 
     connect(m_serieName, &QLineEdit::editingFinished, this, seriesLive);
-    connect(m_channelSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, seriesLive);
+    auto applyChannel = [this]() {
+        if (m_refreshing || !m_tab || m_chartIndex < 0 || m_chartIndex >= m_tab->countGraphs())
+            return;
+        auto* chart = m_tab->getChart(m_chartIndex);
+        if (!chart || m_serieIndex < 0 || m_serieIndex >= chart->countSeries())
+            return;
+        auto* serie = chart->getSerie(m_serieIndex);
+        serie->indexChannel = m_followChannel->isChecked()
+                                  ? NMSDK::Plot::FollowActiveChannel : m_channelSpin->value();
+        m_tab->syncDocumentFromCharts();
+        static_cast<UVisualControllerWidget*>(m_tab)->AUpdateInterface();
+        refreshFromTab();
+        emit requestApply();
+    };
+    connect(m_channelSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, applyChannel);
+    connect(m_followChannel, &QCheckBox::toggled, this, applyChannel);
     connect(m_yShift, &QDoubleSpinBox::editingFinished, this, [this]() {
         if (m_refreshing || !m_tab || m_chartIndex < 0 || m_chartIndex >= m_tab->countGraphs())
             return;
@@ -594,7 +633,9 @@ void PlotSettingsSidePanel::updatePanelBrowser()
                        + QStringLiteral(" → ") + path;
             if (serie->Jx >= 0 || serie->Jy >= 0)
                 path += QStringLiteral("[%1,%2]").arg(serie->Jx).arg(serie->Jy);
-            sourcePaths.push_back(path);
+            sourcePaths.push_back(serie->indexChannel == NMSDK::Plot::FollowActiveChannel
+                                      ? tr("Active channel · %1").arg(path)
+                                      : tr("Channel %1 · %2").arg(serie->indexChannel).arg(path));
         }
 
         const QString kind = NMSDK::Plot::vizKindToString(chart->getVizKind());
@@ -862,6 +903,8 @@ void PlotSettingsSidePanel::updateAxesModeVisibility()
         m_xRangeLabel->setVisible(!xy);
     if (m_trackLatest)
         m_trackLatest->setVisible(!xy);
+    m_syncXBtn->setVisible(!xy);
+    m_syncXBoundsBtn->setVisible(!xy);
     // Show labels for X min/max when XY
     if (m_xMin && m_xMin->parentWidget())
     {
@@ -983,7 +1026,13 @@ void PlotSettingsSidePanel::onSeriesSelectionChanged()
     QSignalBlocker b2(m_channelSpin);
     QSignalBlocker b3(m_yShift);
     m_serieName->setText(s->name());
-    m_channelSpin->setValue(s->indexChannel);
+    QSignalBlocker b4(m_followChannel);
+    const bool follows = s->indexChannel == NMSDK::Plot::FollowActiveChannel;
+    m_followChannel->setChecked(follows);
+    m_channelSpin->setEnabled(!follows);
+    const int shown = follows ? NMSDK::Plot::resolveWatchChannel(s->indexChannel) : s->indexChannel;
+    m_channelSpin->setRange(qMin(0, shown), qMax(255, shown));
+    m_channelSpin->setValue(shown);
     m_yShift->setValue(s->YShift);
     if (m_lineWidth)
     {
@@ -1115,8 +1164,8 @@ void PlotSettingsSidePanel::applyChartLive()
     }
     else
     {
+        chart->setInteractionTrackLatest(m_trackLatest->isChecked());
         chart->updateTimeIntervals(m_xRange->value());
-        chart->isAxisXtrackable = m_trackLatest->isChecked();
     }
     chart->setLegendVisible(m_legendVisible->isChecked());
     chart->setTitleVisible(m_titleVisible->isChecked());
@@ -1141,7 +1190,6 @@ void PlotSettingsSidePanel::applySeriesLive()
     if (!s)
         return;
     chart->setSerieName(m_serieIndex, m_serieName->text());
-    s->indexChannel = m_channelSpin->value();
     if (m_lineWidth)
         chart->setSerieWidth(m_serieIndex, m_lineWidth->value());
     if (m_lineStyle)
@@ -1151,7 +1199,12 @@ void PlotSettingsSidePanel::applySeriesLive()
     if (m_serieIndex >= 0 && m_serieIndex < m_seriesList->count())
     {
         QSignalBlocker blocker(m_seriesList);
-        m_seriesList->item(m_serieIndex)->setText(m_serieName->text());
+        QString label = m_serieName->text();
+        if (!s->isVisible())
+            label += tr(" [hidden]");
+        if (!s->isOnline)
+            label += tr(" [offline]");
+        m_seriesList->item(m_serieIndex)->setText(label);
     }
     emit requestApply();
 }

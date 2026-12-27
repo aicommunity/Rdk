@@ -1,4 +1,5 @@
 #include "UModernDiagramViewportManager.h"
+#include "ProjectSettingsWriter.h"
 #include "UModernDiagramWidget.h"
 #include "UModernDiagramView.h"
 #include "UModernDiagramScene.h"
@@ -140,7 +141,7 @@ void UModernDiagramViewportManager::saveToSettings()
         saveCurrentViewState(m_owner->m_componentName);
     }
 
-    QSettings settings(QString::fromLocal8Bit(
+    RDK::ProjectSettingsWriter settings(QString::fromLocal8Bit(
                          m_owner->m_application->GetProjectPath().c_str())+"settings.qt",
                        QSettings::IniFormat);
     settings.beginGroup("UModernDiagramWidget_ViewStates");

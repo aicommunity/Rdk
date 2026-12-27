@@ -3,6 +3,7 @@
 #include <QFileInfo>
 #include "UWatchSourcePickerWidget.h"
 #include "WatchPresetCatalog.h"
+#include "PlotDataAdapter.h"
 
 #include "../UWatchChart.h"
 #include "../UWatchSerie.h"
@@ -51,22 +52,11 @@ QString firstUnavailableSource(const UWatchSeriesWizardResult& result)
     if (result.channel != Core_GetSelectedChannelIndex())
         return QObject::tr("The active channel changed. Select the sources again.");
 
-    const auto model = RDK::GetModelLock<RDK::UContainer>(result.channel);
-    if (!model)
-        return QObject::tr("The selected channel is unavailable.");
-
     for (const auto& ref : result.manualBindings)
     {
-        const auto component = model->GetComponentL(ref.component.toStdString(), true);
-        const auto property = component ? component->FindProperty(ref.property.toStdString())
-                                        : RDK::UEPtr<RDK::UIProperty>();
-        RDK::UControllerDataReader probe;
-        if (!property || !probe.Configure(component, property))
-            return QObject::tr("Source %1.%2 is unavailable.").arg(ref.component, ref.property);
-        probe.SetMatrixCoord(ref.jx, ref.jy);
-        if (!probe.Update())
-            return QObject::tr("Source %1.%2 (%3, %4) is unavailable.")
-                .arg(ref.component, ref.property).arg(ref.jx).arg(ref.jy);
+        const auto issue = NMSDK::Plot::watchCellIssue(result.channel, ref);
+        if (!issue.isEmpty())
+            return issue;
     }
     return {};
 }
@@ -349,6 +339,13 @@ public:
     bool validatePage() override
     {
         m_wizard->captureYSourceIntoResult();
+        const auto sources = m_wizard->result();
+        if (NMSDK::Plot::isXYFamily(sources.viz) && sources.xChannel != sources.channel)
+        {
+            setSubTitle(tr("Both axes must use channel %1. Select Y on this channel or go back to change X.")
+                            .arg(sources.xChannel));
+            return false;
+        }
         return isComplete();
     }
 
@@ -855,32 +852,64 @@ public:
 
     bool isComplete() const override
     {
-        return !m_className.isEmpty();
+        return m_manual ? m_picker->isComplete() && m_picker->cells().size() == 1
+                        : !m_className.isEmpty();
     }
 
     int nextId() const override
     {
-        return m_wizard ? m_wizard->presetSelectPageId() : QWizardPage::nextId();
+        if (!m_wizard)
+            return QWizardPage::nextId();
+        return m_manual ? m_wizard->stylePageId() : m_wizard->presetSelectPageId();
+    }
+
+    bool validatePage() override
+    {
+        if (!isComplete() || !m_wizard)
+            return false;
+        if (!m_manual)
+            return true;
+        const auto issue = m_wizard->capturePresetIntoResult();
+        if (!issue.isEmpty())
+        {
+            QMessageBox::warning(this, tr("Select a property"), issue);
+            return false;
+        }
+        return true;
+    }
+
+    bool manual() const { return m_manual; }
+    NMSDK::Plot::PropertyRef selectedProperty() const
+    {
+        const auto cells = m_picker->cells();
+        if (!m_picker->isComplete() || cells.size() != 1)
+            return {};
+        return {componentLongName(), m_picker->propertyName(), cells.first().jx, cells.first().jy};
     }
 
 private:
+    bool m_manual = false;
     void refreshClass()
     {
         m_className.clear();
         const QString longName = componentLongName();
         if (!m_picker->hasSelectedComponent())
         {
+            m_manual = false;
+            m_picker->setComponentOnlyMode(true);
             m_classLabel->setText(QObject::tr("No component selected."));
             return;
         }
         m_className = componentClassNameFromModelScope(channelIndex(), longName);
         const auto& catalog = WatchPresetCatalog::instance();
         const int n = catalog.presetsForClass(m_className).size();
+        m_manual = n == 0;
+        m_picker->setComponentOnlyMode(!m_manual);
         QString details = tr("Catalogue: %1").arg(QDir::toNativeSeparators(catalog.rootPath()));
         if (!catalog.rootAvailable())
-            details += tr("\nPreset catalogue is unavailable. Manual mode is available.");
+            details += tr("\nThe catalogue is unavailable. Select a Y(t) property above.");
         else if (n == 0)
-            details += tr("\nNo presets for this class. Manual mode is available.");
+            details += tr("\nNo presets for this class. Select a Y(t) property above.");
         const QStringList failed = catalog.failedFiles();
         if (!failed.isEmpty())
             details += tr("\n%1 preset files failed to load.").arg(failed.size());
@@ -974,11 +1003,12 @@ public:
     {
         if (!m_wizard || !isComplete())
             return false;
-        m_wizard->capturePresetIntoResult();
+        const auto issue = m_wizard->capturePresetIntoResult();
         if (m_wizard->result().presetBindings.isEmpty())
         {
             QMessageBox::warning(this, QObject::tr("Preset"),
-                                 QObject::tr("Could not resolve preset series for the selected component."));
+                issue.isEmpty() ? QObject::tr("Could not resolve preset series for the selected component.")
+                                : issue);
             return false;
         }
         if (m_wizard->chart()
@@ -1088,27 +1118,40 @@ bool UWatchSeriesWizard::isPresetMode() const
     return static_cast<watch_wizard::TypeFormPage*>(m_typePage)->isPresetMode();
 }
 
-void UWatchSeriesWizard::capturePresetIntoResult()
+QString UWatchSeriesWizard::capturePresetIntoResult()
 {
     m_result = UWatchSeriesWizardResult{};
     m_result.mode = UWatchSeriesWizardResult::Mode::Preset;
     auto* compPage = static_cast<watch_wizard::PresetComponentPage*>(m_presetComponentPage);
     auto* selPage = static_cast<watch_wizard::PresetSelectPage*>(m_presetSelectPage);
     if (!compPage || !selPage)
-        return;
+        return tr("Select a component.");
 
     m_result.channel = compPage->channelIndex();
     m_result.rootComponent = compPage->componentLongName();
     m_result.componentClassName = compPage->className();
-    const WatchPreset preset = selPage->selectedPreset();
-    m_result.presetId = preset.id;
-    m_result.viz = preset.vizKind;
     m_result.form = UWatchSeriesWizardResult::Form::SingleCell;
-    m_result.seriesName = preset.title;
-
     QString err;
-    m_result.presetBindings = WatchPresetCatalog::instance().resolve(
-        preset, m_result.rootComponent, m_result.channel, &err);
+    if (compPage->manual())
+    {
+        const auto ref = compPage->selectedProperty();
+        if (m_chart && !m_chart->canAddVizKind(NMSDK::Plot::VizKind::TimeSeries))
+            return tr("XY requires two properties. Choose X and Y in manual mode.");
+        err = NMSDK::Plot::watchCellIssue(m_result.channel, ref);
+        if (!err.isEmpty())
+            return err;
+        m_result.presetBindings.append(ref);
+        m_result.seriesName = ref.component + "." + ref.property;
+    }
+    else
+    {
+        const WatchPreset preset = selPage->selectedPreset();
+        m_result.presetId = preset.id;
+        m_result.viz = preset.vizKind;
+        m_result.seriesName = preset.title;
+        m_result.presetBindings = WatchPresetCatalog::instance().resolve(
+            preset, m_result.rootComponent, m_result.channel, &err);
+    }
     if (!m_result.presetBindings.isEmpty())
     {
         // Mirror first binding into y* for style page / accept guards
@@ -1122,6 +1165,7 @@ void UWatchSeriesWizard::capturePresetIntoResult()
     {
         qWarning() << "Watch preset resolve:" << err;
     }
+    return err;
 }
 
 void UWatchSeriesWizard::captureYSourceIntoResult()
@@ -1163,6 +1207,7 @@ void UWatchSeriesWizard::captureXSourceIntoResult()
     if (!x || m_result.viz == NMSDK::Plot::VizKind::TimeSeries)
         return;
 
+    m_result.xChannel = x->channelIndex();
     m_result.xComponent = x->componentLongName();
     m_result.xProperty = x->propertyName();
     const auto xc = x->cells();
