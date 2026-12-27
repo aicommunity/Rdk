@@ -142,6 +142,13 @@ void UWatchTab::deleteGraph(int index)
 }
 
 
+void UWatchTab::AAfterReset()
+{
+    // Hidden tabs can miss the empty interval and next see exactly the old
+    // timestamp. Resolve each binding now so unrelated channels keep their data.
+    UpdateInterface(true);
+}
+
 void UWatchTab::AUpdateInterface()
 {
     if (m_templatePreview)
@@ -207,7 +214,12 @@ void UWatchTab::AUpdateInterface()
                     samplePoints = NMSDK::Plot::sampleTimeSeries(env.Get(), dto, current_serie->YShift);
             }
 
-            if (!samplePoints.isEmpty())
+            if (samplePoints.isEmpty())
+            {
+                if (current_serie->count())
+                    current_serie->clear();
+            }
+            else
             {
                 current_serie->replace(samplePoints);
 

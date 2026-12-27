@@ -187,6 +187,7 @@ private:
     Ui::UWatchTab *ui;
 
     virtual void AUpdateInterface();
+    void AAfterReset() override;
     virtual void AClearInterface();
     virtual void ReadSeriesDataSafe(int graphIndex, int serieIndex, std::list<double> &xdata, std::list<double> &ydata);
 
