@@ -24,6 +24,9 @@
 #include <QShortcut>
 #include <QKeySequence>
 #include <QFileDialog>
+#include <QDialogButtonBox>
+#include <QPlainTextEdit>
+#include <QLabel>
 #include <QDir>
 #include <QDateTime>
 #include <QMessageBox>
@@ -141,12 +144,12 @@ void UWatchTab::deleteGraph(int index)
 
 void UWatchTab::AUpdateInterface()
 {
-    NMSDK::UGuiTelemetryScope telemetry(QStringLiteral("UWatchTab"), accessibleName());
-
-    RDK::UELockPtr<RDK::UEnvironment> env = RDK::GetEnvironmentLock();
-    if (!env) {
+    if (m_templatePreview)
         return;
-    }
+    NMSDK::UGuiTelemetryScope telemetry(QStringLiteral("UWatchTab"), accessibleName());
+    const int selected = NMSDK::Plot::resolveWatchChannel(NMSDK::Plot::FollowActiveChannel);
+    bool refreshInspector = m_lastSelectedChannel != selected;
+    m_lastSelectedChannel = selected;
 
     for (int graphIndex = 0; graphIndex < graph.count(); graphIndex++) {
         if (graph[graphIndex] && graph[graphIndex]->chartView) {
@@ -166,43 +169,6 @@ void UWatchTab::AUpdateInterface()
         const NMSDK::Plot::VizKind panelViz = graph[graphIndex]->getVizKind();
         const bool panelIsXY = NMSDK::Plot::isXYFamily(panelViz);
 
-        int i = 0;
-        while (i < graph[graphIndex]->countSeries())
-        {
-            UWatchSerie* serie = graph[graphIndex]->getSerie(i);
-            if (serie && serie->isMatrixSliceXY())
-            {
-                ++i;
-                continue;
-            }
-            RDK::UControllerDataReader* data_reader = env->GetDataReader(
-                serie->nameComponent.toStdString(),
-                serie->nameProperty.toStdString(),
-                serie->Jx < 0 ? 0 : serie->Jx,
-                serie->Jy < 0 ? 0 : serie->Jy);
-            bool xOk = true;
-            if (serie->vizKind == NMSDK::Plot::VizKind::XYLine
-                || serie->vizKind == NMSDK::Plot::VizKind::XYScatter)
-            {
-                xOk = env->GetDataReader(
-                          serie->xNameComponent.toStdString(),
-                          serie->xNameProperty.toStdString(),
-                          serie->xJx < 0 ? 0 : serie->xJx,
-                          serie->xJy < 0 ? 0 : serie->xJy)
-                      != nullptr;
-            }
-            if (!data_reader || !xOk) {
-                // Offline instead of dropping entire series on transient reader gaps.
-                if (serie)
-                    serie->setOnlineStatus(false);
-                ++i;
-            } else {
-                if (serie)
-                    serie->setOnlineStatus(true);
-                ++i;
-            }
-        }
-
         for (int serieIndex = 0; serieIndex < graph[graphIndex]->countSeries(); serieIndex++)
         {
             UWatchSerie *current_serie = graph[graphIndex]->getSerie(serieIndex);
@@ -210,52 +176,35 @@ void UWatchTab::AUpdateInterface()
                 continue;
 
             const bool isXY = NMSDK::Plot::isXYFamily(current_serie->vizKind);
+            const bool wasOnline = current_serie->isOnline;
             NMSDK::Plot::PlotSeries dto = current_serie->toPlotSeries();
             QVector<QPointF> samplePoints;
 
             if (current_serie->isMatrixSliceXY())
             {
                 samplePoints = NMSDK::Plot::sampleMatrixSlicePair(dto, current_serie->YShift);
-                current_serie->setOnlineStatus(!samplePoints.isEmpty()
-                                               || current_serie->isOnline);
-            }
-            else if (!current_serie->isOnline)
-            {
-                continue;
-            }
-            else if (isXY && dto.binding.x.kind == NMSDK::Plot::DataRoleKind::Property)
-            {
-                samplePoints = NMSDK::Plot::samplePropertyPair(
-                    env.Get(),
-                    dto,
-                    current_serie->YShift,
-                    current_serie->xyRing,
-                    current_serie->xyLastXSimTime,
-                    current_serie->xyLastYSimTime,
-                    current_serie->xyLastAcceptSimTime);
+                current_serie->setOnlineStatus(!samplePoints.isEmpty());
+                refreshInspector |= wasOnline != current_serie->isOnline;
             }
             else
             {
-                UWatchChart* chart = graph[graphIndex];
-                if (chart->checkZoomed())
+                auto* chart = graph[graphIndex];
+                auto env = current_serie->lockReaders(chart->getAxisXrange());
+                refreshInspector |= wasOnline != current_serie->isOnline;
+                if (!env || !current_serie->isOnline)
+                    continue;
+                if (isXY)
+                {
+                    samplePoints = NMSDK::Plot::samplePropertyPair(
+                        env.Get(), dto, current_serie->YShift, current_serie->xyRing,
+                        current_serie->xyLastXSimTime, current_serie->xyLastYSimTime,
+                        current_serie->xyLastAcceptSimTime);
+                }
+                else if (chart->checkZoomed())
                     samplePoints = NMSDK::Plot::sampleTimeSeries(env.Get(), dto, current_serie->YShift,
                                                                  chart->getAxisXmin(), chart->getAxisXmax());
                 else
                     samplePoints = NMSDK::Plot::sampleTimeSeries(env.Get(), dto, current_serie->YShift);
-            }
-
-            if (!current_serie->isMatrixSliceXY())
-            {
-                RDK::UControllerDataReader* data_reader = env->GetDataReader(
-                    current_serie->nameComponent.toStdString(),
-                    current_serie->nameProperty.toStdString(),
-                    current_serie->Jx < 0 ? 0 : current_serie->Jx,
-                    current_serie->Jy < 0 ? 0 : current_serie->Jy);
-                current_serie->setOnlineStatus(data_reader != nullptr);
-            }
-            else
-            {
-                current_serie->setOnlineStatus(!samplePoints.isEmpty());
             }
 
             if (!samplePoints.isEmpty())
@@ -352,15 +301,8 @@ void UWatchTab::AUpdateInterface()
                 if (graph[graphIndex]->countSeries() > 0)
                 {
                     UWatchSerie* s0 = graph[graphIndex]->getSerie(0);
-                    RDK::UControllerDataReader* rd = nullptr;
-                    if (s0 && env)
-                    {
-                        rd = env->GetDataReader(
-                            s0->nameComponent.toStdString(),
-                            s0->nameProperty.toStdString(),
-                            s0->Jx < 0 ? 0 : s0->Jx,
-                            s0->Jy < 0 ? 0 : s0->Jy);
-                    }
+                    auto env = s0->lockReaders(W);
+                    auto* rd = env ? s0->data_reader : nullptr;
                     if (rd)
                     {
                         rTi = rd->TimeInterval;
@@ -397,6 +339,8 @@ void UWatchTab::AUpdateInterface()
             graph[graphIndex]->commitUpdate();
         }
     }
+    if (refreshInspector)
+        refreshInspectorIfOpen();
 }
 
 
@@ -411,35 +355,23 @@ void UWatchTab::AClearInterface()
 
 /// Безопасно считывает данные серии из ядра
 /// @deprecated Используется только для обратной совместимости.
-/// В AUpdateInterface теперь используется прямой доступ с единой блокировкой.
+/// Захват среды определяется привязкой ряда, как и для обновления графика.
 void UWatchTab::ReadSeriesDataSafe(int graphIndex, int serieIndex, std::list<double> &xdata, std::list<double> &ydata)
 {
-    RDK::UELockPtr<RDK::UEnvironment> env = RDK::GetEnvironmentLock();
-    if (!env) {
-        xdata.clear();
-        ydata.clear();
+    xdata.clear();
+    ydata.clear();
+    if (graphIndex < 0 || graphIndex >= countGraphs())
         return;
-    }
-
-    UWatchSerie *serie = graph[graphIndex]->getSerie(serieIndex);
-    if (!serie) {
-        xdata.clear();
-        ydata.clear();
+    auto* chart = getChart(graphIndex);
+    if (!chart || serieIndex < 0 || serieIndex >= chart->countSeries())
         return;
-    }
-
-    RDK::UControllerDataReader* data_reader = env->GetDataReader(
-        serie->nameComponent.toStdString(),
-        serie->nameProperty.toStdString(),
-        serie->Jx,
-        serie->Jy);
-
-    if (!data_reader)
-    {
-        xdata.clear();
-        ydata.clear();
+    auto* serie = chart->getSerie(serieIndex);
+    if (!serie || serie->isMatrixSliceXY())
         return;
-    }
+    auto env = serie->lockReaders(chart->getAxisXrange());
+    auto* data_reader = serie->data_reader;
+    if (!env || !data_reader || !serie->isOnline)
+        return;
 
     xdata = data_reader->XData;
     ydata = data_reader->YData;
@@ -569,7 +501,7 @@ QString UWatchTab::savedWatchesRoot() const
 {
     if (!application)
         return {};
-    QString path = QString::fromStdString(application->GetProjectPath());
+    QString path = QString::fromLocal8Bit(application->GetProjectPath().c_str());
     if (path.isEmpty())
         return {};
     if (!path.endsWith(QLatin1Char('/')) && !path.endsWith(QLatin1Char('\\')))
@@ -581,6 +513,7 @@ bool UWatchTab::exportChartToPath(int chartIndex, const QString& path)
 {
     if (chartIndex < 0 || chartIndex >= graph.count() || !graph[chartIndex])
         return false;
+    AUpdateInterface(); // A channel may have changed since the last timer tick.
     return graph[chartIndex]->exportImage(path);
 }
 
@@ -595,6 +528,7 @@ QString UWatchTab::exportGeneratedChart(int index, const QDir& dir, const QStrin
 
 void UWatchTab::exportChartBatch(const QString& dirPath, const QString& timestamp)
 {
+    AUpdateInterface();
     const QDir dir(dirPath);
     int saved = 0;
     QStringList failed;
@@ -705,6 +639,7 @@ bool UWatchTab::quickSaveOneChart(int chartIndex)
     const QString stem = QStringLiteral("%1_%2_%3")
                              .arg(chartIndex + 1, 2, 10, QLatin1Char('0'))
                              .arg(chart->sanitizedTitleForFile(), tick);
+    AUpdateInterface();
     const QString path = exportGeneratedChart(chartIndex, QDir(dir), stem);
     if (path.isEmpty())
     {
@@ -989,9 +924,11 @@ void UWatchTab::createGridLayout(int rowNumber, int colNumber)
             graph[i]->setChartIndex(i);
     }
 
-    refreshPresentation();
+    // The dense toolbar reads the active chart while refreshing. Its old
+    // index can refer to an already deleted panel after loading a smaller tab.
     if (m_activeChartIndex < 0 || m_activeChartIndex >= gridSlots)
         m_activeChartIndex = 0;
+    refreshPresentation();
     setActiveChart(m_activeChartIndex);
     updateExpandActionsVisibility();
     syncDocumentFromCharts();
@@ -1001,7 +938,7 @@ void UWatchTab::createGridLayout(int rowNumber, int colNumber)
 
 UWatchChart *UWatchTab::getChart(int index)
 {
-    return graph[index];
+    return graph.value(index, nullptr);
 }
 
 
@@ -1153,12 +1090,12 @@ void UWatchTab::applyPlotDocument(const NMSDK::Plot::PlotDocument& doc)
             chart->deleteSerie(0);
 
         chart->applyPlotPanelMeta(panel);
-        if (panel.updateIntervalMs > 0)
+        if (!m_templatePreview && panel.updateIntervalMs > 0)
             saveUpdateInterval(panel.updateIntervalMs);
 
         for (const NMSDK::Plot::PlotSeries& serie : panel.series)
         {
-            const double time_interval = panel.axisXRange > 0 ? panel.axisXRange : chart->getAxisXrange();
+            const double time_interval = chart->getAxisXrange();
             const bool serieIsXY = serie.binding.x.kind == NMSDK::Plot::DataRoleKind::Property;
             const NMSDK::Plot::VizKind wantViz = serieIsXY
                 ? (NMSDK::Plot::isXYFamily(panel.viz) ? panel.viz : NMSDK::Plot::VizKind::XYLine)
@@ -1495,7 +1432,8 @@ bool UWatchTab::duplicatePanel(int chartIndex)
     int cols = tabColNumber > 0 ? tabColNumber : 1;
     int rows = (need + cols - 1) / cols;
     createGridLayout(rows, cols);
-    setActiveChart(countGraphs() - 1);
+    // Completing a grid row can append blank charts after the copy.
+    setActiveChart(graph.indexOf(dst));
     return true;
 }
 
@@ -1829,8 +1767,116 @@ bool UWatchTab::saveWatchTemplateAs(const QString& filePath)
     return true;
 }
 
-bool UWatchTab::loadWatchTemplateFrom(const QString& filePath, bool reassignIds)
+namespace {
+// A single chart has one X axis family. Keep every binding, moving only
+// incompatible series to a sibling panel before creating any live readers.
+int prepareTemplatePanels(NMSDK::Plot::PlotDocument& doc, QStringList& notes,
+                          bool& needsAddressConfirmation)
 {
+    using namespace NMSDK::Plot;
+    QVector<PlotPanel> extra;
+    int total = 0;
+    for (int i = 0; i < doc.panels.size(); ++i)
+    {
+        auto& panel = doc.panels[i];
+        const bool xy = isXYFamily(panel.viz);
+        QVector<PlotSeries> keep, move;
+        for (auto& serie : panel.series)
+        {
+            ++total;
+            auto& binding = serie.binding;
+            const bool pair = binding.x.kind == DataRoleKind::Property;
+            for (auto* role : {&binding.x, &binding.y})
+            {
+                if (role->kind != DataRoleKind::Property)
+                    continue;
+                auto& p = role->prop;
+                const bool useRow = p.slice != SliceKind::Column;
+                const bool useColumn = p.slice != SliceKind::Row;
+                const QString address = QStringLiteral("%1.%2[%3,%4]").arg(p.component, p.property)
+                                            .arg(p.jx).arg(p.jy);
+                if ((useRow && p.jx < -1) || (useColumn && p.jy < -1))
+                {
+                    notes << QObject::tr("%1: invalid negative index in %2. The tab is unchanged.")
+                                 .arg(serie.visual.displayName, address);
+                    return -1;
+                }
+                // A missing legacy field decodes as -1. Only a user-approved
+                // import may turn it into the first cell. Ignore unused slice axes.
+                if ((useRow && p.jx == -1) || (useColumn && p.jy == -1))
+                {
+                    needsAddressConfirmation = true;
+                    if (useRow && p.jx == -1)
+                        p.jx = 0;
+                    if (useColumn && p.jy == -1)
+                        p.jy = 0;
+                    notes << QObject::tr("%1: missing index in %2. Use [%3,%4]?")
+                                 .arg(serie.visual.displayName, address).arg(p.jx).arg(p.jy);
+                }
+            }
+            if (resolveWatchChannel(binding.channel) < 0)
+                notes << QObject::tr("%1: channel %2 is unavailable. The series will remain offline.")
+                             .arg(serie.visual.displayName).arg(binding.channel);
+            (pair == xy ? keep : move).append(serie);
+        }
+        if (move.isEmpty())
+            continue;
+        PlotPanel other = panel;
+        other.series = move;
+        other.viz = xy ? VizKind::TimeSeries : VizKind::XYLine;
+        other.axisXName = xy ? QObject::tr("time, sec") : move.first().binding.x.prop.property;
+        other.fixedXRange = false;
+        other.trackLatest = xy;
+        other.interaction = xy ? InteractionMode::TrackLatest : InteractionMode::FrozenZoom;
+        const auto family = xy ? QObject::tr("Time") : QObject::tr("XY");
+        if (keep.isEmpty())
+        {
+            panel = other;
+            notes << QObject::tr("Panel %1: all %2 series use %3. The X axis will be adjusted.")
+                         .arg(i + 1).arg(move.size()).arg(family);
+            continue;
+        }
+        panel.series = keep;
+        other.id = makePlotObjectId(QStringLiteral("panel"));
+        other.title = QObject::tr("%1 (%2)").arg(panel.title, family);
+        extra.append(other);
+        notes << QObject::tr("Panel %1: keep %2 series. Move %3 to panel %4 (%5) because the X axes differ.")
+                     .arg(i + 1).arg(keep.size()).arg(move.size()).arg(doc.panels.size() + extra.size()).arg(family);
+    }
+    if (!extra.isEmpty())
+    {
+        doc.panels += extra;
+        doc.gridRows = (doc.panels.size() + doc.gridCols - 1) / doc.gridCols;
+        doc.colSplitterSizes.clear();
+        doc.rowSplitterSizes.clear();
+    }
+    return total;
+}
+
+bool confirmTemplatePlan(QWidget* parent, int count, const QStringList& notes)
+{
+    QDialog dialog(parent);
+    dialog.setObjectName(QStringLiteral("watchTemplateReview"));
+    dialog.setWindowTitle(QObject::tr("Review Watch template"));
+    auto* layout = new QVBoxLayout(&dialog);
+    layout->addWidget(new QLabel(QObject::tr("All %1 series will be kept. Replace this tab?").arg(count), &dialog));
+    auto* details = new QPlainTextEdit(&dialog);
+    details->setReadOnly(true);
+    details->setPlainText(notes.join(QLatin1Char('\n')));
+    layout->addWidget(details);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Open | QDialogButtonBox::Cancel, &dialog);
+    layout->addWidget(buttons);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    dialog.resize(510, 280);
+    return dialog.exec() == QDialog::Accepted;
+}
+} // namespace
+
+bool UWatchTab::loadWatchTemplateFrom(const QString& filePath, bool reassignIds,
+                                      bool confirmAdjustments)
+{
+    m_templateLoadNotes.clear();
     if (CalculationModeFlag.Get())
         return false;
 
@@ -1838,16 +1884,61 @@ bool UWatchTab::loadWatchTemplateFrom(const QString& filePath, bool reassignIds)
     QString err;
     if (!NMSDK::Plot::loadWatchTemplateFile(filePath, doc, &err))
     {
-        QMessageBox::warning(this, tr("Load Watch template"), err);
+        m_templateLoadNotes << err;
+        if (confirmAdjustments)
+            QMessageBox::warning(this, tr("Load Watch template"), err);
         return false;
     }
+    if (doc.gridCols > qMax(8, int(doc.panels.size()))
+        || qint64(doc.gridRows) * doc.gridCols > std::numeric_limits<int>::max())
+    {
+        m_templateLoadNotes << tr("Invalid Watch grid size.");
+        if (confirmAdjustments)
+            QMessageBox::warning(this, tr("Load Watch template"), m_templateLoadNotes.first());
+        return false;
+    }
+    bool needsAddressConfirmation = false;
+    const int expected = prepareTemplatePanels(doc, m_templateLoadNotes, needsAddressConfirmation);
+    if (expected < 0)
+    {
+        if (confirmAdjustments)
+            QMessageBox::warning(this, tr("Load Watch template"), m_templateLoadNotes.last());
+        return false;
+    }
+    if (needsAddressConfirmation && !confirmAdjustments)
+        return false;
     if (reassignIds)
         NMSDK::Plot::reassignPlotObjectIds(doc);
+    {
+        // Exercise the same panel and series builders, without registering
+        // readers or changing the active tab's sampling window on cancellation.
+        UWatchTab preview(nullptr, application);
+        preview.m_templatePreview = true;
+        preview.applyPlotDocument(doc);
+        int actual = 0;
+        for (int i = 0; i < preview.countGraphs(); ++i)
+            actual += preview.getChart(i)->countSeries();
+        preview.deleteGraphs(0);
+        if (actual != expected)
+        {
+            m_templateLoadNotes << tr("The preview could place only %1 of %2 series. The current tab is unchanged.")
+                                       .arg(actual).arg(expected);
+            if (confirmAdjustments)
+                QMessageBox::warning(this, tr("Load Watch template"), m_templateLoadNotes.join(QLatin1Char('\n')));
+            return false;
+        }
+    }
+    if (confirmAdjustments && !m_templateLoadNotes.isEmpty()
+        && !confirmTemplatePlan(this, expected, m_templateLoadNotes))
+        return false;
     // The calculation may have started while the file chooser was open.
     // Creating series registers readers and needs the environment lock.
     if (CalculationModeFlag.Get())
         return false;
+    collapseExpandedChart();
+    deleteGraphs(0); // A document replacement also removes hidden overflow panels.
     applyPlotDocument(doc);
+    m_undoStack->clear();
     syncDocumentFromCharts();
     refreshInspectorIfOpen();
     return true;
@@ -1893,7 +1984,7 @@ void UWatchTab::loadWatchTemplateDialog()
         tr("Watch template (*.watch.xml);;XML (*.xml);;All (*)"));
     if (path.isEmpty())
         return;
-    if (!loadWatchTemplateFrom(path, true) && CalculationModeFlag.Get())
+    if (!loadWatchTemplateFrom(path, true, true) && CalculationModeFlag.Get())
     {
         QToolTip::showText(QCursor::pos(),
                            tr("Pause the calculation before loading a Watch template"),
@@ -1903,14 +1994,12 @@ void UWatchTab::loadWatchTemplateDialog()
 
 void UWatchTab::syncTimeSeriesXRangeFromActive()
 {
-    // Multi-panel X sync for TimeSeries: copy axisXrange + track state from active chart.
     if (m_activeChartIndex < 0 || m_activeChartIndex >= graph.size() || !graph[m_activeChartIndex])
         return;
     UWatchChart* src = graph[m_activeChartIndex];
     if (NMSDK::Plot::isXYFamily(src->getVizKind()))
         return;
-    const double range = src->getAxisXrange();
-    const bool track = src->getIsAxisXtrackable();
+    const double range = src->getAxisXmax() - src->getAxisXmin();
     for (int i = 0; i < graph.size(); ++i)
     {
         if (i == m_activeChartIndex || !graph[i])
@@ -1918,7 +2007,29 @@ void UWatchTab::syncTimeSeriesXRangeFromActive()
         if (NMSDK::Plot::isXYFamily(graph[i]->getVizKind()))
             continue;
         graph[i]->updateTimeIntervals(range);
-        graph[i]->isAxisXtrackable = track;
     }
     syncDocumentFromCharts();
+    refreshInspectorIfOpen();
+}
+
+void UWatchTab::syncTimeSeriesXBoundsFromActive()
+{
+    auto* src = graph.value(m_activeChartIndex, nullptr);
+    if (!src || NMSDK::Plot::isXYFamily(src->getVizKind()))
+        return;
+    const double left = src->getAxisXmin(), right = src->getAxisXmax();
+    if (!(right > left))
+        return;
+    for (auto* chart : graph)
+    {
+        if (!chart || NMSDK::Plot::isXYFamily(chart->getVizKind()))
+            continue;
+        chart->setInteractionTrackLatest(false);
+        chart->updateTimeIntervals(right - left);
+        chart->setAxisXRange(left, right);
+        chart->fixInitialAxesState();
+    }
+    syncSharedModeBarFromActive();
+    syncDocumentFromCharts();
+    refreshInspectorIfOpen();
 }

@@ -1,4 +1,5 @@
 #include "UCreateTestWidget.h"
+#include "ProjectSettingsWriter.h"
 #include "ui_UCreateTestWidget.h"
 
 #include <QTreeWidgetItem>
@@ -40,7 +41,7 @@ void UCreateTestWidget::ASaveParameters()
 {
   if(!application) return;
 
-  QSettings settings(QString::fromLocal8Bit(
+  RDK::ProjectSettingsWriter settings(QString::fromLocal8Bit(
                        application->GetProjectPath().c_str())+"settings.qt",
                      QSettings::IniFormat);
   settings.beginGroup(accessibleName());

@@ -2,6 +2,7 @@
 #define UTcpServerControlWidget_CPP
 
 #include "UTcpServerControlWidget.h"
+#include "ProjectSettingsWriter.h"
 #include "ui_UTcpServerControlWidget.h"
 #include "UGEngineControlWidget.h"
 
@@ -132,7 +133,7 @@ void UTcpServerControlWidget::AUpdateInterface()
 
 void UTcpServerControlWidget::ASaveParameters()
 {
-  QSettings settings(QString::fromLocal8Bit(
+  RDK::ProjectSettingsWriter settings(QString::fromLocal8Bit(
                        application->GetProjectPath().c_str())+"settings.qt", QSettings::IniFormat);
   settings.beginGroup(accessibleName());
   settings.setValue("geometry", saveGeometry());

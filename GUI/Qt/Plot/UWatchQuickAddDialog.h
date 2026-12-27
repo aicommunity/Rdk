@@ -46,6 +46,7 @@ private:
     void updateControls();
     void queueCurrentSelection();
     void queueSignal(const SignalRef& signal);
+    QString targetIssue() const;
     void addCurrentSelectionToFavorites();
     void removeSelectedFavorite();
     void rememberRecentSignals(const QVector<SignalRef>& entries);
@@ -63,6 +64,7 @@ private:
     class QPushButton* m_removeQueuedBtn = nullptr;
     class QPushButton* m_clearQueueBtn = nullptr;
     class QPushButton* m_acceptButton = nullptr;
+    class QLabel* m_issue = nullptr;
     QVector<SignalRef> m_favorites;
     QVector<SignalRef> m_recent;
     QVector<SignalRef> m_pending;

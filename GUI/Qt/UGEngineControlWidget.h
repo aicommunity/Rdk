@@ -151,8 +151,9 @@ public:
 
     /// Hide/show menuBar, mainToolBar, breadcrumbs, statusBar (widgets stay alive).
     void setHostChromeVisible(bool visible);
-    /// Pause / writeSettings / CloseProject — shared exit path for shell.
-    void performSessionTeardown();
+    /// False keeps the session alive so a failed autosave can be retried.
+    bool performSessionTeardown();
+    bool confirmProjectChange();
     void notifyShellMenusChanged();
 
     QToolBar* primaryToolBar() const;
@@ -303,6 +304,8 @@ private:
     static const int kComponentGuiLayoutSchemaVersion = 1;
 
     // Helper methods
+    QByteArray projectSignature() const;
+    bool saveCurrentProject();
     void createThemeMenu();
     void createWorkspaceLayoutMenu();
     void applyNamedWorkspace(const QString& key);

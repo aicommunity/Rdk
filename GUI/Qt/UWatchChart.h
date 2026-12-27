@@ -216,7 +216,7 @@ private:
     double m_xMin, m_xMax, m_yMin, m_yMax;
 
     // parent UWatchTab
-    UWatchTab* WatchTab;
+    UWatchTab* WatchTab = nullptr;
 
     // array with initital values for axes
     // {x_range, y_max, y_min}
@@ -237,8 +237,8 @@ private:
  public:
     UWatchChartView *chartView;
     QChart *chart;
-    QValueAxis *axisX;
-    QValueAxis *axisY;
+    QValueAxis *axisX = nullptr;
+    QValueAxis *axisY = nullptr;
 
 
     //серии + данные об источнике данных
