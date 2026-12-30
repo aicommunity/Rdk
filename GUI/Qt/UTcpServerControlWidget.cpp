@@ -133,11 +133,11 @@ void UTcpServerControlWidget::AUpdateInterface()
 
 void UTcpServerControlWidget::ASaveParameters()
 {
-  RDK::ProjectSettingsWriter settings(QString::fromLocal8Bit(
-                       application->GetProjectPath().c_str())+"settings.qt", QSettings::IniFormat);
-  settings.beginGroup(accessibleName());
-  settings.setValue("geometry", saveGeometry());
-  settings.endGroup();
+  RDK::writeProjectSettings(application, [&](QSettings& settings) {
+      settings.beginGroup(accessibleName());
+      settings.setValue("geometry", saveGeometry());
+      settings.endGroup();
+  });
 }
 
 void UTcpServerControlWidget::ALoadParameters()

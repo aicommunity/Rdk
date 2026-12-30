@@ -141,27 +141,26 @@ void UModernDiagramViewportManager::saveToSettings()
         saveCurrentViewState(m_owner->m_componentName);
     }
 
-    RDK::ProjectSettingsWriter settings(QString::fromLocal8Bit(
-                         m_owner->m_application->GetProjectPath().c_str())+"settings.qt",
-                       QSettings::IniFormat);
-    settings.beginGroup("UModernDiagramWidget_ViewStates");
+    RDK::writeProjectSettings(m_owner->m_application, [&](QSettings& settings) {
+        settings.beginGroup("UModernDiagramWidget_ViewStates");
 
-    // Сохраняем количество состояний
-    settings.setValue("count", m_viewStates.size());
+        // Сохраняем количество состояний
+        settings.setValue("count", m_viewStates.size());
 
-    // Сохраняем каждое состояние
-    int index = 0;
-    for(auto it = m_viewStates.begin(); it != m_viewStates.end(); ++it, ++index)
-    {
-        QString key = QString("component_%1").arg(index);
-        settings.setValue(key + "_name", it.key());
-        settings.setValue(key + "_scale", it.value().scale);
-        settings.setValue(key + "_center_x", it.value().center.x());
-        settings.setValue(key + "_center_y", it.value().center.y());
-        settings.setValue(key + "_valid", it.value().isValid);
-    }
+        // Сохраняем каждое состояние
+        int index = 0;
+        for(auto it = m_viewStates.begin(); it != m_viewStates.end(); ++it, ++index)
+        {
+            QString key = QString("component_%1").arg(index);
+            settings.setValue(key + "_name", it.key());
+            settings.setValue(key + "_scale", it.value().scale);
+            settings.setValue(key + "_center_x", it.value().center.x());
+            settings.setValue(key + "_center_y", it.value().center.y());
+            settings.setValue(key + "_valid", it.value().isValid);
+        }
 
-    settings.endGroup();
+        settings.endGroup();
+    });
 }
 
 void UModernDiagramViewportManager::loadFromSettings()
