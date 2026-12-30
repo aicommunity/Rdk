@@ -280,16 +280,24 @@ bool TProjectConfig::SetNumChannels(int num)
 
 bool TProjectConfig::InsertChannel(int index)
 {
- int old_num=NumChannels;
- int num=old_num+1;
+ if(index<0 || index>NumChannels || ChannelsConfig.size()!=size_t(NumChannels)) return false;
 
- ChannelsConfig.resize(num);
-
- for(int i=int(ChannelsConfig.size())-1;i>index;i--)
+ // Insert a new record, not another owner of the displaced channel's files.
+ TProjectChannelConfig fresh;
+ for(int n=NumChannels;;++n)
  {
-  ChannelsConfig[i]=ChannelsConfig[i-1];
+  const auto suffix=RDK::sntoa(n,2)+".xml";
+  fresh.ModelFileName="Model_"+suffix;
+  fresh.ParametersFileName="Parameters_"+suffix;
+  fresh.StatesFileName="States_"+suffix;
+  const auto used=[&](const TProjectChannelConfig& ch){
+   return ch.ModelFileName==fresh.ModelFileName || ch.ParametersFileName==fresh.ParametersFileName
+       || ch.StatesFileName==fresh.StatesFileName;
+  };
+  if(std::none_of(ChannelsConfig.begin(),ChannelsConfig.end(),used)) break;
  }
-
+ ChannelsConfig.insert(ChannelsConfig.begin()+index,fresh);
+ ++NumChannels;
  return true;
 }
 

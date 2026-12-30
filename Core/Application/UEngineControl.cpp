@@ -851,7 +851,7 @@ bool UEngineControl::SetNumChannels(int num)
 {
  if(num == int(EngineControlThreads.size()))
   return true;
- ::Core_SetNumChannels(num);
+ if(num<1 || ::Core_SetNumChannels(num)!=RDK_SUCCESS) return false;
 
  int old_size=int(EngineControlThreads.size());
  for(int i=num;i<old_size;i++)
@@ -880,9 +880,24 @@ bool UEngineControl::SetNumChannels(int num)
  return true;
 }
 
+namespace {
+bool canReindex(UEngineControl& control)
+{
+ // Resizing the shared arrays also affects engines before the moved range.
+ for(int i=0;i<Core_GetNumChannels();++i)
+ {
+  const auto* thread=control.GetEngineThread(i);
+  if(!thread || thread->IsCalcStarted() || !thread->WaitForCalculationComplete(0) ||
+     control.CheckCalcState(i)!=UEngineControl::csStopped) return false;
+ }
+ return true;
+}
+}
+
 bool UEngineControl::InsertChannel(int index)
 {
- Core_AddChannel(index);
+ if(index<0 || index>GetNumChannels() || GetNumChannels()!=int(EngineControlThreads.size())
+    || !canReindex(*this) || Core_AddChannel(index)!=RDK_SUCCESS) return false;
  int new_num=GetNumChannels();
 
  EngineControlThreads.resize(new_num);
@@ -892,6 +907,7 @@ bool UEngineControl::InsertChannel(int index)
   if(EngineStateThread)
    EngineStateThread->UnRegisterCalcThread(i-1);
   EngineControlThreads[i]=EngineControlThreads[i-1];
+  EngineControlThreads[i]->ReindexStoppedChannel(i);
   if(EngineStateThread)
    EngineStateThread->RegisterCalcThread(i,EngineControlThreads[i]);
  }
@@ -907,18 +923,8 @@ bool UEngineControl::DeleteChannel(int index)
 {
  int old_num=GetNumChannels();
 
-// if(index<0 || index>=int(ThreadChannels.size()))
-//  return true;
-
- if(EngineControlThreads[index])
- {
-//  ThreadChannels[index]->Terminate();
-  if(EngineStateThread)
-   EngineStateThread->UnRegisterCalcThread(index);
-  delete EngineControlThreads[index];
-  EngineControlThreads[index]=NULL;
- }
-
+ if(index<0 || index>=old_num || old_num<=1 || old_num!=int(EngineControlThreads.size())
+    || !canReindex(*this)) return false;
  int del_res=Core_DelChannel(index);
 
  if(del_res != RDK_SUCCESS)
@@ -928,14 +934,16 @@ bool UEngineControl::DeleteChannel(int index)
  }
  int new_num=Core_GetNumChannels();
 
- if(new_num == old_num)
-  return true;
+ if(new_num != old_num-1) return false;
+ if(EngineStateThread) EngineStateThread->UnRegisterCalcThread(index);
+ delete EngineControlThreads[index];
 
  for(int i=index;i<new_num;i++)
  {
   if(EngineStateThread)
    EngineStateThread->UnRegisterCalcThread(i+1);
   EngineControlThreads[i]=EngineControlThreads[i+1];
+  EngineControlThreads[i]->ReindexStoppedChannel(i);
   if(EngineStateThread)
    EngineStateThread->RegisterCalcThread(i,EngineControlThreads[i]);
  }

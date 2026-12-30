@@ -1,6 +1,8 @@
 #include <QSignalBlocker>
 #include "ProjectSettingsWriter.h"
 #include <QCryptographicHash>
+#include <cstring>
+#include <memory>
 #include "ProjectFileChecks.h"
 #include "UiDensity.h"
 #include "NmsdkQtCompat.h"
@@ -19,6 +21,7 @@
 
 
 #include <rdk_application.h>
+#include "../../Deploy/Include/rdk_cpp_initdll.h"
 #include <QSettings>
 #include <QDebug>
 #include <QDateTime>
@@ -39,6 +42,7 @@
 #include <QTimer>
 #include <QInputDialog>
 #include <QLineEdit>
+#include <QTreeWidget>
 #include <QActionGroup>
 #include <QTabBar>
 #include <QKeyEvent>
@@ -1270,13 +1274,29 @@ QByteArray UGEngineControlWidget::projectSignature() const
         QCryptographicHash hash(QCryptographicHash::Sha256);
         for(int i=0;i<app->GetNumChannels();++i)
         {
-            const char* xml=MModel_SaveComponent(i,"");
-            if(!xml || !*xml)return {};
-            hash.addData(QByteArray(xml));
+            // A freshly inserted channel can have a valid engine but no model.
+            // Keep its position in the signature. A serialization failure on
+            // an existing model must still fail the entire inspection.
+            {
+                const auto engine=RDK::GetEngineLock(i);
+                if(!engine)return {};
+                if(!engine->GetModel())
+                {
+                    hash.addData(QByteArray(2,'\0'));
+                    continue;
+                }
+            }
+            const auto append=[&](const char* text) {
+                if(!text)return false;
+                const auto release=[i](const char* buffer){MEngine_FreeBufString(i,buffer);};
+                const std::unique_ptr<const char,decltype(release)> held(text,release);
+                if(!*text)return false;
+                hash.addData(QByteArray::fromRawData(text,int(std::strlen(text))));
+                return true;
+            };
+            if(!append(MModel_SaveComponent(i,"")))return {};
             hash.addData(QByteArray(1,'\0'));
-            const char* parameters=MModel_SaveComponentParameters(i,"");
-            if(!parameters)return {};
-            hash.addData(QByteArray(parameters));
+            if(!append(MModel_SaveComponentParameters(i,"")))return {};
         }
         const auto addWatch=[&](const UWatchTab* tab)
         {
@@ -1461,12 +1481,38 @@ void UGEngineControlWidget::actionCloseConfig()
 
 static bool singleThreadCalculationRunning(RDK::UApplication* application);
 
+bool UGEngineControlWidget::calculationScheduled() const
+{
+    return m_stepsRequested || (application && singleThreadCalculationRunning(application));
+}
+
+bool UGEngineControlWidget::hasPendingEditor() const
+{
+    if(QApplication::activeModalWidget() || QApplication::activePopupWidget() ||
+       (createConfigurationWizardWidget && createConfigurationWizardWidget->isVisible()) ||
+       (projectDescriptionWindow && projectDescriptionWindow->hasUnsavedChanges()))return true;
+    for(auto* dialog:findChildren<UPropertyXMLWidget*>())
+        if(dialog->isVisible())return true;
+    // A delegate may still be open when the browser takes focus from the
+    // window. Check its viewport rather than just QApplication::focusWidget.
+    for(auto* tree:findChildren<QTreeWidget*>())
+        for(auto* edit:tree->viewport()->findChildren<QLineEdit*>())
+            if(!edit->isHidden())return true;
+    for(auto* spin:findChildren<QDoubleSpinBox*>(QStringLiteral("maxCalcSeconds")))
+        if(spin->hasFocus())return true;
+    return false;
+}
+
+void UGEngineControlWidget::refreshParameterEditor(int channel,const QString& component)
+{
+    auto* list=propertyChanger ? propertyChanger->componentsList : nullptr;
+    if(list && list->getWorkChannelIndex()==channel && list->getSelectedComponentLongName()==component)
+        list->reloadPropertys(true);
+}
+
 bool UGEngineControlWidget::saveProjectCopy(const QString& destination)
 {
-    if(!application || !application->GetProjectOpenFlag() || m_stepsRequested ||
-       singleThreadCalculationRunning(application) || QApplication::activeModalWidget() ||
-       (createConfigurationWizardWidget && createConfigurationWizardWidget->isVisible()) ||
-       (projectDescriptionWindow && projectDescriptionWindow->hasUnsavedChanges()))return false;
+    if(!application || !application->GetProjectOpenFlag() || calculationScheduled() || hasPendingEditor())return false;
     const auto path=destination.toLocal8Bit();
     return QString::fromLocal8Bit(path)==destination && application->SaveProjectAs(path.constData());
 }
