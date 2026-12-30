@@ -50,6 +50,7 @@
 #include <functional>
 #include "UComponentGuiTabHostWidget.h"
 
+class UContextHelp;
 class UGuiShellController;
 class QMenu;
 
@@ -360,7 +361,7 @@ private:
     QMainWindow *tcpServerControlWindow;
     UTcpServerControlWidget *tcpServerControlWidget;
     UAboutDialog *aboutDialog;
-    UHelpWindow *helpWindow;
+    UContextHelp *guide = nullptr;
     UMarkdownDocWindow* markdownDocWindow = nullptr;
 #ifndef RDK_DISABLE_EXT_GUI
     UVideoAnalyticsSimpleSettingsWidget *videoAnalyticsSimpleWidget;

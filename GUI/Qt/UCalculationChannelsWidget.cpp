@@ -1,6 +1,7 @@
 #include "UCalculationChannelsWidget.h"
 #include "ui_UCalculationChannelsWidget.h"
 #include "UGEngineControlWidget.h"
+#include "UContextHelp.h"
 #include "../../Core/Application/UEngineControlThread.h"
 #include "../../Core/Engine/ProjectRevision.h"
 
@@ -58,6 +59,8 @@ UCalculationChannelsWidget::UCalculationChannelsWidget(QWidget *parent, RDK::UAp
     ui(new Ui::UCalculationChannelsWidget)
 {
   ui->setupUi(this);
+  UContextHelp::assign("channels-widget.html#edit", {ui->actionAddChannel, ui->actionInsertChannel, ui->actionDeleteSelectedChannel, ui->actionCloneChannel});
+  UContextHelp::assign("channels-widget.html#control", {ui->actionStartChannel, ui->actionPauseChannel, ui->actionResetChannel});
   UpdateInterval = 0;
   currentChannel = 0;
   CheckModelFlag =false;

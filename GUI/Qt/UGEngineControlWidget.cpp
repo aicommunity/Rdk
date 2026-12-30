@@ -19,6 +19,7 @@
 #include "UEngineControlStripWidget.h"
 #include "UComponentGuiDockChrome.h"
 #include "UGuiWindowActivation.h"
+#include "UContextHelp.h"
 #include "UGuiModelSnapshot.h"
 #include "UModernDiagramWidget.h"
 
@@ -328,6 +329,12 @@ UGEngineControlWidget::UGEngineControlWidget(QWidget *parent, RDK::UApplication 
     rect.setWidth(50);
     channels->setGeometry(rect);
     ui->dockWidgetChannels->setWidget(channels);
+    // Keep the compact dock but let a detached panel expose the whole toolbar.
+    auto* channelDock=ui->dockWidgetChannels;
+    const auto dockLimit=channelDock->maximumWidth();
+    connect(channelDock,&QDockWidget::topLevelChanged,channelDock,[channelDock,dockLimit](bool floating){
+        channelDock->setMaximumWidth(floating ? QWIDGETSIZE_MAX : dockLimit);
+    });
     ui->dockWidgetChannels->hide();
 
     //channels menu actions:
@@ -577,7 +584,33 @@ UGEngineControlWidget::UGEngineControlWidget(QWidget *parent, RDK::UApplication 
     readSettings();
 
     aboutDialog = 0;
-    helpWindow = 0;
+    auto language = qEnvironmentVariable("NMSDK_TRAINING_LANGUAGE");
+    if (language.isEmpty())
+        language = QSettings("NeuroModeler","NeuroModeler").value("Startup/Language").toString();
+    if (language != "en" && language != "ru")
+        language = QLocale::system().language() == QLocale::Russian ? "ru" : "en";
+    guide = new UContextHelp(this,application,"index.html",language);
+    UContextHelp::assign("configuration-wizard.html", {ui->actionCreateConfig, ui->actionConfigOptions, createConfigurationWizardWidget});
+    UContextHelp::assign("designer.html#open", {ui->actionLoadConfig, ui->actionCreateSimple, ui->actionCloseConfig, ui->actionExit});
+    UContextHelp::assign("designer.html#save", {ui->actionSaveConfig});
+    UContextHelp::assign("designer.html#copy", {ui->actionCopyConfig, ui->actionAutocopyConfig, ui->actionRenameConfig, ui->actionCopyConfigFolderPath});
+    UContextHelp::assign("designer.html#run", {ui->actionStart, ui->actionPause, ui->actionStep, ui->actionReset, ui->actionRunNSteps});
+    UContextHelp::assign("channels-widget.html#edit", {ui->actionAddCh, ui->actionInsertCh, ui->actionDeleteSelectedCh, ui->actionCloneCh});
+    UContextHelp::assign("channels-widget.html#control", {ui->actionStartCh, ui->actionPauseCh, ui->actionResetCh});
+    UContextHelp::assign("channels-widget.html", {ui->actionChannelsControl, ui->dockWidgetChannels, channels});
+    UContextHelp::assign("designer.html#description", {ui->actionProjectDescription});
+    UContextHelp::assign("component-property-editor.html", {ui->actionComponentsControl, propertyChanger, ui->dockWidgetComponentsList});
+    UContextHelp::assign("designer.html#libraries", {ui->actionBuildMode1, ui->actionBuildMode2, ui->actionBuildMode3});
+    UContextHelp::assign("images-widget.html", {ui->actionImagesFromWindow, ui->actionImages, images});
+    UContextHelp::assign("watch-window.html", {ui->actionWatchWindow, ui->actionWatches, watchWindow});
+    UContextHelp::assign("logger-widget.html", {ui->actionLogger, logger, ui->dockWidgetLoger});
+    UContextHelp::assign("test-creator.html", {ui->actionTestCreator, createTestWidget});
+    UContextHelp::assign("profiling-widget.html", {ui->actionProfiling, profilingWindowWidget, ui->dockWidgetProfiling});
+    UContextHelp::assign("index.html#manual", {ui->actionUserGuide, ui->actionAbout});
+    UContextHelp::assign("settings-widget.html", {settings});
+    UContextHelp::assign("modern-diagram.html", {modernDiagram});
+    UContextHelp::assign("component-links-widget.html", {componentLinks});
+    UContextHelp::assign("status-panel.html", {statusPanel});
     markdownDocWindow = nullptr;
 }
 
@@ -757,6 +790,7 @@ bool UGEngineControlWidget::openProjectFromGui(const QString& path)
         if (!watchWindow)
         {
             watchWindow = new UWatch(this, application);
+            UContextHelp::assign("watch-window.html", {watchWindow});
             watchWindow->setWindowTitle(tr("Watch window"));
         }
         loaded = application->OpenProject(path.toLocal8Bit().constData(), &diagnostics);
@@ -2727,7 +2761,7 @@ void UGEngineControlWidget::showChannelsWidget (void)
 
 void UGEngineControlWidget::keyPressEvent(QKeyEvent *event)
 {
-    if(event->key() == Qt::Key_F1)
+    if(event->key() == Qt::Key_F1 && event->modifiers() == Qt::NoModifier && !event->isAutoRepeat())
     {
         openHelpWindow();
         event->accept();
@@ -3998,12 +4032,7 @@ void UGEngineControlWidget::on_actionAbout_triggered()
 
 void UGEngineControlWidget::openHelpWindow(const QString& topic)
 {
- if(!helpWindow)
- {
-  helpWindow = new UHelpWindow(this, application);
- }
- helpWindow->showHelp(topic);
- UGuiWindowActivation::raiseAndActivateWidget(helpWindow);
+    if(guide)guide->open(topic);
 }
 
 void UGEngineControlWidget::openClassDescriptionWindow(const std::string& class_name)
@@ -4291,7 +4320,7 @@ void UGEngineControlWidget::switchToTheme(const QString& themeName)
 void SubWindowCloseIgnore::keyPressEvent(QKeyEvent *event)
 {
     // Forward F1 to parent window if it's UGEngineControlWidget
-    if(event->key() == Qt::Key_F1)
+    if(event->key() == Qt::Key_F1 && event->modifiers() == Qt::NoModifier && !event->isAutoRepeat())
     {
         QWidget* parent = parentWidget();
         while(parent)
