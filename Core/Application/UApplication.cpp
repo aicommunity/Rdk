@@ -2623,8 +2623,14 @@ bool UApplication::SaveProject(void)
     !writer.WriteToXml(pendingProject) || !pendingProject.SelectNodeRoot("Project/MultiGeneral"))
   return false;
  pendingProject.WriteInteger("SelectedChannelIndex",selected_channel_index);
- if(!skip_interface_file && !pendingLayout.Save(layoutBytes))return false;
+ // A controller's display label can contain spaces. Never publish malformed
+ // XML, then discover the error when refreshing the live document below.
+ USerStorageXML checkedProject,checkedLayout;
+ if(!skip_interface_file &&
+    (!pendingLayout.Save(layoutBytes) || !checkedLayout.Load(layoutBytes,"Interfaces")))
+  throw std::runtime_error("Cannot reopen staged interface XML");
  if(!pendingProject.Save(projectBytes) || projectBytes.empty() ||
+    !checkedProject.Load(projectBytes,"Project") ||
     !SaveFileSafe(configuration,projectBytes,"save.tmp",3) ||
     !saveXml(files.stage(historyPath),history))
  {

@@ -1,6 +1,7 @@
 #include <QSignalBlocker>
 #include "ProjectSettingsWriter.h"
 #include "ProjectSaveFeedback.h"
+#include "ProjectDecisionDialog.h"
 #include "../../Core/Engine/ProjectRevision.h"
 #include <QCryptographicHash>
 #include <cstring>
@@ -1380,7 +1381,8 @@ bool UGEngineControlWidget::saveCurrentProject()
     if(error.isEmpty())error=NMSDK::Gui::russianSaveMessages()
         ? QStringLiteral("Не удалось подтвердить, что сохранена текущая версия модели. Остановите расчёт и проверьте проект.")
         : tr("Could not verify the current model was saved. Stop calculation and check the project.");
-    QMessageBox::critical(this,tr("Save project"),error);
+    NMSDK::Gui::projectDecision(this,"designer",tr("Save project"),error,
+                                QDialogButtonBox::Ok,QDialogButtonBox::Ok);
     return false;
 }
 
@@ -1399,12 +1401,19 @@ bool UGEngineControlWidget::confirmProjectChange()
     // have had the opportunity to veto the exit.
     if(!application || !application->GetProjectOpenFlag() ||
        application->GetProjectConfig().ProjectAutoSaveFlag || !hasUnsavedModelChanges())return true;
-    const auto answer=QMessageBox::question(this,tr("Unsaved changes"),
-        tr("Save changes to %1 before closing the project?").arg(
-            QDir::toNativeSeparators(QString::fromLocal8Bit(application->GetProjectPath().c_str()))),
-        QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Save);
-    return answer==QMessageBox::Discard ||
-           (answer==QMessageBox::Save && saveCurrentProject());
+    using Buttons=QDialogButtonBox;
+    const auto opening=RDK::ProjectRevision::opening();
+    const auto signature=projectSignature();
+    const bool ru=NMSDK::Gui::russianSaveMessages();
+    const auto question=ru?QStringLiteral("Сохранить изменения модели в %1 перед закрытием проекта?")
+                          :tr("Save model changes to %1 before closing the project?");
+    const auto answer=NMSDK::Gui::projectDecision(this,"designer",
+        ru?QStringLiteral("Изменения в Проектировщике"):tr("Unsaved changes in Designer"),
+        question.arg(QDir::toNativeSeparators(QString::fromLocal8Bit(application->GetProjectPath().c_str()))),
+        Buttons::Save|Buttons::Discard|Buttons::Cancel,Buttons::Cancel);
+    if(!application->GetProjectOpenFlag() || opening!=RDK::ProjectRevision::opening() ||
+       signature!=projectSignature())return false;
+    return answer==Buttons::Discard || (answer==Buttons::Save && saveCurrentProject());
 }
 
 void UGEngineControlWidget::actionCreateConfig()
