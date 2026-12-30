@@ -2,6 +2,11 @@
 #include "UHelpWindow.h"
 #include <QApplication>
 #include <QKeyEvent>
+#include <QMenu>
+#include <QMenuBar>
+#include <QPointer>
+#include <QToolButton>
+#include <initializer_list>
 
 // A scope owns only F1 events originating in its own widget tree. A nearer
 // scope (e.g. an embedded editor) gets priority over the surrounding window.
@@ -16,6 +21,11 @@ public:
     {
         root->setProperty("helpScope",true);
         qApp->installEventFilter(this);
+    }
+    static void assign(const char* topic,std::initializer_list<QObject*> objects)
+    {
+        const auto address=QString::fromLatin1(topic);
+        for(auto* object:objects)if(object)object->setProperty("helpTopic",address);
     }
     void open(QString topic={},QWidget* modal=nullptr)
     {
@@ -36,13 +46,33 @@ protected:
         if(ev->type()!=QEvent::KeyPress && ev->type()!=QEvent::ShortcutOverride)return false;
         const auto* key=static_cast<QKeyEvent*>(ev);
         if(key->key()!=Qt::Key_F1 || key->modifiers()!=Qt::NoModifier)return false;
+        // Menus and tool buttons receive the event on behalf of an action.
+        // Look up that action before walking towards the owning help scope.
+        auto* target=qobject_cast<QWidget*>(obj);
+        auto* menu=qobject_cast<QMenu*>(target);
+        auto* bar=qobject_cast<QMenuBar*>(target);
+        auto* button=qobject_cast<QToolButton*>(target);
+        const auto* action=menu?menu->activeAction():bar?bar->activeAction():
+                           button?button->defaultAction():nullptr;
         QString topic;
-        for(auto* w=qobject_cast<QWidget*>(obj);w;w=w->parentWidget()){
+        if(action && action->isVisible() && !action->isSeparator())
+            topic=action->property("helpTopic").toString();
+        for(auto* w=target;w;w=w->parentWidget()){
             if(qobject_cast<UHelpWindow*>(w))return false;
             if(topic.isEmpty())topic=w->property("helpTopic").toString();
             if(w==root){
-                if(ev->type()==QEvent::KeyPress)open(topic,QApplication::activeModalWidget());
                 ev->accept();
+                if(ev->type()==QEvent::KeyPress && !key->isAutoRepeat()){
+                    QPointer<UContextHelp> scope(this);
+                    if(menu){
+                        // Closing the outer popup dismisses the entire cascade
+                        // without activating the highlighted command.
+                        while(auto* parent=qobject_cast<QMenu*>(menu->parentWidget()))
+                            menu=parent;
+                        menu->hide();
+                    } else if(bar)bar->setActiveAction(nullptr);
+                    if(scope)scope->open(topic,QApplication::activeModalWidget());
+                }
                 return true;
             }
             if(w->property("helpScope").toBool())return false;
