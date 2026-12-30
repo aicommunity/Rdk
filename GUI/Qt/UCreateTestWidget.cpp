@@ -41,14 +41,13 @@ void UCreateTestWidget::ASaveParameters()
 {
   if(!application) return;
 
-  RDK::ProjectSettingsWriter settings(QString::fromLocal8Bit(
-                       application->GetProjectPath().c_str())+"settings.qt",
-                     QSettings::IniFormat);
-  settings.beginGroup(accessibleName());
-  settings.setValue("geometry", saveGeometry());
-  settings.setValue("splitterState", ui->splitter->saveState());
-  settings.setValue("treeWidgetSelectedProperties", ui->treeWidgetSelectedProperties->header()->saveState());
-  settings.endGroup();
+  RDK::writeProjectSettings(application, [&](QSettings& settings) {
+      settings.beginGroup(accessibleName());
+      settings.setValue("geometry", saveGeometry());
+      settings.setValue("splitterState", ui->splitter->saveState());
+      settings.setValue("treeWidgetSelectedProperties", ui->treeWidgetSelectedProperties->header()->saveState());
+      settings.endGroup();
+  });
 }
 
 void UCreateTestWidget::ALoadParameters()

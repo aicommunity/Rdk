@@ -80,14 +80,13 @@ void UDrawEngineWidget::ASaveParameters()
 {
   if(!application) return;
 
-  RDK::ProjectSettingsWriter settings(QString::fromLocal8Bit(
-                       application->GetProjectPath().c_str())+"settings.qt",
-                     QSettings::IniFormat);
-  settings.beginGroup(accessibleName());
-  settings.setValue("splitterState", ui->splitter->saveState());
-  settings.setValue("labelModelScheme_w", QVariant(modelScheme->width()));
-  settings.setValue("labelModelScheme_h", QVariant(modelScheme->height()));
-  settings.endGroup();
+  RDK::writeProjectSettings(application, [&](QSettings& settings) {
+      settings.beginGroup(accessibleName());
+      settings.setValue("splitterState", ui->splitter->saveState());
+      settings.setValue("labelModelScheme_w", QVariant(modelScheme->width()));
+      settings.setValue("labelModelScheme_h", QVariant(modelScheme->height()));
+      settings.endGroup();
+  });
   
   // Сохраняем состояние viewport для современной диаграммы
   if(modernScheme)

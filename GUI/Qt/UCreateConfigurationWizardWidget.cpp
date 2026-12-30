@@ -1,6 +1,7 @@
 #include "NmsdkQtCompat.h"
 #include "UCreateConfigurationWizardWidget.h"
 #include "ProjectFileChecks.h"
+#include "ProjectSaveFeedback.h"
 #include "ui_UCreateConfigurationWizardWidget.h"
 #include "UMarkdownViewerWidget.h"
 
@@ -180,10 +181,10 @@ void UCreateConfigurationWizardWidget::UpdateInterface(void)
  // Загружаем описание из README.md или Description.rtf
  if(markdownViewer && application && !confirmReplacement && application->GetProjectOpenFlag())
  {
-  QString projectPath = QString::fromStdString(application->GetProjectPath());
+  QString projectPath = QString::fromLocal8Bit(application->GetProjectPath().c_str());
 
   // Определяем имя файла описания из конфигурации проекта
-  QString descriptionFileName = QString::fromStdString(ProjectConfig.DescriptionFileName);
+  QString descriptionFileName = QString::fromLocal8Bit(ProjectConfig.DescriptionFileName.c_str());
   if(descriptionFileName.isEmpty())
   {
    descriptionFileName = "README.md"; // По умолчанию
@@ -1084,7 +1085,7 @@ void UCreateConfigurationWizardWidget::accept()
  {
   if(!application->UpdateProject(ProjectConfig))
   {
-   QMessageBox::critical(this,tr("Save project"),tr("Cannot save all project files. Check the log and retry."));
+   QMessageBox::critical(this,tr("Save project"),NMSDK::Gui::projectSaveError(*application));
    return;
   }
  }
@@ -1104,7 +1105,9 @@ void UCreateConfigurationWizardWidget::accept()
      return;
     if(!application->CreateProject(projectIniPath.toLocal8Bit().constData(), ProjectConfig))
     {
-     QMessageBox::critical(this,tr("New project"),tr("Cannot create %1.").arg(projectIniPath));
+     const auto status=RDK::project_files::lastSaveStatus(*application);
+     QMessageBox::critical(this,tr("New project"),status=="disk_conflict" || status=="busy"
+         ? NMSDK::Gui::projectSaveError(*application) : tr("Cannot create %1.").arg(projectIniPath));
      return;
     }
 

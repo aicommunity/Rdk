@@ -1,5 +1,8 @@
 #include <QPushButton>
 #include "ProjectSettingsWriter.h"
+#include "ProjectSaveFeedback.h"
+#include <QStatusBar>
+#include "../../Core/Engine/ProjectRevision.h"
  #include "UModernDiagramWidget.h"
 #include "UModernDiagramScene.h"
 #include "UModernDiagramView.h"
@@ -1716,8 +1719,23 @@ void UModernDiagramWidget::emitOpenComponentGui(const UComponentGuiContext& cont
 
 // Viewport State Management теперь в UModernDiagramViewportManager
 
+static void reportPositionSaveError(QWidget* diagram, RDK::UApplication* app)
+{
+    if(!app || !app->GetProjectOpenFlag()) return;
+    if(auto* host = qobject_cast<QMainWindow*>(diagram->window()))
+        host->statusBar()->showMessage(NMSDK::Gui::projectSaveError(*app), 15000);
+}
+
 void UModernDiagramWidget::SaveViewState()
 {
+    if(RDK::project_files::SettingsOutput::active)
+    {
+        // Flush only unsaved movements, including the last 500 ms before
+        // Save/Copy/Close. Staging is not a commit: retain pending edits.
+        if(!m_externalSourceDirtyKeys.isEmpty()) saveExternalSourcePositionsToSettings();
+        if(!m_externalSinkDirtyKeys.isEmpty()) saveExternalSinkPositionsToSettings();
+        return;
+    }
     if(m_viewportManager)
         m_viewportManager->saveToSettings();
     saveExternalSourcePositionsToSettings();
@@ -1726,6 +1744,17 @@ void UModernDiagramWidget::SaveViewState()
 
 void UModernDiagramWidget::LoadViewState()
 {
+    if(!m_application || m_application->GetProjectPath().empty()) return;
+    // Do not carry queued writes or cached positions over to another project.
+    if(!m_application->GetProjectOpenFlag())
+    {
+        if(m_externalSourceSaveTimer) m_externalSourceSaveTimer->stop();
+        if(m_externalSinkSaveTimer) m_externalSinkSaveTimer->stop();
+        m_externalSourceDirtyKeys.clear();
+        m_externalSinkDirtyKeys.clear();
+        m_externalSourcePosCache.clear();
+        m_externalSinkPosCache.clear();
+    }
     if(m_viewportManager)
         m_viewportManager->loadFromSettings();
     loadExternalSourcePositionsFromSettings();
@@ -2163,36 +2192,39 @@ void UModernDiagramWidget::onExternalSourceMoved(UModernDiagramExternalSourceIte
         m_externalSourceSaveTimer = new QTimer(this);
         m_externalSourceSaveTimer->setSingleShot(true);
         m_externalSourceSaveTimer->setInterval(500);
-        connect(m_externalSourceSaveTimer, &QTimer::timeout, this, [this]() {
-            saveExternalSourcePositionsToSettings();
-            m_externalSourceDirtyKeys.clear();
-        });
+        connect(m_externalSourceSaveTimer, &QTimer::timeout, this, &UModernDiagramWidget::saveExternalSourcePositionsToSettings);
     }
+    m_externalSourceSaveTimer->setProperty("opening", QVariant::fromValue<qulonglong>(RDK::ProjectRevision::opening()));
     m_externalSourceSaveTimer->start();
 }
 
 void UModernDiagramWidget::saveExternalSourcePositionsToSettings()
 {
-    if(!m_application)
+    const bool standalone = !RDK::project_files::SettingsOutput::active;
+    if(standalone && m_externalSourceSaveTimer &&
+       m_externalSourceSaveTimer->property("opening").toULongLong() != RDK::ProjectRevision::opening())
         return;
 
-    RDK::ProjectSettingsWriter settings(QString::fromLocal8Bit(m_application->GetProjectPath().c_str()) + QStringLiteral("settings.qt"),
-                       QSettings::IniFormat);
-    settings.beginGroup(QStringLiteral("UModernDiagramWidget_ExternalSourcePositions"));
+    const bool written = RDK::writeProjectSettings(m_application, [&](QSettings& settings) {
+        settings.beginGroup(QStringLiteral("UModernDiagramWidget_ExternalSourcePositions"));
 
-    QStringList keys = m_externalSourcePosCache.keys();
-    keys.sort();
-    settings.setValue(QStringLiteral("count"), keys.size());
-    for(int i = 0; i < keys.size(); ++i)
-    {
-        const QString prefix = QStringLiteral("entry_%1_").arg(i);
-        const ExternalSourceStoredPosition& entry = m_externalSourcePosCache.value(keys[i]);
-        settings.setValue(prefix + QStringLiteral("key"), keys[i]);
-        settings.setValue(prefix + QStringLiteral("x"), entry.pos.x());
-        settings.setValue(prefix + QStringLiteral("y"), entry.pos.y());
-        settings.setValue(prefix + QStringLiteral("manual"), entry.manual);
-    }
-    settings.endGroup();
+        QStringList keys = m_externalSourcePosCache.keys();
+        keys.sort();
+        settings.setValue(QStringLiteral("count"), keys.size());
+        for(int i = 0; i < keys.size(); ++i)
+        {
+            const QString prefix = QStringLiteral("entry_%1_").arg(i);
+            const ExternalSourceStoredPosition& entry = m_externalSourcePosCache.value(keys[i]);
+            settings.setValue(prefix + QStringLiteral("key"), keys[i]);
+            settings.setValue(prefix + QStringLiteral("x"), entry.pos.x());
+            settings.setValue(prefix + QStringLiteral("y"), entry.pos.y());
+            settings.setValue(prefix + QStringLiteral("manual"), entry.manual);
+        }
+        settings.endGroup();
+    });
+    if(written && standalone) m_externalSourceDirtyKeys.clear();
+    if(!written && standalone && m_externalSourceSaveTimer && sender()==m_externalSourceSaveTimer)
+        reportPositionSaveError(this,m_application);
 }
 
 void UModernDiagramWidget::loadExternalSourcePositionsFromSettings()
@@ -2717,35 +2749,38 @@ void UModernDiagramWidget::onExternalSinkMoved(UModernDiagramExternalSinkItem* s
         m_externalSinkSaveTimer = new QTimer(this);
         m_externalSinkSaveTimer->setSingleShot(true);
         m_externalSinkSaveTimer->setInterval(500);
-        connect(m_externalSinkSaveTimer, &QTimer::timeout, this, [this]() {
-            saveExternalSinkPositionsToSettings();
-            m_externalSinkDirtyKeys.clear();
-        });
+        connect(m_externalSinkSaveTimer, &QTimer::timeout, this, &UModernDiagramWidget::saveExternalSinkPositionsToSettings);
     }
+    m_externalSinkSaveTimer->setProperty("opening", QVariant::fromValue<qulonglong>(RDK::ProjectRevision::opening()));
     m_externalSinkSaveTimer->start();
 }
 
 void UModernDiagramWidget::saveExternalSinkPositionsToSettings()
 {
-    if(!m_application)
+    const bool standalone = !RDK::project_files::SettingsOutput::active;
+    if(standalone && m_externalSinkSaveTimer &&
+       m_externalSinkSaveTimer->property("opening").toULongLong() != RDK::ProjectRevision::opening())
         return;
 
-    RDK::ProjectSettingsWriter settings(QString::fromLocal8Bit(m_application->GetProjectPath().c_str()) + QStringLiteral("settings.qt"),
-                       QSettings::IniFormat);
-    settings.beginGroup(QStringLiteral("UModernDiagramWidget_ExternalSinkPositions"));
-    QStringList keys = m_externalSinkPosCache.keys();
-    keys.sort();
-    settings.setValue(QStringLiteral("count"), keys.size());
-    for(int i = 0; i < keys.size(); ++i)
-    {
-        const QString prefix = QStringLiteral("entry_%1_").arg(i);
-        const ExternalSourceStoredPosition& entry = m_externalSinkPosCache.value(keys[i]);
-        settings.setValue(prefix + QStringLiteral("key"), keys[i]);
-        settings.setValue(prefix + QStringLiteral("x"), entry.pos.x());
-        settings.setValue(prefix + QStringLiteral("y"), entry.pos.y());
-        settings.setValue(prefix + QStringLiteral("manual"), entry.manual);
-    }
-    settings.endGroup();
+    const bool written = RDK::writeProjectSettings(m_application, [&](QSettings& settings) {
+        settings.beginGroup(QStringLiteral("UModernDiagramWidget_ExternalSinkPositions"));
+        QStringList keys = m_externalSinkPosCache.keys();
+        keys.sort();
+        settings.setValue(QStringLiteral("count"), keys.size());
+        for(int i = 0; i < keys.size(); ++i)
+        {
+            const QString prefix = QStringLiteral("entry_%1_").arg(i);
+            const ExternalSourceStoredPosition& entry = m_externalSinkPosCache.value(keys[i]);
+            settings.setValue(prefix + QStringLiteral("key"), keys[i]);
+            settings.setValue(prefix + QStringLiteral("x"), entry.pos.x());
+            settings.setValue(prefix + QStringLiteral("y"), entry.pos.y());
+            settings.setValue(prefix + QStringLiteral("manual"), entry.manual);
+        }
+        settings.endGroup();
+    });
+    if(written && standalone) m_externalSinkDirtyKeys.clear();
+    if(!written && standalone && m_externalSinkSaveTimer && sender()==m_externalSinkSaveTimer)
+        reportPositionSaveError(this,m_application);
 }
 
 void UModernDiagramWidget::loadExternalSinkPositionsFromSettings()
