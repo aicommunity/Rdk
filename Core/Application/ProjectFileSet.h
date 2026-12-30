@@ -4,6 +4,7 @@
 // one atomic rename removes the undo journal. Readers take the same directory
 // lock and finish any interrupted rollback before reading even the first XML.
 #include <filesystem>
+#include <cstdint>
 #include <fstream>
 #include <iomanip>
 #include <random>
@@ -18,6 +19,10 @@
 #else
 #include <fcntl.h>
 #include <sys/file.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#include <linux/fs.h>
+#endif
 #include <unistd.h>
 #endif
 
@@ -115,6 +120,22 @@ inline void moveFile(const fs::path& from, const fs::path& to)
 #endif
 }
 
+// A snapshot must never replace a file placed at its destination by another writer.
+inline void publishNew(const fs::path& staged,const fs::path& destination)
+{
+#ifdef _WIN32
+ if(!MoveFileExW(staged.c_str(),destination.c_str(),MOVEFILE_WRITE_THROUGH))
+  throw fs::filesystem_error("Cannot publish new project file",staged,destination,
+                             std::error_code(GetLastError(),std::system_category()));
+#elif defined(__linux__) && defined(SYS_renameat2)
+ if(::syscall(SYS_renameat2,AT_FDCWD,staged.c_str(),AT_FDCWD,destination.c_str(),RENAME_NOREPLACE)!=0)
+  throw fs::filesystem_error("Cannot publish new project file",staged,destination,
+                             std::error_code(errno,std::generic_category()));
+#else
+ throw std::runtime_error("Exclusive project publication unavailable");
+#endif
+}
+
 class FileSet
 {
  struct Entry
@@ -128,6 +149,7 @@ class FileSet
  std::vector<fs::path> folders;
  std::vector<Entry> files;
  std::string token;
+ const bool createOnly;
  bool pending = false;
  bool finished = false;
 
@@ -266,6 +288,26 @@ class FileSet
   syncDirectory(root);
  }
 
+ // Identify the just-published bytes across a rollback or process restart.
+ // FNV-1a is a change detector, not an authenticity check. Empty markers
+ // belong to the original update protocol, which has no such record.
+ static std::string copyMarker(const fs::path& file)
+ {
+  regularOrMissing(file);
+  std::ifstream in(file,std::ios::binary);
+  if(!in) throw std::runtime_error("Cannot check snapshot file");
+  std::uint64_t hash=14695981039346656037ULL;
+  char buffer[32768];
+  do
+  {
+   in.read(buffer,sizeof buffer);
+   for(std::streamsize n=0;n<in.gcount();++n)
+    hash=(hash^static_cast<unsigned char>(buffer[n]))*1099511628211ULL;
+  } while(in);
+  if(in.bad() || !in.eof()) throw std::runtime_error("Cannot read snapshot file");
+  return "copy1 "+std::to_string(fs::file_size(file))+" "+std::to_string(hash);
+ }
+
  void rollback()
  {
   // Only names whose .new has been consumed have been published. Keep
@@ -275,7 +317,12 @@ class FileSet
    if(fs::exists(e.fresh)) continue;
    if(fs::exists(e.absent))
    {
-    if(fs::exists(e.target)) moveFile(e.target,e.fresh);
+    if(fs::exists(e.target))
+    {
+     const auto marker=text(e.absent);
+     // A newer external edit belongs to its writer, even after a crash.
+     if(marker.empty() || marker==copyMarker(e.target)) moveFile(e.target,e.fresh);
+    }
    }
    else
    {
@@ -322,9 +369,16 @@ class FileSet
   finished=false;
  }
 public:
- explicit FileSet(const fs::path& project)
-  : root(fs::canonical(fs::absolute(project).parent_path())), journal(root/".rdk-save.pending"), lock(root)
+ enum class Mode { Update, Create };
+ explicit FileSet(const fs::path& project,Mode mode = Mode::Update)
+  : root(fs::canonical(fs::absolute(project).parent_path())), journal(root/".rdk-save.pending"), lock(root),
+    createOnly(mode == Mode::Create)
  {
+  if(createOnly)
+  {
+   if(!fs::is_empty(root)) throw std::runtime_error("New project needs an empty directory");
+   return;
+  }
   checkOwner(root);
   recover();
  }
@@ -368,6 +422,7 @@ public:
    flush(e.fresh);
    if(fs::exists(e.target))
    {
+    if(createOnly) throw std::runtime_error("New project file already exists");
 #ifdef _WIN32
     if(GetFileAttributesW(e.target.c_str()) & FILE_ATTRIBUTE_READONLY)
      throw std::runtime_error("Read-only project file: "+e.target.string());
@@ -375,13 +430,14 @@ public:
     fs::copy_file(e.target,e.old);
     flush(e.old);
    }
-   else writeText(e.absent,"");
+   else writeText(e.absent,createOnly?copyMarker(e.fresh):"");
    out<<std::quoted(e.target.string())<<'\n';
   }
   const auto plan=folder(root)/"undo";
   writeText(plan,out.str());
   for(const auto& d:folders) {syncDirectory(d);syncDirectory(d.parent_path());}
-  moveFile(plan,journal);
+  if(createOnly) publishNew(plan,journal);
+  else moveFile(plan,journal);
   pending=true;
   try
   {
@@ -390,14 +446,16 @@ public:
    {
     if(same(d.parent_path(),root)) continue;
     writeText(d/"owner",owner());
-    moveFile(d/"owner",d.parent_path()/".rdk-save.owner");
+    if(createOnly) publishNew(d/"owner",d.parent_path()/".rdk-save.owner");
+    else moveFile(d/"owner",d.parent_path()/".rdk-save.owner");
     syncDirectory(d.parent_path());
    }
    // The configuration is staged first and published last.
    for(size_t n=1;n<=files.size();++n)
    {
     const auto& e=files[n%files.size()];
-    moveFile(e.fresh,e.target);
+    if(createOnly) publishNew(e.fresh,e.target);
+    else moveFile(e.fresh,e.target);
     syncDirectory(e.target.parent_path());
     if(published) published(n);
    }

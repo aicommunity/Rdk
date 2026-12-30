@@ -105,6 +105,75 @@ TEST_F(ProjectSave, InterruptedFirstSaveLeavesNoPartialProject)
  EXPECT_EQ(read(dir/"unrelated"),"keep");
 }
 
+TEST_F(ProjectSave, NewCopyRefusesOccupiedDirectoryWithoutAttemptingRecovery)
+{
+ const auto output=dir/"copy";
+ ASSERT_TRUE(fs::create_directory(output));
+ const auto journal=output/".rdk-save.pending";
+ write(journal,"other operation");
+ EXPECT_THROW({FileSet copy(output/"project.ini",FileSet::Mode::Create);},std::exception);
+ EXPECT_EQ(read(journal),"other operation");
+ fs::remove(journal);
+ EXPECT_TRUE(fs::is_empty(output));
+ verify();
+}
+
+TEST_F(ProjectSave, NewCopyPreservesConcurrentFileAndRollsBackPublishedModel)
+{
+ const auto output=dir/"copy";
+ ASSERT_TRUE(fs::create_directory(output));
+ static fs::path stolen;
+ stolen=output/"project.ini";
+ {
+  FileSet copy(stolen,FileSet::Mode::Create);
+  write(copy.stage(stolen),"new configuration");
+  write(copy.stage(output/"Model_00.xml"),"new model");
+  EXPECT_THROW(copy.commit([](size_t n){if(n==1) write(stolen,"late writer");}),std::exception);
+ }
+ EXPECT_EQ(read(stolen),"late writer");
+ fs::remove(stolen);
+ EXPECT_TRUE(fs::is_empty(output));
+ verify();
+}
+
+TEST_F(ProjectSave, RollbackPreservesExternalEditToPublishedFile)
+{
+ const auto output=dir/"copy";
+ ASSERT_TRUE(fs::create_directory(output));
+ static fs::path edited;
+ edited=output/"Model_00.xml";
+ {
+  FileSet copy(output/"project.ini",FileSet::Mode::Create);
+  write(copy.stage(output/"project.ini"),"new configuration");
+  write(copy.stage(edited),"first");
+  EXPECT_THROW(copy.commit([](size_t n){
+   if(n==1) write(edited,"later");
+   if(n==2) throw std::runtime_error("interrupted");
+  }),std::exception);
+ }
+ EXPECT_EQ(read(edited),"later");
+ fs::remove(edited);
+ EXPECT_TRUE(fs::is_empty(output));
+ verify();
+}
+
+TEST_F(ProjectSave, NewCopyPreservesJournalPlacedDuringStaging)
+{
+ const auto output=dir/"copy";
+ ASSERT_TRUE(fs::create_directory(output));
+ const auto journal=output/".rdk-save.pending";
+ {
+  FileSet copy(output/"project.ini",FileSet::Mode::Create);
+  write(copy.stage(output/"project.ini"),"new configuration");
+  write(journal,"late writer");
+  EXPECT_THROW(copy.commit(),std::exception);
+ }
+ EXPECT_EQ(read(journal),"late writer");
+ fs::remove(journal);
+ EXPECT_TRUE(fs::is_empty(output));
+ verify();
+}
+
 TEST_F(ProjectSave, FailureDuringPublication)
 {
  {

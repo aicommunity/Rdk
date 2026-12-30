@@ -2,6 +2,7 @@
 #include "UiDensity.h"
 #include <QTimer>
 #include "UWatchTab.h"
+#include "../../Core/Application/ProjectSettingsOutput.h"
 #include "UWatch.h"
 #include "ui_UWatchTab.h"
 #include "UGuiTelemetry.h"
@@ -1004,6 +1005,13 @@ int UWatchTab::getRowNumber()
 // Сохраняет параметры интерфейса в xml
 void UWatchTab::ASaveParameters(RDK::USerStorageXML &xml)
 {
+    if (RDK::project_files::SettingsOutput::copying())
+    {
+        const auto snapshot = capturePlotDocument();
+        xml.DelNodeInternalContent();
+        NMSDK::Plot::savePlotDocument(xml, snapshot);
+        return;
+    }
     // CurrentNode уже выбран SaveParameters (узел вкладки). Нельзя вызывать
     // DelNodeInternalContent, если SelectNodeForce не удался и мы всё ещё на
     // Interfaces — это сносит всё дерево GUI.

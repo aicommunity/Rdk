@@ -154,6 +154,10 @@ public:
     /// False keeps the session alive so a failed autosave can be retried.
     bool performSessionTeardown();
     bool confirmProjectChange();
+    /// Model, parameters and Watch documents, excluding live samples.
+    bool hasUnsavedModelChanges() const;
+    /// Serialize only an idle, committed editor state without switching projects.
+    bool saveProjectCopy(const QString& path);
     void notifyShellMenusChanged();
 
     QToolBar* primaryToolBar() const;

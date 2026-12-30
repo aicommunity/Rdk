@@ -10,6 +10,8 @@
 
 #include "UApplication.h"
 #include "ProjectFileSet.h"
+#include "ProjectSnapshot.h"
+#include "UEngineControlThread.h"
 #include "ProjectSettingsOutput.h"
 
 #include <algorithm>
@@ -2800,9 +2802,160 @@ bool UApplication::SaveProject(void)
  return success;
 }
 
+// Save the open model as a separate project. The working directory, active
+// configuration and saved/dirty state continue to belong to the original.
 bool UApplication::SaveProjectAs(const std::string &filename)
 {
- return true;
+ if(!ProjectOpenFlag || filename.empty() || ProjectPath.empty() || ProjectFileName.empty()
+    || !EngineControl || !Project || project_files::SettingsOutput::active)
+  return false;
+
+ namespace fs=std::filesystem;
+ const int selected=Core_GetSelectedChannelIndex();
+ struct RestoreChannel
+ {
+  int previous;
+  ~RestoreChannel() {if(Core_GetSelectedChannelIndex()!=previous) Core_SelectChannel(previous);}
+ } restore{selected};
+
+ try
+ {
+  TProjectConfig config=Project->GetConfig();
+  const auto idle=[&]
+  {
+   if(config.NumChannels<=0 || config.NumChannels!=GetNumChannels() ||
+      size_t(config.NumChannels)!=config.ChannelsConfig.size()) return false;
+   for(int i=0;i<config.NumChannels;++i)
+   {
+    auto* thread=EngineControl->GetEngineThread(i);
+    if(!MCore_IsChannelInit(i) || (thread && thread->IsCalcStarted()) ||
+       CheckCalcState(i)!=UEngineControl::csStopped) return false;
+   }
+   return true;
+  };
+  if(!idle()) return false;
+
+  project_files::ProjectSnapshot files(fs::path(ProjectPath)/ProjectFileName,filename);
+  const auto configuration=files.stageConfiguration();
+  auto write=[](const std::string& path,const std::string& bytes)
+  {
+   std::ofstream out;
+   out.exceptions(std::ios::failbit | std::ios::badbit);
+   out.open(path,std::ios::binary);
+   out.write(bytes.data(),static_cast<std::streamsize>(bytes.size()));
+   out.close();
+  };
+  const auto verify=[](const std::string& path,const char* root)
+  {
+   USerStorageXML check;
+   if(!check.LoadFromFile(path,root) || check.GetNodeName()!=root)
+    throw std::runtime_error(std::string("Cannot reopen staged ")+root);
+  };
+  const auto saveXml=[&](const std::string& path,const USerStorageXML& doc,const char* root)
+  {
+   std::string bytes;
+   if(!doc.Save(bytes) || bytes.empty()) throw std::runtime_error("Empty project document");
+   write(path,bytes);
+   verify(path,root);
+  };
+
+  config.InterfaceFileName=files.resolve(config.InterfaceFileName,"Interface.xml");
+  config.DescriptionFileName=files.resolve(config.DescriptionFileName,"README.md");
+  write(files.stage(config.DescriptionFileName),config.ProjectDescription);
+  const auto layout=files.stage(config.InterfaceFileName);
+  // XMLNode copies share nodes. Make a separate tree before selecting any child.
+  USerStorageXML previous, current;
+  std::string xml;
+  InterfaceXml.Save(xml,false);
+  if(!xml.empty() && !previous.Load(xml,"Interfaces")) return false;
+  if(!current.Create("Interfaces")) return false;
+  const auto& controllers=UIVisualControllerStorage::InterfaceUpdaters;
+  const bool hasDesigner=std::any_of(controllers.begin(),controllers.end(),[](auto* ctrl){
+   return ctrl && ctrl->GetName()=="UGEngineControllWidget";
+  });
+  if(hasDesigner)
+  {
+   std::string settingsPath;
+   project_files::SettingsOutput settings([&](const std::string& file)
+   {
+    if(file!=ProjectPath+"settings.qt") throw std::runtime_error("Unexpected controller settings path");
+    if(settingsPath.empty())
+    {
+     settingsPath=files.stage("settings.qt");
+     if(files.hasLocalFile("settings.qt"))
+     {
+      fs::copy_file(file,settingsPath);
+      fs::permissions(settingsPath,fs::perms::owner_write,fs::perm_options::add);
+     }
+     else write(settingsPath,"");
+    }
+    return settingsPath;
+   });
+   settings.snapshot=true;
+   UIVisualControllerStorage::SaveParameters(current);
+   current.SelectRoot();
+   if(settings.failed || !current.GetNumNodes("UGEngineControllWidget")) return false;
+   if(!xml.empty() && previous.SelectNode("UWatchForm") && !current.GetNumNodes("UWatchForm"))
+   {
+    std::string form;
+    if(!previous.SaveFromNode(form,false) || form.empty() ||
+       !current.LoadToNode(form,"UWatchForm",false)) return false;
+   }
+   saveXml(layout,current,"Interfaces");
+  }
+  else if(!xml.empty())
+   saveXml(layout,previous,"Interfaces");
+  else saveXml(layout,current,"Interfaces");
+
+  for(int i=0;i<config.NumChannels;++i)
+  {
+   Core_SelectChannel(i);
+   auto& channel=config.ChannelsConfig[i];
+   const auto suffix=RDK::sntoa(i,2)+".xml";
+   channel.ModelFileName=files.resolve(channel.ModelFileName,"Model_"+suffix);
+   channel.ParametersFileName=files.resolve(channel.ParametersFileName,"Parameters_"+suffix);
+   const auto model=files.stage(channel.ModelFileName);
+   const auto parameters=files.stage(channel.ParametersFileName);
+   if(!SaveModelToFile(i,model) || !SaveParametersToFile(i,parameters)) return false;
+   verify(model,"Save");
+   verify(parameters,"SaveProperties");
+   if(config.ProjectAutoSaveStatesFlag)
+   {
+    channel.StatesFileName=files.resolve(channel.StatesFileName,"States_"+suffix);
+    const auto states=files.stage(channel.StatesFileName);
+    if(!SaveStatesToFile(i,states)) return false;
+    verify(states,"SaveProperties");
+   }
+   channel.UseIndTimeStepFlag=GetEnvironmentLock()->GetUseIndTimeStepFlag();
+   channel.FractionalModelTime=GetEnvironmentLock()->GetTime().GetFractionalModelTime();
+  }
+  Core_SelectChannel(selected);
+
+  UProject copy;
+  USerStorageXML project,history;
+  copy.SetForceNewConfigFilesStructure(true);
+  if(!copy.SetConfig(config) || !project.Create("Project") || !copy.WriteToXml(project)) return false;
+  project.SelectNodeRoot("Project/MultiGeneral");
+  project.WriteInteger("SelectedChannelIndex",selected);
+  saveXml(configuration,project,"Project");
+  const auto log=ProjectPath+"History.xml";
+  if(files.hasLocalFile("History.xml"))
+  {
+   if(!history.LoadFromFile(log,"History")) return false;
+  }
+  else if(!history.Create("History")) return false;
+  if(!FixSavePoint(history)) return false;
+  saveXml(files.stage("History.xml"),history,"History");
+  if(!idle()) return false;
+  files.commit();
+  return true;
+ }
+ catch(const std::exception& e)
+ {
+  // A project may mirror the application log into its own directory.
+  std::fprintf(stderr,"SaveProjectAs: %s\n",e.what());
+  return false;
+ }
 }
 
 /// Закрывает проект
@@ -2853,7 +3006,7 @@ RLOG(RDK_EX_INFO, RDK_SYS_MESSAGE, "sys", std::string("Configuration ") + filena
 /// Клонирует проект в новое расположение
 bool UApplication::CloneProject(const std::string &filename)
 {
- return true;
+ return SaveProjectAs(filename);
 }
 
 /// Переименовывает папку проекта

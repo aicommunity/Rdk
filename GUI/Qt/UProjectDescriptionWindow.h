@@ -18,6 +18,9 @@ public:
     explicit UProjectDescriptionWindow(QWidget *parent = nullptr, RDK::UApplication* app = NULL);
     ~UProjectDescriptionWindow();
 
+    /// Проверка наличия несохраненных изменений
+    bool hasUnsavedChanges() const;
+
     // Метод, вызываемый после загрузки проекта
     virtual void AAfterLoadProject(void);
 
@@ -55,9 +58,6 @@ private slots:
 private:
     /// Загрузить описание проекта из файла
     void loadProjectDescription();
-
-    /// Проверка наличия несохраненных изменений
-    bool hasUnsavedChanges() const;
 
     /// Виджет для отображения Markdown
     UMarkdownViewerWidget* m_markdownViewer;
