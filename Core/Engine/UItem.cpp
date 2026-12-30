@@ -12,6 +12,8 @@ See file license.txt for more information
 #ifndef UAItemCPP
 #define UAItemCPP
 
+#include <algorithm>
+#include <vector>
 #include <string.h>
 #include "UItem.h"
 // Включаем заголовок для доступа к TProjectLoadDiagnostics
@@ -353,7 +355,22 @@ void UItem::BuildLinks(void)
 	if(I->first == indexes.OutputName)
 	{
 	 int c_index(-1);
-	 I->second[i]->ConnectToItem(this,indexes.OutputName,indexes.InputName,c_index);
+	 const auto before = OperationFailureSequence();
+	 auto peer = I->second[i];
+	 const auto peerBefore = peer->OperationFailureSequence();
+	 if(!peer->ConnectToItem(this,indexes.OutputName,indexes.InputName,c_index))
+	 {
+	  // A child may already have propagated its failure to this owner.
+	  if(!HasOperationFailureSince(before))
+	  {
+	   std::string reason = GetName() + "." + indexes.OutputName + " -> " +
+	                        peer->GetName() + "." + indexes.InputName;
+	   if(peer->HasOperationFailureSince(peerBefore))
+	    reason += ": " + peer->LastOperationFailure().Reason;
+	   RecordSubtreeOperationFailure("Build", reason);
+	  }
+	  return;
+	 }
 	}
    }
   }
@@ -463,7 +480,21 @@ bool UItem::Build(void)
  if(IsReady())
   return true;
 
- BuildLinks();
+ // Reconnecting a feedback edge can re-enter this item via ConnectToItem.
+ // The outer invocation owns the build. Finish rebinding the existing ports.
+ {
+  static thread_local std::vector<const UItem*> linking;
+  if(std::find(linking.begin(),linking.end(),this) != linking.end())
+   return true;
+  linking.push_back(this);
+  struct PopItem {
+   ~PopItem() { linking.pop_back(); }
+  } pop;
+  const auto before = OperationFailureSequence();
+  BuildLinks();
+  if(HasOperationFailureSince(before))
+   return false;
+ }
 
  return UConnector::Build();
 }
