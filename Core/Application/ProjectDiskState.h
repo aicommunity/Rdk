@@ -7,10 +7,12 @@
 #include "ProjectFileSet.h"
 #include "ProjectSettingsOutput.h"
 #include "../Engine/ProjectRevision.h"
+#include <algorithm>
 #include <array>
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #ifdef QT_CORE_LIB
 #include <QCryptographicHash>
 #endif
@@ -92,7 +94,7 @@ fs::path channelFile(const UApplication& app,const std::string& name)
  return location(extract_file_path(name).empty()?app.GetProjectPath()+name:name);
 }
 
-Documents references(const UApplication& app,const TProjectConfig& config)
+Documents references(const UApplication& app,const TProjectConfig& config,bool allStates=false)
 {
  Documents docs;
  const auto local=[&](const std::string& name){
@@ -111,7 +113,7 @@ Documents references(const UApplication& app,const TProjectConfig& config)
  {
   include(ch.ModelFileName);
   include(ch.ParametersFileName);
-  if(config.ProjectAutoSaveStatesFlag)include(ch.StatesFileName);
+  if(allStates || config.ProjectAutoSaveStatesFlag)include(ch.StatesFileName);
  }
  return docs;
 }
@@ -134,11 +136,49 @@ void checkAll(FileSet& files,const Documents& docs)
  }
 }
 
+using Names=std::set<std::string>;
+using Payload=std::map<std::string,std::string>;
+void writePrivate(const fs::path& path,const std::string& data);
+
+// Use the same portable name space on all hosts. In particular, COM1.x.json
+// is a device on Windows, and two spellings must never describe one target.
+bool portableNames(const Names& names)
+{
+ Names seen;
+ for(auto name:names)
+ {
+  if(name.size()<=5 || name.size()>255 || name.compare(name.size()-5,5,".json") ||
+     name.find("..")!=std::string::npos || name.find_first_of("._-")==0)return false;
+  for(auto& c:name)
+  {
+   if(c>='A' && c<='Z')c=char(c-'A'+'a');
+   if(!(c>='a' && c<='z') && !(c>='0' && c<='9') && c!='.' && c!='-' && c!='_')return false;
+  }
+  const auto stem=name.substr(0,name.find('.'));
+  if(stem=="con" || stem=="prn" || stem=="aux" || stem=="nul" ||
+     (stem.size()==4 && (stem.substr(0,3)=="com" || stem.substr(0,3)=="lpt") &&
+      stem[3]>='0' && stem[3]<='9') || !seen.insert(name).second)return false;
+ }
+ return true;
+}
+
+void checkNames(const UApplication& app,const TProjectConfig& config,const fs::path& dir,const Names& names)
+{
+ if(names.empty())return;
+ const auto reserved=references(app,config,true);
+ for(const auto& name:names)
+ {
+  const auto path=dir/name;
+  if(reserved.count(path) || (fs::exists(path) && fs::hard_link_count(path)!=1))throw Conflict();
+ }
+}
+
 struct Review
 {
  const SaveReview& verify;
  bool copy;
  bool called=false;
+ const Payload* extra=nullptr;
  void check(const TProjectConfig& config,const std::vector<fs::path>& paths)
  {
   bool accepted=false;
@@ -153,6 +193,7 @@ struct Version
 {
  fs::path file;
  Documents documents;
+ Names registered;
  const char* status="failed";
  bool writing=false;
  Review* review=nullptr;
@@ -189,6 +230,7 @@ void beginProject(const UApplication& app,Documents current)
  auto& version=Applications::get(app);
  version.file=projectFile(app);
  version.documents=std::move(current);
+ version.registered.clear();
  version.status="failed";
 }
 
@@ -268,12 +310,22 @@ bool update(UApplication& app,Prepare prepare, bool* unchanged=nullptr,const TPr
   if(!prepare(files))return false;
   if(opening!=ProjectRevision::opening())throw Conflict();
   checkOpening(app,files);
+  const auto& config=full?*full:app.GetProjectConfig();
+  const auto dir=version.file.parent_path();
+  checkNames(app,config,dir,version.registered);
+  if(version.review && version.review->extra)
+  {
+   const auto& payload=*version.review->extra;
+   if(payload.size()!=version.registered.size())throw Conflict();
+   for(const auto& name:version.registered)
+    writePrivate(files.stage(dir/name),payload.at(name));
+  }
   const auto targets=files.targets();
   if(!targets.empty() && (!unchanged || !*unchanged))
   {
    const bool configuration=targets.front()==version.file;
-   const auto& config=full?*full:app.GetProjectConfig();
    Documents next=configuration?references(app,config):version.documents;
+   for(const auto& name:version.registered)next.try_emplace(dir/name);
    for(const auto& path:targets)next.try_emplace(path);
    for(auto& d:next)
    {
@@ -322,12 +374,13 @@ bool update(UApplication& app,Prepare prepare, bool* unchanged=nullptr,const TPr
 
 // Keep the virtual SaveProject/SaveProjectAs entry points and SDK layout.
 // The request belongs only to this application and only to this call.
-bool checkedWrite(UApplication& app,const std::string* destination,const SaveReview& verify)
+bool checkedWrite(UApplication& app,const std::string* destination,const SaveReview& verify,
+                  const Payload* extra=nullptr)
 {
  auto& v=Applications::get(app);
  if(!verify || v.review || v.writing || !app.GetProjectOpenFlag())return false;
  v.status="failed";
- Review request{verify,destination!=nullptr};
+ Review request{verify,destination!=nullptr,false,extra};
  struct Reset
  {
   Version& v;
@@ -353,6 +406,56 @@ void writePrivate(const fs::path& path,const std::string& data)
  out.close();
 }
 } // namespace
+
+bool trackDocuments(UApplication& app,const std::vector<std::string>& names)
+{
+ auto& v=Applications::get(app);
+ Names registered;
+ Documents docs;
+ // A read-only update takes the usual locks and recovers pending journals.
+ // Install the extended baseline only if the entire batch was accepted.
+ if(!update(app,[&](FileSet& files){
+  if(names.empty() || Names(names.begin(),names.end()).size()!=names.size())return false;
+  registered=v.registered;
+  registered.insert(names.begin(),names.end());
+  if(!portableNames(registered))return false;
+  const auto dir=v.file.parent_path();
+  checkNames(app,app.GetProjectConfig(),dir,registered);
+  docs=v.documents;
+  for(const auto& name:names)
+  {
+   if(v.registered.count(name))continue;
+   const auto path=dir/name;
+   if(!docs.emplace(path,fingerprint(path)).second)throw Conflict();
+  }
+  checkAll(files,docs);
+  return true;
+ }))return false;
+ v.registered.swap(registered);
+ v.documents.swap(docs);
+ return true;
+}
+
+bool saveWithDocuments(UApplication& app,const std::map<std::string,std::string>& bytes)
+{
+ auto& v=Applications::get(app);
+ if(v.writing || v.review)return false;
+ v.status="failed";
+ if(bytes.empty() || bytes.size()!=v.registered.size())return false;
+ for(const auto& item:bytes)if(!v.registered.count(item.first))return false;
+ // Saving calls back into components and editors. Keep the requested bytes
+ // independent of their buffers and reject a switch to another opening.
+ const auto payload=bytes;
+ const auto opening=ProjectRevision::opening();
+ // FileSet verifies the exact bytes before and after this review. Check
+ // that every requested attachment was included in the original save.
+ return checkedWrite(app,nullptr,[&](const TProjectConfig&,const std::vector<fs::path>& paths){
+  if(opening!=ProjectRevision::opening())return false;
+  for(const auto& item:payload)
+   if(std::find(paths.begin(),paths.end(),v.file.parent_path()/item.first)==paths.end())return false;
+  return true;
+ },&payload);
+}
 
 bool saveVerified(UApplication& app,const SaveReview& review)
 {
