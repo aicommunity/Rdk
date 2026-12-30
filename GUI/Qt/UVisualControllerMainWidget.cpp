@@ -1,3 +1,4 @@
+#include "../../Core/Application/ProjectSettingsOutput.h"
 #include "UiDensity.h"
 #include "WindowWorkArea.h"
 #include "UVisualControllerMainWidget.h"
@@ -376,7 +377,10 @@ void UVisualControllerMainWidget::SaveParameters(RDK::USerStorageXML &xml)
     {
         xml.SelectRoot();
         if(!xml.SelectNodeForce(CalcFullName()))
+        {
+            RDK::project_files::SettingsOutput::fail();
             return;
+        }
         ASaveParameters(xml);
         SaveFormPosition(xml);
         xml.WriteInteger("UpdateInterval",UpdateInterval);
@@ -386,10 +390,12 @@ void UVisualControllerMainWidget::SaveParameters(RDK::USerStorageXML &xml)
     }
     catch (RDK::UException &exception)
     {
+        RDK::project_files::SettingsOutput::fail();
         RDK::Logging::SystemLog(exception.GetType(), (std::string("Core-SaveParameters Exception: (Name=")+std::string(accessibleName().toLocal8Bit().constData())+std::string(") ")+exception.what()).c_str());
     }
     catch (std::exception &exception)
     {
+        RDK::project_files::SettingsOutput::fail();
         RDK::Logging::SystemLog(RDK_EX_ERROR, (std::string("Core-SaveParameters Exception: (Name=")+std::string(accessibleName().toLocal8Bit().constData())+std::string(") ")+exception.what()).c_str());
     }
 }
@@ -404,7 +410,7 @@ void UVisualControllerMainWidget::SaveFormPosition(RDK::USerStorageXML &xml)
     xml.SelectNodeForce("FormPosition");
 
     xml.WriteBool("Visible",isVisible());
-    if(application && isWindow() && accessibleName()!="UGEngineControllWidget") {
+    if(!RDK::project_files::SettingsOutput::copying() && application && isWindow() && accessibleName()!="UGEngineControllWidget") {
         const auto key=NMSDK::Gui::projectUiKey(QString::fromLocal8Bit(application->GetProjectPath().c_str()));
         NMSDK::Gui::preferences().setValue(key+"Windows/"+QString::fromLocal8Bit(CalcFullName().c_str()),saveGeometry());
     }

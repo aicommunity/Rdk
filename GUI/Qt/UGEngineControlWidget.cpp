@@ -432,7 +432,7 @@ UGEngineControlWidget::UGEngineControlWidget(QWidget *parent, RDK::UApplication 
     hint(ui->actionCreateConfig,tr("Создать проект в мастере / Create a project using the wizard"));
     hint(ui->actionCreateSimple,tr("Создать пустую модель / Create an empty model"));
     hint(ui->actionSaveConfig,tr("Сохранить модель и параметры проекта / Save model and project settings"));
-    hint(ui->actionCopyConfig,tr("Сохранить проект и создать копию / Save the project and create a copy"));
+    hint(ui->actionCopyConfig,tr("Создать копию текущей модели без сохранения исходного проекта / Copy the current model without saving the original"));
     hint(ui->actionWatchWindow,tr("Выбрать канал и наблюдаемые свойства / Choose channel and properties to plot"));
     connect(ui->actionCreateConfig, SIGNAL(triggered(bool)), this, SLOT(actionCreateConfig()));
     connect(ui->actionCreateSimple, SIGNAL(triggered(bool)), this, SLOT(actionCreateSimple()));
@@ -1330,11 +1330,16 @@ bool UGEngineControlWidget::saveCurrentProject()
     return false;
 }
 
+bool UGEngineControlWidget::hasUnsavedModelChanges() const
+{
+    if(!application || !application->GetProjectOpenFlag())return false;
+    const auto saved=property("savedProjectSignature").toByteArray();
+    return saved.isEmpty() || saved!=projectSignature();
+}
+
 bool UGEngineControlWidget::confirmProjectChange()
 {
-    if(!application || !application->GetProjectOpenFlag())return true;
-    const auto saved=property("savedProjectSignature").toByteArray();
-    if(!saved.isEmpty() && saved==projectSignature())return true;
+    if(!hasUnsavedModelChanges())return true;
     if(application->GetProjectConfig().ProjectAutoSaveFlag)
         return saveCurrentProject();
     const auto answer=QMessageBox::question(this,tr("Unsaved changes"),
@@ -1454,6 +1459,38 @@ void UGEngineControlWidget::actionCloseConfig()
  }
 }
 
+static bool singleThreadCalculationRunning(RDK::UApplication* application);
+
+bool UGEngineControlWidget::saveProjectCopy(const QString& destination)
+{
+    if(!application || !application->GetProjectOpenFlag() || m_stepsRequested ||
+       singleThreadCalculationRunning(application) || QApplication::activeModalWidget() ||
+       (createConfigurationWizardWidget && createConfigurationWizardWidget->isVisible()) ||
+       (projectDescriptionWindow && projectDescriptionWindow->hasUnsavedChanges()))return false;
+    const auto path=destination.toLocal8Bit();
+    return QString::fromLocal8Bit(path)==destination && application->SaveProjectAs(path.constData());
+}
+
+static bool copyCurrentProject(UGEngineControlWidget* widget,const QString& destination)
+{
+    if(widget->saveProjectCopy(destination))return true;
+    QMessageBox::critical(widget,QObject::tr("Copy project"),
+        QObject::tr("Could not create %1. Stop calculation, finish editing and select a separate, empty, writable directory.").arg(destination));
+    return false;
+}
+
+static bool switchToProjectCopy(UGEngineControlWidget* widget,RDK::UApplication* app,
+                                const QString& file,bool automatic)
+{
+    const bool autosave=app->GetProjectConfig().ProjectAutoSaveFlag;
+    if(automatic && !autosave)return true; // openProjectFromGui checks unsaved edits.
+    auto text=QObject::tr("Copy created in %1. Open it now?").arg(QDir::toNativeSeparators(file));
+    if(autosave)
+        text+=QObject::tr("\nOpening the copy will also save the original because autosave is enabled.");
+    return QMessageBox::question(widget,QObject::tr("Copy project"),text,
+                                 QMessageBox::Yes|QMessageBox::No,QMessageBox::No)==QMessageBox::Yes;
+}
+
 void UGEngineControlWidget::actionCopyConfig()
 {
  try
@@ -1472,13 +1509,8 @@ void UGEngineControlWidget::actionCopyConfig()
 
  QString res_path=QFileDialog::getExistingDirectory(this, tr("Select an empty directory for the copy"), default_path, QFileDialog::ShowDirsOnly);
  if(res_path.isEmpty())return;
- res_path+="/";
- if(!application->CopyProject(res_path.toLocal8Bit().constData()))
- {
-  QMessageBox::critical(this,tr("Copy project"),tr("Cannot save the project or create a copy in %1. Choose a different, empty, writable directory.").arg(res_path));
-  return;
- }
- setProperty("savedProjectSignature",projectSignature());
+ const auto file=QDir(res_path).filePath(QString::fromLocal8Bit(application->GetProjectFileName().c_str()));
+ if(!copyCurrentProject(this,file))return;
 
  // Убеждаемся, что виджет видим и активен перед показом диалога (важно для Windows)
  if (!isVisible() || !isActiveWindow()) {
@@ -1486,12 +1518,7 @@ void UGEngineControlWidget::actionCopyConfig()
      activateWindow();
  }
 
- QMessageBox::StandardButton reply = QMessageBox::question(this, "Info", "Current configuration has been copied to selected destination. Switch to new destination? If you select NO we continue work with previous configuration.", QMessageBox::Yes|QMessageBox::No);
- if(reply == QMessageBox::Yes)
- {
-  const QString file=QString::fromLocal8Bit(application->GetProjectFileName().c_str());
-  openProjectFromGui(QDir(res_path).filePath(file));
- }
+ if(switchToProjectCopy(this,application,file,false))openProjectFromGui(file);
 
  }
  catch(RDK::UException& e)
@@ -1541,13 +1568,9 @@ void UGEngineControlWidget::actionAutoCopyConfig()
     std::string date_time_str=RDK::get_text_time(curr_time, '.', '_');
     config_path+=std::string(" ")+date_time_str+"/";
 
-    if(!application->CopyProject(config_path))
-    {
-        QMessageBox::critical(this,tr("Copy project"),tr("Cannot save the project or create a copy."));
-        return;
-    }
-    setProperty("savedProjectSignature",projectSignature());
-    openProjectFromGui(QString::fromLocal8Bit((config_path+application->GetProjectFileName()).c_str()));
+    const auto file=QString::fromLocal8Bit((config_path+application->GetProjectFileName()).c_str());
+    if(!copyCurrentProject(this,file))return;
+    if(switchToProjectCopy(this,application,file,true))openProjectFromGui(file);
   }
   catch(RDK::UException& e)
   {
@@ -2465,29 +2488,28 @@ void UGEngineControlWidget::writeSettings()
                        QSettings::IniFormat);
     projectSettings.beginGroup(accessibleName());
 
-    auto user=NMSDK::Gui::preferences();
-    user.setValue("Ui/v1/Windows/Designer/geometry",saveGeometry());
-    user.setValue("Ui/v1/Windows/Designer/state",saveState());
-    if(!application->GetProjectOpenFlag())return;
-    user.beginGroup(NMSDK::Gui::projectUiKey(projectSettings.projectFile));
-    if(watchWindow)user.setValue("WatchGeometry",watchWindow->saveGeometry());
+    if(!RDK::project_files::SettingsOutput::copying())
+    {
+        auto user=NMSDK::Gui::preferences();
+        user.setValue("Ui/v1/Windows/Designer/geometry",saveGeometry());
+        user.setValue("Ui/v1/Windows/Designer/state",saveState());
+        if(!application->GetProjectOpenFlag())return;
+        user.beginGroup(NMSDK::Gui::projectUiKey(projectSettings.projectFile));
+        if(watchWindow)user.setValue("WatchGeometry",watchWindow->saveGeometry());
+        if(imagesWindow)
+        {
+            user.setValue("ImagesGeometry", imagesWindow->saveGeometry());
+            user.setValue("ImagesState", imagesWindow->saveState());
+        }
+        writeComponentGuiSettings(user);
+        if(propertyChanger)propertyChanger->ASaveParameters();
+    }
     projectSettings.setValue("EnableComponentSpecialFormsQt", m_componentSpecialFormsEnabled);
     projectSettings.setValue("EnableComponentSpecialFormsQt.MotionControl", m_componentSpecialFormsMotionControlEnabled);
     projectSettings.setValue("EnableComponentSpecialFormsQt.PulseLib", m_componentSpecialFormsPulseLibEnabled);
     projectSettings.setValue("EnableComponentSpecialFormsQt.BasicLib", m_componentSpecialFormsBasicLibEnabled);
     projectSettings.setValue("EnableComponentSpecialFormsQt.CvBasicLib", m_componentSpecialFormsCvBasicLibEnabled);
     projectSettings.setValue("EnableComponentSpecialFormsQt.HardwareLib", m_componentSpecialFormsHardwareLibEnabled);
-
-    if(imagesWindow)
-    {
-      user.setValue("ImagesGeometry", imagesWindow->saveGeometry());
-      user.setValue("ImagesState",    imagesWindow->saveState());
-    }
-
-    writeComponentGuiSettings(user);
-
-    if(propertyChanger)
-        propertyChanger->ASaveParameters();
 
     projectSettings.endGroup();
 }
