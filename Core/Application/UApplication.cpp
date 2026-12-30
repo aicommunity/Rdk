@@ -11,6 +11,7 @@
 #include "UApplication.h"
 #include "ProjectFileSet.h"
 #include "ProjectSnapshot.h"
+#include "../Engine/ProjectRevision.h"
 #include "UEngineControlThread.h"
 #include "ProjectSettingsOutput.h"
 
@@ -481,6 +482,7 @@ bool UApplication::SetProjectOpenFlag(bool value)
   return true;
 
  ProjectOpenFlag=value;
+ ProjectRevision::newOpening();
  if(!ProjectOpenFlag)
   MirrorLogsToWorkDirFlag=true;
  CalcAppCaption();
@@ -1195,8 +1197,10 @@ bool UApplication::SetProjectConfig(const TProjectConfig& value)
 {
  if(!Project)
   return false;
+ const bool different=Project->GetConfig()!=value;
  if(!Project->SetConfig(value))
   return false;
+ if(different) ProjectRevision::changed();
  MirrorLogsToWorkDirFlag=value.EventsLogFlag;
  UpdateLoggers();
  return true;
@@ -3168,14 +3172,10 @@ int UApplication::GetNumChannels(void) const
 
 bool UApplication::SetNumChannels(int num)
 {
- int old_num=GetNumChannels();
- if(!EngineControl->SetNumChannels(num))
-  return false;
-
- if(!ServerControl->SetNumChannels(old_num))
-  return false;
-
- Project->SetNumChannels(num);
+ const int old_num=GetNumChannels();
+ if(num<=0 || !EngineControl->SetNumChannels(num)) return false;
+ if(num!=old_num) ProjectRevision::changed();
+ if(!Project->SetNumChannels(num) || !ServerControl->SetNumChannels(num)) return false;
 
  for(int i=old_num;i<num;i++)
  {
@@ -3186,159 +3186,243 @@ bool UApplication::SetNumChannels(int num)
  return true;
 }
 
+namespace {
+// Reserve the whole triple, including outputs that will only be written on
+// the next save. A channel can move without renaming any of its files.
+void chooseChannelFiles(TProjectConfig& config,int index,const std::string& directory,
+                        const std::string& project)
+{
+ namespace fs=std::filesystem;
+ std::set<std::string> used;
+ const auto reserve=[&](const std::string& path){
+  if(!path.empty()) used.insert(ToLowerCopy(fs::path(path).filename().string()));
+ };
+ reserve(project);
+ reserve(config.InterfaceFileName);
+ reserve(config.DescriptionFileName);
+ for(int i=0;i<config.NumChannels;++i)
+ {
+  if(i==index) continue;
+  const auto& ch=config.ChannelsConfig[i];
+  reserve(ch.ModelFileName);
+  reserve(ch.ParametersFileName);
+  reserve(ch.StatesFileName);
+  // A previously appended, unnamed channel may move during insertion.
+  if(ch.ModelFileName.empty() || ch.ParametersFileName.empty() || ch.StatesFileName.empty())
+   for(const auto& suffix:{sntoa(i,2),sntoa(i)})
+    for(const auto* stem:{"model_","parameters_","states_"}) used.insert(stem+suffix+".xml");
+ }
+ const auto available=[&](const std::string& name){
+  return !used.count(ToLowerCopy(name)) && (directory.empty() ||
+      fs::symlink_status(fs::path(directory)/name).type()==fs::file_type::not_found);
+ };
+ auto& ch=config.ChannelsConfig[index];
+ for(int n=config.NumChannels-1;n<std::numeric_limits<int>::max();++n)
+ {
+  const auto suffix=sntoa(n,2)+".xml";
+  ch.ModelFileName="Model_"+suffix;
+  ch.ParametersFileName="Parameters_"+suffix;
+  ch.StatesFileName="States_"+suffix;
+  if(available(ch.ModelFileName) && available(ch.ParametersFileName) && available(ch.StatesFileName))return;
+ }
+ throw std::runtime_error("No unused channel filenames");
+}
+}
+
 bool UApplication::InsertChannel(int index)
 {
- if(!EngineControl->InsertChannel(index))
+ const int count=GetNumChannels();
+ if(index<0 || index>count || count==std::numeric_limits<int>::max() || Project->GetNumChannels()!=count)
   return false;
-
- if(!ServerControl->InsertChannel(index))
-  return false;
-
- Project->InsertChannel(index);
-
- if(!MCore_IsChannelInit(index))
-  MCore_ChannelInit(index,0,(void*)ExceptionHandler);
- return true;
+ const int selected=Core_GetSelectedChannelIndex();
+ const bool modified=Project->IsModified();
+ const auto before=GetProjectConfig();
+ bool serverAdded=false;
+ try
+ {
+  auto config=before;
+  if(!config.InsertChannel(index)) return false;
+  chooseChannelFiles(config,index,ProjectPath,ProjectFileName);
+  if(!EngineControl->InsertChannel(index)) return false;
+  ProjectRevision::changed();
+  if(Project->SetConfig(config) && (serverAdded=ServerControl->InsertChannel(index)) &&
+     (MCore_IsChannelInit(index) || MCore_ChannelInit(index,0,(void*)ExceptionHandler)==RDK_SUCCESS))
+   return true;
+ }
+ catch(const std::exception& e)
+ {
+  RLOG(RDK_EX_ERROR,RDK_SYS_MESSAGE,"sys",std::string("InsertChannel: ")+e.what());
+ }
+ catch(...) {}
+ if(GetNumChannels()==count+1 && EngineControl->DeleteChannel(index))
+ {
+  Project->SetConfig(before);
+  if(!modified) Project->ResetModified();
+  if(serverAdded) ServerControl->DeleteChannel(index);
+  Core_SelectChannel(selected);
+ }
+ return false;
 }
 
 bool UApplication::DeleteChannel(int index)
 {
-if (index == 0)
-    return false;
-
- if(!EngineControl->DeleteChannel(index))
-  return false;
-
- if(!ServerControl->DeleteChannel(index))
-  return false;
-
- Project->DeleteChannel(index);
-
- return true;
+ if(index<=0 || index>=GetNumChannels() || Project->GetNumChannels()!=GetNumChannels()
+    || !EngineControl->DeleteChannel(index)) return false;
+ ProjectRevision::changed();
+ return Project->DeleteChannel(index) && ServerControl->DeleteChannel(index);
 }
 
-/// Клонирует канал source_id в cloned_id
+/// Клонирует сохранённую модель в новый канал, не меняя файлы источника.
 bool UApplication::CloneChannel(int source_id, int cloned_id)
 {
- if(source_id<0 || cloned_id <0)
+ namespace fs=std::filesystem;
+ const int count=GetNumChannels();
+ if(!GetProjectOpenFlag() || source_id<0 || source_id>=count || cloned_id<=0 ||
+    source_id==cloned_id || cloned_id>count || count==std::numeric_limits<int>::max() ||
+    Project->GetNumChannels()!=count || GetProjectConfig().ChannelsConfig.size()!=size_t(count))
   return false;
-
- if(cloned_id>=Core_GetNumChannels())
+ const auto before=GetProjectConfig();
+ const bool append=cloned_id==count;
+ if(!append)
  {
-  if(!SetNumChannels(cloned_id+1))
+  // InsertChannel checks the workers for the usual append path.
+  for(int i=0;i<count;++i)
+  {
+   const auto* worker=EngineControl->GetEngineThread(i);
+   if(!worker || worker->IsCalcStarted() || !worker->WaitForCalculationComplete(0) ||
+      CheckCalcState(i)!=UEngineControl::csStopped) return false;
+  }
+  // The legacy BCB form appends a blank slot before calling CloneChannel.
+  const auto& slot=before.ChannelsConfig[cloned_id];
+  if(cloned_id!=count-1 || slot.PredefinedStructure || MModel_Check(cloned_id) ||
+     !slot.ModelFileName.empty() || !slot.ParametersFileName.empty() || !slot.StatesFileName.empty())
    return false;
  }
-
+ const bool modified=Project->IsModified();
+ const int selected=Core_GetSelectedChannelIndex();
+ bool added=false,initializing=false;
  try
  {
-  RDK::TProjectConfig config=GetProjectConfig();
-  config.ChannelsConfig[cloned_id]=config.ChannelsConfig[source_id];
-
-  TProjectChannelConfig &source_channel=config.ChannelsConfig[source_id];
-  TProjectChannelConfig &cloned_channel=config.ChannelsConfig[cloned_id];
-
-  // Меняем номера индексов в именах файлов модели, параметров и состояний
-  if(cloned_id>0)
-   cloned_channel.ModelFileName=std::string("model_")+sntoa(cloned_id+1)+".xml";
-  else
-   cloned_channel.ModelFileName=std::string("model")+".xml";
-
-  if(cloned_id>0)
-   cloned_channel.ParametersFileName=std::string("parameters_")+sntoa(cloned_id+1)+".xml";
-  else
-   cloned_channel.ParametersFileName=std::string("parameters")+".xml";
-
-  if(cloned_id>0)
-   cloned_channel.StatesFileName=std::string("states_")+sntoa(cloned_id+1)+".xml";
-  else
-   cloned_channel.StatesFileName=std::string("states")+".xml";
-
-  int selected_engine=Core_GetSelectedChannelIndex();
-  Core_SelectChannel(cloned_id);
-
-  if(!Core_IsChannelInit())
-   Core_ChannelInit(cloned_channel.PredefinedStructure,reinterpret_cast<void*>(ExceptionHandler));
-  else
-   Env_SetPredefinedStructure(cloned_channel.PredefinedStructure);
-
-   GetEnvironmentLock()->SetUseIndTimeStepFlag(cloned_channel.UseIndTimeStepFlag);
-   Model_SetDefaultTimeStep(cloned_channel.DefaultTimeStep);
-   Log_SetDebugMode(config.DebugMode);
-   Log_SetDebugSysEventsMask(config.DebugSysEventsMask);
-   Log_SetDebuggerMessageFlag(config.DebuggerMessageFlag);
-   Env_SetCurrentDataDir(ProjectPath.c_str());
-   Env_CreateStructure();
-   Env_Init();
-
- if(cloned_channel.PredefinedStructure == 0 && !cloned_channel.ModelFileName.empty())
- {
-  if(extract_file_path(cloned_channel.ModelFileName).empty())
-  {
-   RdkCopyFile(ProjectPath+source_channel.ModelFileName, ProjectPath+cloned_channel.ModelFileName);
-   LoadModelFromFile(cloned_id, ProjectPath+cloned_channel.ModelFileName);
-  }
-  else
-  {
-   RdkCopyFile(source_channel.ModelFileName, ProjectPath+cloned_channel.ModelFileName);
-   LoadModelFromFile(cloned_id, cloned_channel.ModelFileName);
-  }
- }
-
- if(!cloned_channel.ParametersFileName.empty())
- {
-  if(extract_file_path(cloned_channel.ParametersFileName).empty())
-  {
-   RdkCopyFile(ProjectPath+source_channel.ParametersFileName, ProjectPath+cloned_channel.ParametersFileName);
-   LoadParametersFromFile(cloned_id, ProjectPath+cloned_channel.ParametersFileName);
-  }
-  else
-  {
-   RdkCopyFile(source_channel.ParametersFileName, ProjectPath+cloned_channel.ParametersFileName);
-   LoadParametersFromFile(cloned_id, cloned_channel.ParametersFileName);
-  }
- }
-
- if(config.ProjectAutoSaveStatesFlag)
- {
-  if(!cloned_channel.StatesFileName.empty())
-  {
-   if(extract_file_path(cloned_channel.StatesFileName).empty())
+  const fs::path root(ProjectPath);
+  project_files::FileSet files(root/ProjectFileName);
+  const auto& source=before.ChannelsConfig[source_id];
+  const auto read=[&](const std::string& name,bool required){
+   std::string data;
+   if(!name.empty())
    {
-	RdkCopyFile(ProjectPath+source_channel.StatesFileName, ProjectPath+cloned_channel.StatesFileName);
-	LoadStatesFromFile(cloned_id, ProjectPath+cloned_channel.StatesFileName);
+    // Match OpenProject's resolution of legacy paths with a directory.
+    const auto path=extract_file_path(name).empty()?root/name:fs::path(name);
+    if(fs::symlink_status(path).type()!=fs::file_type::not_found)
+    {
+     files.includeFile(path);
+     if(!fs::is_regular_file(path) || !LoadFile(path.string(),data) || data.empty())
+      throw std::runtime_error("Cannot read channel file "+name);
+     return data;
+    }
    }
-   else
+   if(required) throw std::runtime_error("Missing channel model "+name);
+   return data;
+  };
+  const auto model=source.PredefinedStructure==0 ? read(source.ModelFileName,true) : std::string();
+  const auto parameters=read(source.ParametersFileName,false);
+  auto states=before.ProjectAutoSaveStatesFlag ? read(source.StatesFileName,false) : std::string();
+
+  if(append && !(added=InsertChannel(cloned_id))) return false;
+  auto config=GetProjectConfig();
+  auto& channel=config.ChannelsConfig[cloned_id];
+  if(!append) chooseChannelFiles(config,cloned_id,ProjectPath,ProjectFileName);
+  const auto names=channel;
+  channel=source;
+  channel.ModelFileName=names.ModelFileName;
+  channel.ParametersFileName=names.ParametersFileName;
+  channel.StatesFileName=names.StatesFileName;
+
+  // Stage and verify the bytes before initializing the new engine. Missing
+  // optional files get reserved names for the next save, not empty XML.
+  std::vector<std::pair<fs::path,fs::path>> outputs;
+  const auto stage=[&](const std::string& name,const std::string& data){
+   if(data.empty()) return;
+   const auto target=root/name;
+   const auto staged=files.stage(target);
+   if(!SaveFileSafe(staged,data,"clone.tmp"))
+    throw std::runtime_error("Cannot stage channel file "+name);
+   outputs.emplace_back(staged,target);
+  };
+  stage(channel.ModelFileName,model);
+  stage(channel.ParametersFileName,parameters);
+  stage(channel.StatesFileName,states);
+
+  initializing=true;
+  const int i=cloned_id;
+  if((MCore_IsChannelInit(i) ? MEnv_SetPredefinedStructure(i,channel.PredefinedStructure) :
+      MCore_ChannelInit(i,channel.PredefinedStructure,(void*)ExceptionHandler))!=RDK_SUCCESS ||
+     Core_SelectChannel(i)!=RDK_SUCCESS ||
+     !EngineControl->SetCalculationTimeSource(i,config.CalcSourceTimeMode) ||
+     !EngineControl->SetMinInterstepsInterval(i,channel.MinInterstepsInterval))
+   throw std::runtime_error("Cannot initialize new channel");
+  MLog_SetDebugMode(i,config.DebugMode);
+  MLog_SetDebugSysEventsMask(i,config.DebugSysEventsMask);
+  MLog_SetDebuggerMessageFlag(i,config.DebuggerMessageFlag);
+  {
+   const auto environment=GetEnvironmentLock(i);
+   if(!environment || !environment->SetUseIndTimeStepFlag(channel.UseIndTimeStepFlag))
+    throw std::runtime_error("Cannot configure the channel environment");
+  }
+  if(MModel_SetDefaultTimeStep(i,channel.DefaultTimeStep)!=RDK_SUCCESS ||
+     MEnv_SetCurrentDataDir(i,ProjectPath.c_str())!=RDK_SUCCESS ||
+     MEnv_CreateStructure(i)!=RDK_SUCCESS || MEnv_Init(i)!=RDK_SUCCESS ||
+     (!model.empty() && !LoadModelFromFile(i,outputs.front().first.string())) || !MModel_Check(i) ||
+     (!parameters.empty() && MModel_LoadComponentParameters(i,"",parameters.c_str())!=RDK_SUCCESS) ||
+     (!states.empty() && MModel_LoadComponentState(i,"",states.data())!=RDK_SUCCESS))
+   throw std::runtime_error("Cannot load channel model, parameters or states");
+  if((!channel.UseIndTimeStepFlag && MModel_SetGlobalTimeStep(i,"",channel.GlobalTimeStep)!=RDK_SUCCESS) ||
+     (channel.InitAfterLoad && MEnv_ModelInit(i,nullptr)!=RDK_SUCCESS) ||
+     (channel.ResetAfterLoad && MEnv_Reset(i,nullptr)!=RDK_SUCCESS))
+   throw std::runtime_error("Cannot initialize cloned model");
+  EngineControl->SetCalculateMode(i,channel.CalculationMode);
+  {
+   const auto environment=GetEnvironmentLock(i);
+   if(!environment || !environment->SetMaxCalcTime(channel.MaxCalculationModelTime))
+    throw std::runtime_error("Cannot set the channel time limit");
+   environment->GetTime().SetFractionalModelTime(channel.FractionalModelTime);
+  }
+  if(!SetProjectConfig(config) || Core_SelectChannel(selected)!=RDK_SUCCESS)
+   throw std::runtime_error("Cannot activate cloned channel configuration");
+
+  // FileSet owns all staging paths. Publish exclusively even if a different
+  // application created a target since the initial filename check.
+  size_t published=0;
+  try
+  {
+   for(const auto& item:outputs)
    {
-	RdkCopyFile(source_channel.StatesFileName, ProjectPath+cloned_channel.StatesFileName);
-	LoadStatesFromFile(cloned_id, cloned_channel.StatesFileName);
+    project_files::publishNew(item.first,item.second);
+    ++published;
    }
   }
+  catch(...)
+  {
+   std::error_code ec;
+   while(published) fs::remove(outputs[--published].second,ec);
+   throw;
+  }
+  return true;
  }
-
- if(Model_Check())
+ catch(const std::exception& e)
  {
-  if(!cloned_channel.UseIndTimeStepFlag)
-   Model_SetGlobalTimeStep("",cloned_channel.GlobalTimeStep);
-  if(cloned_channel.InitAfterLoad)
-   MEnv_Init(cloned_id);
-  if(cloned_channel.ResetAfterLoad)
-   MEnv_Reset(cloned_id,0);
+  RLOG(RDK_EX_ERROR,RDK_SYS_MESSAGE,"sys",std::string("CloneChannel: ")+e.what());
  }
- EngineControl->SetCalculateMode(cloned_id, cloned_channel.CalculationMode);
+ catch(...) {RLOG(RDK_EX_ERROR,RDK_SYS_MESSAGE,"sys","CloneChannel failed");}
 
- Core_SelectChannel(selected_engine);
- SetProjectConfig(config);
-}
-catch(RDK::UException &exception)
-{
-RLOG(exception.GetType(), RDK_SYS_MESSAGE, "sys", std::string("Core-OpenCloneChannel Exception: (Name=") + Name + std::string(") ") + exception.what());
-}
-catch(...)
-{
- throw;
-}
-
- return true;
+ if(added) DeleteChannel(cloned_id);
+ else if(initializing) MCore_ChannelInit(cloned_id,0,(void*)ExceptionHandler);
+ if(GetNumChannels()==count && (added || initializing))
+ {
+  Project->SetConfig(before);
+  if(!modified) Project->ResetModified();
+ }
+ Core_SelectChannel(selected);
+ return false;
 }
 
 

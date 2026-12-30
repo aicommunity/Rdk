@@ -65,6 +65,12 @@ UEngineControlThread::UEngineControlThread(UEngineControl* engine_control, int c
  LastFullStepDuration=0;
 }
 
+void UEngineControlThread::ReindexStoppedChannel(int index)
+{
+ EngineIndex=index;
+ Profiler->SetChannelIndex(index);
+}
+
 UEngineControlThread::~UEngineControlThread(void)
 {
  Pause();

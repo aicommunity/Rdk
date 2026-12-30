@@ -156,6 +156,10 @@ public:
     bool confirmProjectChange();
     /// Model, parameters and Watch documents, excluding live samples.
     bool hasUnsavedModelChanges() const;
+    QByteArray projectSignature() const;
+    bool calculationScheduled() const;
+    bool hasPendingEditor() const;
+    void refreshParameterEditor(int channel, const QString& component);
     /// Serialize only an idle, committed editor state without switching projects.
     bool saveProjectCopy(const QString& path);
     void notifyShellMenusChanged();
@@ -308,7 +312,6 @@ private:
     static const int kComponentGuiLayoutSchemaVersion = 1;
 
     // Helper methods
-    QByteArray projectSignature() const;
     bool saveCurrentProject();
     void createThemeMenu();
     void createWorkspaceLayoutMenu();

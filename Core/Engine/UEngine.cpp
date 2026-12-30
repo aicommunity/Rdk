@@ -14,6 +14,8 @@ See file license.txt for more information
 
 #include "UEngine.h"
 #include "UPropertyText.h"
+#include "ProjectRevision.h"
+#include <atomic>
 //#include "UEnvException.h"
 #include "UXMLEnvSerialize.h"
 //#include "Libraries/IO/UFileIO.h"
@@ -54,6 +56,15 @@ extern RDK::UEngine*  AddNewEngine(void);
 // --------------------------------------
 
 namespace RDK{
+namespace ProjectRevision {
+namespace {
+std::atomic<std::uint64_t> openingCount{0}, editCount{0};
+}
+std::uint64_t opening() { return openingCount.load(); }
+std::uint64_t edits() { return editCount.load(); }
+void newOpening() { ++openingCount; }
+void changed() { ++editCount; }
+}
 
 // --------------------------
 // Конструкторы и деструкторы
@@ -174,8 +185,9 @@ std::string& UEngine::CreateTempString(void) const
   {
    if(!I->second)
    {
+    I->second=true;
     I->first->clear();
-	return *I->first;
+    return *I->first;
    }
   }
 
@@ -4159,6 +4171,8 @@ int UEngine::Model_SetComponentProperties(const char *stringid, const char* buff
    {
 	if(XmlStorage.SelectNode(UVariable::GetPropertyTypeNameByType(mask)))
 	{
+     // An XML edit can commit some fields even on a partial failure.
+     ProjectRevision::changed();
 	 int prop_res=cont->SetComponentProperties(&XmlStorage);
 	 if(prop_res != RDK_SUCCESS)
 	  res=RDK_E_MODEL_NOT_ALL_PROPERTIES_SET;
@@ -4198,6 +4212,9 @@ int UEngine::Model_SetComponentPropertyValue(const char *stringid, const char *p
 	return RDK_E_MODEL_COMPONENT_NOT_FOUND;
 
    res=detail::ApplyPropertyText(*cont,paramname,buffer);
+   // Catch rapid A -> B -> A commits even when the millisecond timestamp
+   // and serialized value are identical at two successive inspections.
+   if(res==RDK_SUCCESS) ProjectRevision::changed();
   }
   catch (RDK::UException &exception)
   {
