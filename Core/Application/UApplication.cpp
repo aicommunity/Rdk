@@ -2451,6 +2451,9 @@ bool UApplication::SaveProject(void)
  int selected_channel_index=Core_GetSelectedChannelIndex();
  bool is_saved(false);
  bool success=true;
+ TProjectConfig effective;
+ USerStorageXML pendingProject,pendingLayout;
+ std::string projectBytes,layoutBytes;
 
  const bool committed=project_files::update(*this,[&](project_files::FileSet& files){
  const auto configuration=files.stage(ProjectPath+ProjectFileName);
@@ -2459,7 +2462,13 @@ bool UApplication::SaveProject(void)
   std::string bytes;
   return xml.Save(bytes) && !bytes.empty() && SaveFileSafe(path,bytes,"save.tmp",3);
  };
- if(!ProjectXml.Create("Project") || !Project->WriteToXml(ProjectXml))return false;
+ // Populate defaults on a private configuration. A refused save must
+ // not change empty filenames or the live XML cursor.
+ UProject writer;
+ writer.SetForceOldXmlFormat(Project->GetForceOldXmlFormat());
+ writer.SetForceNewConfigFilesStructure(Project->GetForceNewConfigFilesStructure());
+ if(!writer.SetConfig(Project->GetConfig()) || !pendingProject.Create("Project") ||
+    !writer.WriteToXml(pendingProject))return false;
  USerStorageXML history;
  const auto historyPath=ProjectPath+"History.xml";
  if(std::filesystem::exists(historyPath))
@@ -2470,22 +2479,23 @@ bool UApplication::SaveProject(void)
  if(!FixSavePoint(history))return false;
  // Qt recreates its own interface tree. The original C++Builder Watch layout
  // remains available for a later import, even after saving a partial mapping.
- RDK::USerStorageXML legacyWatch;
- InterfaceXml.SelectRoot();
- const bool hasLegacyWatch = InterfaceXml.SelectNode("UWatchForm");
+ RDK::USerStorageXML legacyWatch,previous;
+ std::string previousLayout;
+ InterfaceXml.Save(previousLayout,false);
+ if(!previousLayout.empty() && !previous.Load(previousLayout,"Interfaces"))return false;
+ const bool hasLegacyWatch = !previousLayout.empty() && previous.SelectNode("UWatchForm");
  if(hasLegacyWatch)
  {
   std::string form;
-  InterfaceXml.SaveFromNode(form,false);
-  InterfaceXml.SelectRoot();
+  previous.SaveFromNode(form,false);
   if(form.empty() || !legacyWatch.Load(form,"UWatchForm"))
   {
    RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", "Core-SaveProject: cannot preserve UWatchForm");
    return false;
   }
  }
- InterfaceXml.Create(std::string("Interfaces"));
- InterfaceXml.SelectNodeRoot(std::string("Interfaces"));
+ if(!pendingLayout.Create("Interfaces"))return false;
+ pendingLayout.SelectNodeRoot(std::string("Interfaces"));
  {
   std::string stagedSettings;
   project_files::SettingsOutput settings([&](const std::string& file)
@@ -2501,17 +2511,17 @@ bool UApplication::SaveProject(void)
    }
    return stagedSettings;
   });
-  RDK::UIVisualControllerStorage::SaveParameters(InterfaceXml);
+  RDK::UIVisualControllerStorage::SaveParameters(pendingLayout);
   if(settings.failed) success=false;
  }
 
  const size_t n_ctrl = RDK::UIVisualControllerStorage::InterfaceUpdaters.size();
- InterfaceXml.SelectRoot();
- const int n_nodes = InterfaceXml.GetNumNodes();
+ pendingLayout.SelectRoot();
+ const int n_nodes = pendingLayout.GetNumNodes();
  // Keep the shutdown guard below based on live controllers only. A BCB
  // controller, if present, has already written its own current UWatchForm.
- if(hasLegacyWatch && !InterfaceXml.GetNumNodes("UWatchForm")
-    && !InterfaceXml.LoadToNode(legacyWatch,false))
+ if(hasLegacyWatch && !pendingLayout.GetNumNodes("UWatchForm")
+    && !pendingLayout.LoadToNode(legacyWatch,false))
  {
   RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", "Core-SaveProject: cannot restore UWatchForm");
   return false;
@@ -2535,8 +2545,8 @@ bool UApplication::SaveProject(void)
        "(would wipe Watch/charts). Save while the main window is still alive.");
  }
 
- TProjectConfig config=Project->GetConfig();
- ProjectXml.SelectNodeRoot("Project/General");
+ effective=writer.GetConfig();
+ auto& config=effective;
 
  if(!config.DescriptionFileName.empty() &&
     !SaveFileSafe(files.stage(ProjectPath+config.DescriptionFileName),config.ProjectDescription,"save.tmp",3))
@@ -2548,15 +2558,14 @@ bool UApplication::SaveProject(void)
  if(!config.InterfaceFileName.empty() && !skip_interface_file)
  {
   if(extract_file_path(config.InterfaceFileName).empty())
-   is_saved=saveXml(files.stage(ProjectPath+config.InterfaceFileName),InterfaceXml);
+   is_saved=saveXml(files.stage(ProjectPath+config.InterfaceFileName),pendingLayout);
   else
-   is_saved=saveXml(files.stage(config.InterfaceFileName),InterfaceXml);
+   is_saved=saveXml(files.stage(config.InterfaceFileName),pendingLayout);
  }
  else if(config.InterfaceFileName.empty() && !skip_interface_file)
  {
   config.InterfaceFileName="Interface.xml";
-  ProjectXml.WriteString("InterfaceFileName",config.InterfaceFileName);
-  is_saved=saveXml(files.stage(ProjectPath+config.InterfaceFileName),InterfaceXml);
+  is_saved=saveXml(files.stage(ProjectPath+config.InterfaceFileName),pendingLayout);
  }
 
  if(!skip_interface_file)success=success && is_saved;
@@ -2565,7 +2574,7 @@ bool UApplication::SaveProject(void)
 
  for(int i=0;i<config.NumChannels;i++)
  {
-  Core_SelectChannel(i);
+  if(Core_SelectChannel(i)!=RDK_SUCCESS)return false;
 
   TProjectChannelConfig &channel_config=config.ChannelsConfig[i];
   if(extract_file_path(channel_config.ModelFileName).empty())
@@ -2605,20 +2614,33 @@ bool UApplication::SaveProject(void)
   Sleep(0);
  }
 
- Core_SelectChannel(selected_channel_index);
+ if(Core_SelectChannel(selected_channel_index)!=RDK_SUCCESS)return false;
 
-
- if(!success || !saveXml(configuration,ProjectXml) ||
+ // Serialize the effective per-channel time flags after reading the engines.
+ // Stage the document trees locally; a failed check must leave the live
+ // project XML and the previous Watch layout available for another attempt.
+ if(!success || !writer.SetConfig(config) || !pendingProject.Create("Project") ||
+    !writer.WriteToXml(pendingProject) || !pendingProject.SelectNodeRoot("Project/MultiGeneral"))
+  return false;
+ pendingProject.WriteInteger("SelectedChannelIndex",selected_channel_index);
+ if(!skip_interface_file && !pendingLayout.Save(layoutBytes))return false;
+ if(!pendingProject.Save(projectBytes) || projectBytes.empty() ||
+    !SaveFileSafe(configuration,projectBytes,"save.tmp",3) ||
     !saveXml(files.stage(historyPath),history))
  {
   RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("Project files were not committed: ")+ProjectFileName);
   return false;
  }
  return true;
- });
- Core_SelectChannel(selected_channel_index);
+ },nullptr,&effective);
+ if(Core_GetSelectedChannelIndex()!=selected_channel_index)Core_SelectChannel(selected_channel_index);
  if(committed)
+ {
+  if(!Project->SetConfig(effective) || !ProjectXml.Load(projectBytes,"Project") ||
+     (!layoutBytes.empty() && !InterfaceXml.Load(layoutBytes,"Interfaces")))
+   return false;
   RLOG(RDK_EX_INFO, RDK_SYS_MESSAGE, "sys", std::string("Configuration and history saved: ")+ProjectPath+ProjectFileName);
+ }
  return committed;
 }
 
@@ -2630,6 +2652,14 @@ bool UApplication::SaveProjectAs(const std::string &filename)
     || !EngineControl || !Project || project_files::SettingsOutput::active)
   return false;
 
+ auto& version=project_files::Applications::get(*this);
+ if(version.writing || (version.review && !version.review->copy))return false;
+ struct CopyGuard
+ {
+  bool& active;
+  ~CopyGuard(){active=false;}
+ } guard{version.writing};
+ version.writing=true;
  namespace fs=std::filesystem;
  const int selected=Core_GetSelectedChannelIndex();
  struct RestoreChannel
@@ -2729,7 +2759,7 @@ bool UApplication::SaveProjectAs(const std::string &filename)
 
   for(int i=0;i<config.NumChannels;++i)
   {
-   Core_SelectChannel(i);
+   if(Core_SelectChannel(i)!=RDK_SUCCESS)return false;
    auto& channel=config.ChannelsConfig[i];
    const auto suffix=RDK::sntoa(i,2)+".xml";
    channel.ModelFileName=files.resolve(channel.ModelFileName,"Model_"+suffix);
@@ -2749,7 +2779,7 @@ bool UApplication::SaveProjectAs(const std::string &filename)
    channel.UseIndTimeStepFlag=GetEnvironmentLock()->GetUseIndTimeStepFlag();
    channel.FractionalModelTime=GetEnvironmentLock()->GetTime().GetFractionalModelTime();
   }
-  Core_SelectChannel(selected);
+  if(Core_SelectChannel(selected)!=RDK_SUCCESS)return false;
 
   UProject copy;
   USerStorageXML project,history;
@@ -2767,8 +2797,15 @@ bool UApplication::SaveProjectAs(const std::string &filename)
   if(!FixSavePoint(history)) return false;
   saveXml(files.stage("History.xml"),history,"History");
   if(!idle()) return false;
-  files.commit();
+  files.commit([&](const std::vector<fs::path>& paths){
+   if(version.review)version.review->check(config,paths);
+  });
   return true;
+ }
+ catch(const project_files::ProjectBusy&)
+ {
+  if(version.review)version.status="busy";
+  return false;
  }
  catch(const std::exception& e)
  {
@@ -3347,7 +3384,7 @@ bool UApplication::SaveModelToFile(int channel_index, const std::string &file_na
  if(p_buf)
  {
   SaveBuffer=p_buf;
-  Engine_FreeBufString(p_buf);
+  MEngine_FreeBufString(channel_index,p_buf);
   if(SaveBuffer.empty())
   {
    RLOG(RDK_EX_ERROR, channel_index, nullptr, std::string("SaveModelToFile in") + file_name + " error: model size iz zero! File not changed.");
@@ -3395,7 +3432,7 @@ bool UApplication::SaveParametersToFile(int channel_index, const std::string &fi
  if(p_buf)
  {
   SaveBuffer=p_buf;
-  Engine_FreeBufString(p_buf);
+  MEngine_FreeBufString(channel_index,p_buf);
   if(SaveBuffer.empty())
   {
    RLOG(RDK_EX_ERROR, channel_index, nullptr, std::string("SaveParametersToFile in") + file_name + " error: model size iz zero! File not changed.");

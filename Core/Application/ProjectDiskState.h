@@ -3,6 +3,7 @@
 // Implementation private to UApplication.cpp. Keep the public UApplication
 // layout unchanged for binary components built against the existing SDK.
 #include "ProjectDisk.h"
+#include "VerifiedSave.h"
 #include "ProjectFileSet.h"
 #include "ProjectSettingsOutput.h"
 #include "../Engine/ProjectRevision.h"
@@ -133,12 +134,28 @@ void checkAll(FileSet& files,const Documents& docs)
  }
 }
 
+struct Review
+{
+ const SaveReview& verify;
+ bool copy;
+ bool called=false;
+ void check(const TProjectConfig& config,const std::vector<fs::path>& paths)
+ {
+  bool accepted=false;
+  try { accepted=!called && verify(config,paths); }
+  catch(...) { throw std::runtime_error("Project readback interrupted"); }
+  if(!accepted)throw std::runtime_error("Saved project did not pass readback");
+  called=true;
+ }
+};
+
 struct Version
 {
  fs::path file;
  Documents documents;
  const char* status="failed";
  bool writing=false;
+ Review* review=nullptr;
 };
 
 // Applications register during construction and unregister during destruction.
@@ -206,13 +223,12 @@ void checkOpening(const UApplication& app,FileSet& files)
 
 // Use an independent reader. The serializer can successfully write XML that
 // refers to a different channel or fails to preserve the autosave mode.
-void verifyConfiguration(const UApplication& app)
+void verifyConfiguration(const UApplication& app,const TProjectConfig& expected)
 {
  USerStorageXML xml;
  UProject stored;
  if(!xml.LoadFromFile(app.GetProjectPath()+app.GetProjectFileName(),"Project") ||
     !stored.ReadFromXml(xml))throw std::runtime_error("Cannot reopen saved configuration");
- const auto& expected=app.GetProjectConfig();
  const auto& actual=stored.GetConfig();
  if(actual.NumChannels!=expected.NumChannels ||
     actual.ProjectAutoSaveFlag!=expected.ProjectAutoSaveFlag ||
@@ -232,10 +248,10 @@ void verifyConfiguration(const UApplication& app)
 // recovery journal. Advancing the baseline after a failed write would silently
 // authorize the very overwrite the conflict was meant to prevent.
 template<class Prepare>
-bool update(UApplication& app,Prepare prepare, bool* unchanged=nullptr)
+bool update(UApplication& app,Prepare prepare, bool* unchanged=nullptr,const TProjectConfig* full=nullptr)
 {
  auto& version=Applications::get(app);
- if(version.writing)return false;
+ if(version.writing || (version.review && (!full || version.review->copy)))return false;
  version.status="failed";
  if(!app.GetProjectOpenFlag() || app.GetProjectFileName().empty())return false;
  struct Writing
@@ -256,7 +272,8 @@ bool update(UApplication& app,Prepare prepare, bool* unchanged=nullptr)
   if(!targets.empty() && (!unchanged || !*unchanged))
   {
    const bool configuration=targets.front()==version.file;
-   Documents next=configuration?references(app,app.GetProjectConfig()):version.documents;
+   const auto& config=full?*full:app.GetProjectConfig();
+   Documents next=configuration?references(app,config):version.documents;
    for(const auto& path:targets)next.try_emplace(path);
    for(auto& d:next)
    {
@@ -278,7 +295,8 @@ bool update(UApplication& app,Prepare prepare, bool* unchanged=nullptr)
      next.at(path)=observed;
     }
     checkAll(files,next);
-    if(configuration)verifyConfiguration(app);
+    if(configuration)verifyConfiguration(app,config);
+    if(version.review)version.review->check(*full,targets);
    },beforePublish);
    version.documents.swap(next);
   }
@@ -302,6 +320,30 @@ bool update(UApplication& app,Prepare prepare, bool* unchanged=nullptr)
  return false;
 }
 
+// Keep the virtual SaveProject/SaveProjectAs entry points and SDK layout.
+// The request belongs only to this application and only to this call.
+bool checkedWrite(UApplication& app,const std::string* destination,const SaveReview& verify)
+{
+ auto& v=Applications::get(app);
+ if(!verify || v.review || v.writing || !app.GetProjectOpenFlag())return false;
+ v.status="failed";
+ Review request{verify,destination!=nullptr};
+ struct Reset
+ {
+  Version& v;
+  ~Reset(){v.review=nullptr;}
+ } reset{v};
+ v.review=&request;
+ const bool ok=destination?app.SaveProjectAs(*destination):app.SaveProject();
+ if(!ok || !request.called)
+ {
+  if(request.called)v.status="failed";
+  return false;
+ }
+ v.status="saved";
+ return true;
+}
+
 void writePrivate(const fs::path& path,const std::string& data)
 {
  std::ofstream out;
@@ -311,6 +353,16 @@ void writePrivate(const fs::path& path,const std::string& data)
  out.close();
 }
 } // namespace
+
+bool saveVerified(UApplication& app,const SaveReview& review)
+{
+ return checkedWrite(app,nullptr,review);
+}
+
+bool copyVerified(UApplication& app,const std::string& destination,const SaveReview& review)
+{
+ return !destination.empty() && checkedWrite(app,&destination,review);
+}
 
 std::string lastSaveStatus(const UApplication& app)
 {
