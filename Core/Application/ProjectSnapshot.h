@@ -164,10 +164,12 @@ public:
   return fallback;
  }
 
- void commit()
+ void commit(const std::function<void(const std::vector<fs::path>&)>& review={})
  {
+  // Attachments are copied and checked by FileSet, but are not model documents.
+  const auto documents=output->targets();
   copyTree({});
-  output->commit();
+  output->commit(nullptr,[&]{if(review)review(documents);});
   directories.keep();
  }
 };
