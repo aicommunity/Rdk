@@ -1,4 +1,5 @@
 #include "UCreateTestWidget.h"
+#include "UContextHelp.h"
 #include "ProjectSettingsWriter.h"
 #include "ui_UCreateTestWidget.h"
 
@@ -12,6 +13,11 @@ UCreateTestWidget::UCreateTestWidget(QWidget *parent, RDK::UApplication *app) :
   ui(new Ui::UCreateTestWidget)
 {
   ui->setupUi(this);
+  UContextHelp::assign("test-creator.html#duration", {ui->lineEditPeriodSize, ui->radioButtonSteps, ui->radioButtonMilliseconds});
+  UContextHelp::assign("test-creator.html#delta", {ui->lineEditDelta});
+  UContextHelp::assign("test-creator.html#add", {ui->pushButtonAddProperty, ui->treeWidgetSelectedProperties});
+  UContextHelp::assign("test-creator.html#remove", {ui->pushButtonDeleteSelectedProperty, ui->pushButtonClearTest});
+  UContextHelp::assign("test-creator.html#save", {ui->pushButtonCreateTest, ui->pushButtonCancel});
   componentsList = NULL;
   setAccessibleName("UCreateTestWidget");
 

@@ -1,4 +1,5 @@
 #include "UQuickLinkDialog.h"
+#include "UContextHelp.h"
 #include <QHeaderView>
 #include <QHash>
 #include "../../Deploy/Include/rdk_cpp_init.h"
@@ -103,6 +104,8 @@ UQuickLinkDialog::UQuickLinkDialog(QWidget *parent, const QString& componentName
     }
     connect(m_createButton, &QPushButton::clicked, this, &UQuickLinkDialog::accept);
     connect(m_cancelButton, &QPushButton::clicked, this, &QDialog::reject);
+    UContextHelp::assign("component-links-widget.html#quick", {m_outputFilter, m_inputFilter, m_outputTree, m_inputTree});
+    UContextHelp::assign("component-links-widget.html#preview", {m_createButton, m_cancelButton, m_preview});
 
     // Заполняем списки
     populateOutputs();
