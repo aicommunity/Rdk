@@ -1,4 +1,5 @@
 #include "UModernDiagramViewportManager.h"
+#include "UContextHelp.h"
 #include "ProjectSettingsWriter.h"
 #include "UModernDiagramWidget.h"
 #include "UModernDiagramView.h"
@@ -204,6 +205,7 @@ QPushButton* UModernDiagramViewportManager::createProjectDescriptionButton(QWidg
         return m_projectDescriptionButton;
 
     m_projectDescriptionButton = new QPushButton(parent);
+    UContextHelp::assign("designer.html#description", {m_projectDescriptionButton});
     QStyle* style = QApplication::style();
     if(style)
         m_projectDescriptionButton->setIcon(style->standardIcon(QStyle::SP_FileIcon));
@@ -234,6 +236,7 @@ QPushButton* UModernDiagramViewportManager::createResetZoomButton(QWidget* paren
         return m_resetZoomButton;
 
     m_resetZoomButton = new QPushButton(parent);
+    UContextHelp::assign("modern-diagram.html#view", {m_resetZoomButton});
     QStyle* style = QApplication::style();
     if(style)
         m_resetZoomButton->setIcon(style->standardIcon(QStyle::SP_BrowserReload));
@@ -266,6 +269,7 @@ QPushButton* UModernDiagramViewportManager::createClassesListButton(QWidget* par
         return m_classesListButton;
 
     m_classesListButton = new QPushButton(parent);
+    UContextHelp::assign("modern-diagram.html#palette", {m_classesListButton});
     QStyle* style = QApplication::style();
     if(style)
         m_classesListButton->setIcon(style->standardIcon(QStyle::SP_FileDialogDetailedView));

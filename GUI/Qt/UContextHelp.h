@@ -1,6 +1,8 @@
 #pragma once
 #include "UHelpWindow.h"
 #include <QApplication>
+#include <QGraphicsProxyWidget>
+#include <QGraphicsView>
 #include <QKeyEvent>
 #include <QMenu>
 #include <QMenuBar>
@@ -39,6 +41,32 @@ public:
         window->showHelp(topic.isEmpty()?home:topic);
         window->show();window->raise();window->activateWindow();
     }
+private:
+    // A widget embedded in a scene has no QWidget parent above its proxy.
+    // The mini-map shares the scene. Only a single opted-in view may own F1.
+    static QWidget* helpParent(QWidget* widget)
+    {
+        if(auto* parent=widget->parentWidget())return parent;
+        auto* proxy=widget->graphicsProxyWidget();
+        if(!proxy || !proxy->isVisible() || !proxy->scene())return nullptr;
+        QGraphicsView* owner=nullptr;
+        for(auto* view:proxy->scene()->views()){
+            if(!view->property("helpProxyHost").toBool() || !view->isVisible() || !view->isInteractive())continue;
+            if(owner)return nullptr;
+            owner=view;
+        }
+        return owner;
+    }
+    static QString focusedTopic(QWidget* widget)
+    {
+        // The application filter also sees keys addressed to the view before
+        // QGraphicsScene can pass them to its focused proxy.
+        auto* view=qobject_cast<QGraphicsView*>(widget);
+        if(!view || !view->property("helpProxyHost").toBool() || !view->scene())return {};
+        auto* proxy=qgraphicsitem_cast<QGraphicsProxyWidget*>(view->scene()->focusItem());
+        if(!proxy || !proxy->widget() || helpParent(proxy->widget())!=view)return {};
+        return proxy->widget()->property("helpTopic").toString();
+    }
 protected:
     bool eventFilter(QObject* obj,QEvent* ev) override
     {
@@ -56,8 +84,9 @@ protected:
         QString topic;
         if(action && action->isVisible() && !action->isSeparator())
             topic=action->property("helpTopic").toString();
-        for(auto* w=target;w;w=w->parentWidget()){
+        for(auto* w=target;w;w=helpParent(w)){
             if(qobject_cast<UHelpWindow*>(w))return false;
+            if(topic.isEmpty())topic=focusedTopic(w);
             if(topic.isEmpty())topic=w->property("helpTopic").toString();
             if(w==root){
                 ev->accept();
