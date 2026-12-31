@@ -404,7 +404,6 @@ void ExperimentCatalogWidget::buildBrowser(QVBoxLayout* l,QSettings& prefs,const
             if(item->flags()&Qt::ItemIsEnabled)launcher->openStudy(item->data(Qt::UserRole).toString());
         }
     },"openSelectedStudy");
-    Q_UNUSED(openHist);
     c.historyPane->hide();
     ll->addWidget(c.historyPane,1);
     auto rightPane=new QWidget;auto rl=new QVBoxLayout(rightPane);rl->setContentsMargins(4,0,0,0);
@@ -442,6 +441,10 @@ void ExperimentCatalogWidget::buildBrowser(QVBoxLayout* l,QSettings& prefs,const
         auto fav=favourites();if(!fav.removeAll(key))fav.append(key);
         settings->setValue("favorites",fav);if(this->kind->currentIndex()==Favourites)refreshCatalog();else preview();
     },"favourite");
+    // Only the training home has this id, set before setup(). The lab embeds its catalogue.
+    const auto topic=objectName()=="trainingHome"?QStringLiteral("training.html#catalog")
+                                                 :QStringLiteral("neuron-lab.html#catalog");
+    for(auto* command:{c.copy,openHist,c.explore,c.favourite})command->setProperty("helpTopic",topic);
     c.favourite->setIcon(starIcon(false,palette()));
     c.favourite->setSizePolicy(QSizePolicy::Minimum,QSizePolicy::Fixed);
     choice->parentWidget()->setMinimumWidth(qMax(c.explore->sizeHint().width(),c.favourite->sizeHint().width()));

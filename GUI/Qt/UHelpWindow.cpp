@@ -18,6 +18,7 @@
 #include <QCompleter>
 #include <QStringListModel>
 #include <QShortcut>
+#include <QKeyEvent>
 #include <QTextDocumentFragment>
 #include <QAbstractItemView>
 #include <QScreen>
@@ -107,7 +108,7 @@ public:
     QStringList splitPath(const QString&) const override { return {QString{}}; }
 };
 }
-UHelpWindow::UHelpWindow(QWidget *parent, RDK::UApplication* app)
+UHelpWindow::UHelpWindow(QWidget *parent, RDK::UApplication* app, const QString& home)
     : QMainWindow(parent)
     , m_textBrowser(nullptr)
     , m_searchEdit(nullptr)
@@ -118,6 +119,12 @@ UHelpWindow::UHelpWindow(QWidget *parent, RDK::UApplication* app)
     , m_currentTopic(QString())
     , m_application(app)
 {
+    setProperty("homeTopic",home);
+    // Keep the initiating workspace even after following a link to another chapter.
+    const auto page=home.section('#',0,0);
+    if(page=="neuron-lab.html")m_commandTopic=QStringLiteral("neuron-lab.html#help");
+    else if(page=="training.html")m_commandTopic=QStringLiteral("training-controls.html#navigation");
+    else m_commandTopic=QStringLiteral("index.html#manual");
     setWindowTitle(tr("User Guide"));
     setMinimumSize(400, 290);
     resize(QSize(1280,860).boundedTo(QGuiApplication::primaryScreen()->availableSize()*0.9));
@@ -200,6 +207,37 @@ void UHelpWindow::setupUI()
     // Use application stylesheet (no local snapshot — see themeChanged handler).
 }
 
+void UHelpWindow::bindCommand(QWidget* control)
+{
+    control->setProperty("helpTopic",m_commandTopic);
+    control->installEventFilter(this);
+}
+
+bool UHelpWindow::eventFilter(QObject* object,QEvent* event)
+{
+    // Only the toolbar controls and the four picture buttons are registered.
+    // F1 on the document itself must leave its current page intact.
+    if(event->type()==QEvent::KeyPress || event->type()==QEvent::ShortcutOverride){
+        const auto* key=static_cast<QKeyEvent*>(event);
+        auto* button=qobject_cast<QWidget*>(object);
+        if(button && button->property("helpTopic").toString()==m_commandTopic &&
+           key->key()==Qt::Key_F1 && key->modifiers()==Qt::NoModifier){
+            event->accept();
+            if(event->type()==QEvent::KeyPress && !key->isAutoRepeat()){
+                auto* picture=button->window();
+                if(picture!=this && picture->objectName()=="manualPicture")picture->close();
+                m_searchEdit->completer()->popup()->hide();
+                if(m_currentTopic!=m_commandTopic)showHelp(m_commandTopic);
+                raise();
+                activateWindow();
+                m_textBrowser->setFocus(Qt::ShortcutFocusReason);
+            }
+            return true;
+        }
+    }
+    return QMainWindow::eventFilter(object,event);
+}
+
 void UHelpWindow::setupToolbar()
 {
     QToolBar* toolbar = addToolBar(tr("Navigation"));
@@ -257,11 +295,15 @@ void UHelpWindow::setupToolbar()
         m_textBrowser->find(query);
         m_textBrowser->setFocus();
     });
-    connect(new QShortcut(QKeySequence::Find,this),&QShortcut::activated,this,[this]{
+    auto* find=new QShortcut(QKeySequence::Find,this);
+    find->setProperty("helpTopic",m_commandTopic);
+    connect(find,&QShortcut::activated,this,[this]{
         m_searchEdit->setFocus();m_searchEdit->selectAll();
     });
     connect(m_searchEdit, &QLineEdit::textEdited, this, &UHelpWindow::onSearchTextChanged);
     toolbar->addWidget(m_searchEdit);
+    for(auto* button:{m_homeButton,m_backButton,m_forwardButton,m_languageButton})bindCommand(button);
+    bindCommand(m_searchEdit);
     
     updateNavigationButtons();
 }
@@ -555,7 +597,10 @@ void UHelpWindow::onLinkClicked(const QUrl& url)
         auto* smaller=new QPushButton("−");
         auto* larger=new QPushButton("+");
         auto* percent=new QLabel;
-        for(auto* button:{fit,normal,smaller,larger})controls->addWidget(button);
+        for(auto* button:{fit,normal,smaller,larger}){
+            bindCommand(button);
+            controls->addWidget(button);
+        }
         controls->addWidget(percent);controls->addStretch();
         layout->addLayout(controls);layout->addWidget(area);
         auto zoom=[area,picture,label,percent](double factor){

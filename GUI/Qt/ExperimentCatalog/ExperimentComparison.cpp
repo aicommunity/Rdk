@@ -161,6 +161,7 @@ ExperimentComparisonWidget::ExperimentComparisonWidget(bool russian):ru(russian)
     tools->addWidget(selector,1);
     for(bool excel:{false,true}){
         auto save=new QPushButton(excel?"Excel XML":"CSV");tools->addWidget(save);
+        save->setProperty("helpTopic","training-results.html#archive");
         connect(save,&QPushButton::clicked,this,[this,excel]{
             auto path=QFileDialog::getSaveFileName(this,ru?"Сравнение":"Comparison",excel?"comparison.xml":"comparison.csv",
                 excel?"Excel XML (*.xml)":"CSV (*.csv)");
@@ -185,12 +186,15 @@ ExperimentComparisonWidget::ExperimentComparisonWidget(bool russian):ru(russian)
     chart->setCursor(Qt::PointingHandCursor);
     chart->setToolTip(ru?"Увеличить график":"Enlarge chart");
     enlarge=new QPushButton(ru?"Увеличить":"Enlarge");
+    enlarge->setProperty("helpTopic","training-results.html#archive");
+    chart->setProperty("helpTopic","training-results.html#archive");
     enlarge->setEnabled(false);
     tools->addWidget(enlarge);
     auto zoom=[this]{
         const int i=selector->currentIndex();
         if(i<0||i>=values.plots.size())return;
         QDialog dialog(this);
+        dialog.setProperty("helpTopic","training-results.html#archive");
         dialog.setWindowTitle(values.plots[i].title);
         auto box=new QVBoxLayout(&dialog);
         struct Canvas final : QWidget {

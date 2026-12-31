@@ -32,9 +32,8 @@ public:
         QWidget* host=modal?modal:root->window();
         auto* window=host->findChild<UHelpWindow*>("contextManual",Qt::FindDirectChildrenOnly);
         if(!window){
-            window=new UHelpWindow(host,app);
+            window=new UHelpWindow(host,app,home);
             window->setObjectName("contextManual");
-            window->setProperty("homeTopic",home);
             window->setLanguage(language);
         }
         window->showHelp(topic.isEmpty()?home:topic);
