@@ -612,6 +612,7 @@ UGEngineControlWidget::UGEngineControlWidget(QWidget *parent, RDK::UApplication 
     UContextHelp::assign("profiling-widget.html", {ui->actionProfiling, profilingWindowWidget, ui->dockWidgetProfiling});
     UContextHelp::assign("index.html#manual", {ui->actionUserGuide, ui->actionAbout});
     UContextHelp::assign("settings-widget.html", {settings});
+    UContextHelp::assign("designer.html#availability", {ui->actionApplicationOptions, ui->menuBroadcasters->menuAction()});
     UContextHelp::assign("modern-diagram.html", {modernDiagram});
     UContextHelp::assign("component-links-widget.html", {componentLinks});
     UContextHelp::assign("status-panel.html", {statusPanel});
