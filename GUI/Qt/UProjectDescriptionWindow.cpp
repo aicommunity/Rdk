@@ -1,4 +1,5 @@
 #include "NmsdkQtCompat.h"
+#include "UContextHelp.h"
 #include "UProjectDescriptionWindow.h"
 #include "ProjectSaveFeedback.h"
 #include "../../Core/Engine/ProjectRevision.h"
@@ -71,6 +72,7 @@ UProjectDescriptionWindow::UProjectDescriptionWindow(QWidget *parent, RDK::UAppl
         m_homeButton->setIcon(style->standardIcon(QStyle::SP_DirHomeIcon));
     m_toolBar->addWidget(m_homeButton);
 
+    UContextHelp::assign("designer.html#description", {m_backButton, m_forwardButton, m_homeButton});
     m_backButton->setEnabled(false);
     m_forwardButton->setEnabled(false);
     m_homeButton->setEnabled(false);
@@ -90,6 +92,8 @@ UProjectDescriptionWindow::UProjectDescriptionWindow(QWidget *parent, RDK::UAppl
 
     // Создаем виджет для редактирования Markdown
     m_markdownEditor = new QPlainTextEdit(this);
+    UContextHelp::assign("designer.html#description", {this, m_toolBar, m_toggleEditButton, m_saveButton,
+                                                      m_markdownViewer, m_markdownEditor});
     m_markdownEditor->setFont(QFont("Courier", 10));
     m_markdownEditor->setPlaceholderText(tr("Enter project description in Markdown format..."));
     m_markdownEditor->hide(); // По умолчанию скрыт

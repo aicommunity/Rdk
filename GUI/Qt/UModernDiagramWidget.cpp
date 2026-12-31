@@ -1,4 +1,5 @@
 #include <QPushButton>
+#include "UContextHelp.h"
 #include "ProjectSettingsWriter.h"
 #include "ProjectSaveFeedback.h"
 #include <QStatusBar>
@@ -141,9 +142,12 @@ UModernDiagramWidget::UModernDiagramWidget(QWidget *parent)
 
     // Fit model into view (keyboard).
     auto* fitShortcut = new QShortcut(QKeySequence(tr("Ctrl+0")), this);
+    m_mainView->setProperty("helpProxyHost",true);
+    UContextHelp::assign("modern-diagram.html#view", {this, m_mainView, fitShortcut});
     fitShortcut->setContext(Qt::WidgetWithChildrenShortcut);
     connect(fitShortcut, &QShortcut::activated, this, &UModernDiagramWidget::FitToView);
     auto* searchShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+F")), this);
+    UContextHelp::assign("modern-diagram.html#search", {m_nodeSearchEdit, searchShortcut});
     searchShortcut->setContext(Qt::WidgetWithChildrenShortcut);
     connect(searchShortcut, &QShortcut::activated, this, [this]() {
         if (m_nodeSearchEdit) {

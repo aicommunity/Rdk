@@ -1,4 +1,5 @@
 #include "UModernDiagramNodeItem.h"
+#include "UContextHelp.h"
 #include "UModernDiagramWidget.h" // Для доступа к Port, PortCategory и UModernDiagramWidget
 #include "UModernDiagramScene.h"
 #include "UModernDiagramView.h"
@@ -126,6 +127,7 @@ UModernDiagramNodeItem::UModernDiagramNodeItem(UModernDiagramWidget* owner, cons
         QShortcut* enterShortcut = new QShortcut(QKeySequence(Qt::Key_Return), m_portListWidget);
         QShortcut* enterShortcut2 = new QShortcut(QKeySequence(Qt::Key_Enter), m_portListWidget);
         // Используем WindowShortcut для работы даже когда виджет не имеет явного фокуса
+        UContextHelp::assign("modern-diagram.html#ports", {m_portListWidget, enterShortcut, enterShortcut2});
         enterShortcut->setContext(Qt::WindowShortcut);
         enterShortcut2->setContext(Qt::WindowShortcut);
         QObject::connect(enterShortcut, &QShortcut::activated, [this]() {

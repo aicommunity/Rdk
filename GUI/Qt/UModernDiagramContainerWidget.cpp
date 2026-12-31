@@ -1,4 +1,5 @@
 #include "UiDensity.h"
+#include "UContextHelp.h"
 #include "UModernDiagramContainerWidget.h"
 
 #include <QHBoxLayout>
@@ -45,6 +46,7 @@ UModernDiagramContainerWidget::UModernDiagramContainerWidget(QWidget *parent, RD
     QHBoxLayout *unpinBar = new QHBoxLayout();
     unpinBar->setContentsMargins(4, 2, 4, 2);
     m_unpinButton = new QToolButton(m_pinnedHost);
+    UContextHelp::assign("modern-diagram.html#palette", {m_unpinButton, m_pinnedHost});
     m_unpinButton->setText(tr("Unpin"));
     m_unpinButton->setToolTip(tr("Show classes palette as a floating window"));
     m_unpinButton->setAutoRaise(true);
@@ -109,6 +111,7 @@ void UModernDiagramContainerWidget::setupClassesHosts()
     QHBoxLayout *pinBar = new QHBoxLayout();
     pinBar->setContentsMargins(0, 0, 0, 0);
     m_pinButton = new QToolButton(m_floatDialog);
+    UContextHelp::assign("modern-diagram.html#palette", {m_pinButton, m_floatDialog, classesList});
     m_pinButton->setText(tr("Pin"));
     m_pinButton->setToolTip(tr("Dock classes palette to the right side of the diagram"));
     m_pinButton->setAutoRaise(true);
