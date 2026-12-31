@@ -704,6 +704,7 @@ void UGEngineControlWidget::openComponentGuiFromScheme(const UComponentGuiContex
 
 void UGEngineControlWidget::actionLoadConfig()
 {
+    emit projectFileAction(ProjectFileAction::LoadBegin);
     // Директория проектов (Configs)
     QString configs_path=QString::fromLocal8Bit((application->GetWorkDirectory()+"/../../Configs/").c_str());
     QDir path1(configs_path);
@@ -744,8 +745,10 @@ void UGEngineControlWidget::actionLoadConfig()
 
     if (fileName.isEmpty())
       return;
-     if (openProjectFromGui(fileName))
-      registrySettings.setValue("LastConfigDialogDir", QFileInfo(fileName).absolutePath());
+    if (openProjectFromGui(fileName)) {
+        registrySettings.setValue("LastConfigDialogDir", QFileInfo(fileName).absolutePath());
+        emit projectFileAction(ProjectFileAction::ConfigLoaded);
+    }
 }
 
 void UGEngineControlWidget::loadProjectExternal(const QString &config_path)
@@ -1463,6 +1466,7 @@ void UGEngineControlWidget::actionCreateConfig()
 
 void UGEngineControlWidget::actionCreateSimple()
 {
+  emit projectFileAction(ProjectFileAction::CreateBegin);
   try
   {
     const std::string default_path = application->GetDefaultConfigsDirectory();
@@ -1526,6 +1530,7 @@ void UGEngineControlWidget::actionCreateSimple()
     }
 
     RDK::UIVisualControllerStorage::UpdateInterface();
+    emit projectFileAction(ProjectFileAction::SimpleCreated);
   }
   catch(RDK::UException& e)
   {
@@ -1539,7 +1544,9 @@ void UGEngineControlWidget::actionCreateSimple()
 
 void UGEngineControlWidget::actionSaveConfig()
 {
-    if(application && application->GetProjectOpenFlag())saveCurrentProject();
+    emit projectFileAction(ProjectFileAction::SaveBegin);
+    if(application && application->GetProjectOpenFlag() && saveCurrentProject())
+        emit projectFileAction(ProjectFileAction::ConfigSaved);
 }
 
 void UGEngineControlWidget::actionCloseConfig()

@@ -184,7 +184,12 @@ public:
 #ifndef RDK_DISABLE_EXT_GUI
     void setExternVideoAnalyticsSimpleWidget(UVideoAnalyticsSimpleSettingsWidget *externalWidget);
 #endif
+public:
+    // Explicit menu invocations only. The second notification requires success.
+    enum class ProjectFileAction { CreateBegin, SimpleCreated, SaveBegin, ConfigSaved, LoadBegin, ConfigLoaded };
+
 signals:
+    void projectFileAction(ProjectFileAction stage);
     void showSimpleSettings();
 
 public slots:
