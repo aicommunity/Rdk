@@ -1,4 +1,5 @@
 #include "UWatchSeriesWizard.h"
+#include "../UContextHelp.h"
 #include <QDir>
 #include <QFileInfo>
 #include "UWatchSourcePickerWidget.h"
@@ -85,6 +86,7 @@ public:
         , m_wizard(wizard)
     {
         setTitle(QObject::tr("Chart type"));
+        UContextHelp::assign("graph-widget.html#advanced", {this});
         setSubTitle(QObject::tr("Choose manual setup or a component visualization preset."));
 
         auto* layout = new QFormLayout(this);
@@ -251,6 +253,7 @@ public:
         , m_wizard(wizard)
     {
         setTitle(QObject::tr("Y source"));
+        UContextHelp::assign("graph-widget.html#address", {this});
         setSubTitle(QObject::tr("Select the Y property (and matrix cell if needed)."));
 
         auto* root = new QVBoxLayout(this);
@@ -411,6 +414,7 @@ public:
         , m_wizard(wizard)
     {
         setTitle(QObject::tr("X source"));
+        UContextHelp::assign("graph-widget.html#xy", {this});
         setSubTitle(QObject::tr("Select the X property for the XY pair (not time)."));
 
         auto* root = new QVBoxLayout(this);
@@ -485,6 +489,7 @@ public:
         , m_wizard(wizard)
     {
         setTitle(QObject::tr("Series style"));
+        UContextHelp::assign("graph-widget.html#style", {this});
         setSubTitle(QObject::tr("Style, axis limits (from ClDescr when available), XY sampling."));
 
         auto* pageLayout = new QVBoxLayout(this);
@@ -806,6 +811,7 @@ public:
         , m_wizard(wizard)
     {
         setTitle(QObject::tr("Component"));
+        UContextHelp::assign("graph-widget.html#presets", {this});
         setSubTitle(QObject::tr("Select a component instance. Presets are filtered by its class."));
 
         auto* root = new QVBoxLayout(this);
@@ -944,6 +950,7 @@ public:
         , m_wizard(wizard)
     {
         setTitle(QObject::tr("Visualization preset"));
+        UContextHelp::assign("graph-widget.html#presets", {this});
         setSubTitle(QObject::tr(
             "Presets for this class, including nested children and similar types."));
 
@@ -1076,6 +1083,7 @@ UWatchSeriesWizard::UWatchSeriesWizard(UWatchChart* chart, RDK::UApplication* ap
     , m_app(app)
 {
     setWizardStyle(QWizard::ModernStyle);
+    UContextHelp::assign("graph-widget.html#advanced", {this});
     setOption(QWizard::HaveFinishButtonOnEarlyPages, false);
 
     auto& catalog = WatchPresetCatalog::instance();

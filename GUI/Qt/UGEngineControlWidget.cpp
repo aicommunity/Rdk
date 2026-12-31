@@ -2345,6 +2345,7 @@ void UGEngineControlWidget::actionWatchWindow()
     if (!watchWindow)
     {
         watchWindow = new UWatch(this, application);
+        UContextHelp::assign("watch-window.html#tabs", {watchWindow});
         watchWindow->setWindowTitle(tr("Watch window"));
     }
     watchWindow->setWindowState(watchWindow->windowState() & ~Qt::WindowMinimized);
@@ -2500,6 +2501,7 @@ void UGEngineControlWidget::addImagesWidged()
 
     //создаем каждую новый виджет с именем Images + номер
     imagesVector.push_back(new UImagesWidget(this));
+    UContextHelp::assign("images-widget.html#source", {imagesVector.back()});
     imagesVector.back()->setAccessibleName(QString("Images_")+RDK::sntoa(index).c_str());
     imagesVector.back()->setWindowTitle(QString("Images_")+RDK::sntoa(index).c_str());
 
@@ -2549,6 +2551,7 @@ void UGEngineControlWidget::addWatchesWidged()
 
     //создаем каждую новый виджет с именем Watches + номер
     watchesVector.push_back(new UWatchTab(this, application));
+    UContextHelp::assign("watch-window.html#layout", {watchesVector.back()});
     watchesVector.back()->setAccessibleName(QString("Watches_")+RDK::sntoa(index).c_str());
     watchesVector.back()->setWindowTitle(QString("Watches_")+RDK::sntoa(index).c_str());
 
