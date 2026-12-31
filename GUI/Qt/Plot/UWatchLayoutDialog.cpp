@@ -1,4 +1,5 @@
 #include "UWatchLayoutDialog.h"
+#include "../UContextHelp.h"
 #include "../UWatchTab.h"
 
 #include <QComboBox>
@@ -114,6 +115,9 @@ void UWatchLayoutDialog::buildUi()
     m_applyButton = buttons->button(QDialogButtonBox::Ok);
     connect(buttons, &QDialogButtonBox::accepted, this, &UWatchLayoutDialog::acceptAndApply);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    UContextHelp::assign("watch-window.html#interval", {m_intervalSpin});
+    UContextHelp::assign("watch-window.html#layout", {this, m_presetCombo, m_rowsSpin, m_colsSpin,
+        buttons});
 }
 
 void UWatchLayoutDialog::loadFromTab()

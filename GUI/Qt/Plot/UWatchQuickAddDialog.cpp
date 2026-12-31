@@ -1,5 +1,6 @@
 #include <QGridLayout>
 #include "UWatchQuickAddDialog.h"
+#include "../UContextHelp.h"
 #include "UWatchSourcePickerWidget.h"
 #include "PlotDataAdapter.h"
 #include "../UWatchTab.h"
@@ -212,6 +213,9 @@ UWatchQuickAddDialog::UWatchQuickAddDialog(RDK::UApplication* app,
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     m_acceptButton = buttons->button(QDialogButtonBox::Ok);
     m_acceptButton->setText(tr("Add to chart"));
+    UContextHelp::assign("graph-widget.html#quick", {this, m_targetChart, m_matrixPickMode, m_picker,
+        m_quickPicks, m_addQuickPickBtn, m_removeFavoriteBtn, m_queuedSignals, m_queueCurrentBtn,
+        m_favoriteCurrentBtn, m_removeQueuedBtn, m_clearQueueBtn, buttons});
     connect(buttons, &QDialogButtonBox::accepted, this, [this]() {
         const QVector<SignalRef> selected = selectedSignals();
         if (selected.isEmpty() || !targetIssue().isEmpty())

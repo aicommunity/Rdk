@@ -44,6 +44,10 @@ UComponentPropertyChanger::UComponentPropertyChanger(QWidget *parent, RDK::UAppl
   ui->toolBarControll->addAction(ui->actionSetGlobalOwner);
   ui->toolBarControll->addAction(ui->actionReload);
   ui->toolBarControll->addAction(ui->actionShowXML);
+  UContextHelp::assign("component-property-editor.html", {this});
+  UContextHelp::assign("component-property-editor.html#global", {ui->actionSetGlobal, ui->actionSetGlobalOwner});
+  UContextHelp::assign("component-property-editor.html#reload", {ui->actionReload});
+  UContextHelp::assign("component-property-editor.html#xml", {ui->actionShowXML});
   connect(ui->actionReload, SIGNAL(triggered()), componentsList, SLOT(reloadPropertys()));
   connect(ui->actionSetGlobal, SIGNAL(triggered()), this, SLOT(actionSetGlobal()));
   connect(ui->actionSetGlobalOwner, SIGNAL(triggered()), this, SLOT(actionSetGlobalOwner()));
@@ -137,6 +141,7 @@ void UComponentPropertyChanger::actionSetGlobal()
     return;
 
   UComponentPropertySelectionWidget dialog(this, 3, application);
+  UContextHelp::assign("component-property-editor.html#global", {&dialog});
   QString selected_component_name;
   dialog.setModal(true);
   if (dialog.exec())
@@ -165,6 +170,7 @@ void UComponentPropertyChanger::actionSetGlobalOwner()
     return;
 
   UComponentPropertySelectionWidget dialog(this, 3, application);
+  UContextHelp::assign("component-property-editor.html#global", {&dialog});
   QString selected_component_name;
   dialog.setModal(true);
   if (dialog.exec())
@@ -210,6 +216,7 @@ void UComponentPropertyChanger::actionShowXML()
   if(!propertyXML)
   {
     propertyXML = new UPropertyXMLWidget(this);
+    UContextHelp::assign("component-property-editor.html#xml", {propertyXML});
     connect(propertyXML, &UPropertyXMLWidget::propertiesApplied, this, [this]() {
       if(componentsList)
         componentsList->reloadPropertys(true);

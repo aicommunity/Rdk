@@ -1,6 +1,7 @@
 #include "UiDensity.h"
 #include <QMenuBar>
 #include "UWatch.h"
+#include "UContextHelp.h"
 #include "ui_UWatch.h"
 #include "WindowWorkArea.h"
 #include "Plot/PlotDataAdapter.h"
@@ -46,7 +47,20 @@ UWatch::UWatch(QWidget *parent, RDK::UApplication* app)
         legacyButton->setVisible(m_legacyAction->isVisible());
     });
     connect(m_legacyAction, &QAction::triggered, this, &UWatch::recoverLegacySeries);
-    NMSDK::Gui::UiDensityController::instance()->addMenu(menuBar()->addMenu(ru?"Вид":"View"),ru);
+    UContextHelp::assign("watch-window.html#tabs", {ui->menu->menuAction()});
+    UContextHelp::assign("watch-window.html#sources", {m_legacyAction, legacyButton});
+    UContextHelp::assign("watch-window.html#templates", {ui->actionSave_watch_template,
+        ui->actionLoad_watch_template});
+    UContextHelp::assign("watch-window.html#export", {ui->actionSave_chart, ui->actionSave_all_charts,
+        ui->actionQuick_save});
+    UContextHelp::assign("watch-window.html#series", {ui->actionSeries_settings});
+    UContextHelp::assign("watch-window.html#chart", {ui->actionChart_settings});
+    UContextHelp::assign("watch-window.html#layout", {ui->actionLayout_settings});
+    UContextHelp::assign("watch-window.html#tabs", {this, ui->menu, ui->toolBar, ui->tabWidget,
+        ui->actionCreate_tab});
+    auto* densityMenu = menuBar()->addMenu(ru?"Вид":"View");
+    UContextHelp::assign("watch-window.html#chart", {densityMenu->menuAction()});
+    NMSDK::Gui::UiDensityController::instance()->addMenu(densityMenu,ru);
     ui->actionChart_settings->setCheckable(true);
     ui->actionSeries_settings->setCheckable(true);
     connect(ui->tabWidget, &QTabWidget::currentChanged, this,
@@ -411,6 +425,7 @@ void UWatch::recoverLegacySeries()
     const auto project = application->GetProjectPath();
     const bool ru = m_russian;
     QDialog dialog(this);
+    UContextHelp::assign("watch-window.html#sources", {&dialog});
     dialog.setObjectName("watchLegacyReview");
     dialog.setWindowTitle(ru ? tr("Восстановление наблюдений") : tr("Recover observations"));
     dialog.resize(910, 650);
