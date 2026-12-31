@@ -20,6 +20,7 @@ public:
     
     void showHelp(const QString& topic = QString());
     void setLanguage(const QString& langCode);
+    static QString manualRoot(RDK::UApplication* application);
     
 private slots:
     void onHomeClicked();

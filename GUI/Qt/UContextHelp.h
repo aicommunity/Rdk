@@ -8,6 +8,7 @@
 #include <QMenuBar>
 #include <QPointer>
 #include <QToolButton>
+#include <functional>
 #include <initializer_list>
 
 // A scope owns only F1 events originating in its own widget tree. A nearer
@@ -18,6 +19,9 @@ class UContextHelp final : public QObject
     RDK::UApplication* app;
     QString home,language;
 public:
+    // A nested editor may supply a more precise reference for the current
+    // field. Return false to keep normal topic handling, including menus.
+    std::function<bool(QWidget*)> fieldHelp;
     UContextHelp(QWidget* widget,RDK::UApplication* application,QString start,QString lang)
         :QObject(widget),root(widget),app(application),home(start),language(lang)
     {
@@ -92,6 +96,7 @@ protected:
                 ev->accept();
                 if(ev->type()==QEvent::KeyPress && !key->isAutoRepeat()){
                     QPointer<UContextHelp> scope(this);
+                    if(!menu && !bar && fieldHelp && fieldHelp(target))return true;
                     if(menu){
                         // Closing the outer popup dismisses the entire cascade
                         // without activating the highlighted command.
