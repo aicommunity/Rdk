@@ -363,15 +363,20 @@ void UHelpWindow::onLanguageChanged()
 
 QString UHelpWindow::getHelpPath() const
 {
+    return manualRoot(m_application);
+}
+
+QString UHelpWindow::manualRoot(RDK::UApplication* application)
+{
     QString helpPath;
     const auto testDir=qApp->property("localManualRoot").toString();
     if(!testDir.isEmpty())return testDir;
     
     // Primary: use work directory from application (relative path from work dir)
     // Work directory is typically Bin/Platform/Linux, so ../../Help gives Bin/Help
-    if(m_application)
+    if(application)
     {
-        QString workDir = QString::fromStdString(m_application->GetWorkDirectory());
+        QString workDir = QString::fromStdString(application->GetWorkDirectory());
         if(!workDir.isEmpty())
         {
             QDir workDirObj(workDir);
@@ -455,9 +460,9 @@ QString UHelpWindow::getHelpPath() const
     }
     
     // Last fallback: try Docs/Help
-    if(m_application)
+    if(application)
     {
-        QString workDir = QString::fromStdString(m_application->GetWorkDirectory());
+        QString workDir = QString::fromStdString(application->GetWorkDirectory());
         if(!workDir.isEmpty())
         {
             QDir workDirObj(workDir);
