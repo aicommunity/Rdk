@@ -1,4 +1,5 @@
 #include "UiDensity.h"
+#include "UContextHelp.h"
 #include "UEngineControlStripWidget.h"
 
 #include "UGuiShellController.h"
@@ -57,6 +58,8 @@ UEngineControlStripWidget::~UEngineControlStripWidget() = default;
 void UEngineControlStripWidget::bindHost(UGEngineControlWidget* host)
 {
     m_host = host;
+    if(host && !property("helpScope").toBool())
+        new UContextHelp(this,m_application,"index.html",host->property("designerHelpLanguage").toString());
     if(host && !host->windowTitle().isEmpty())
         setSessionWindowTitle(host->windowTitle());
     rebuildMenusFromHost();
@@ -75,6 +78,8 @@ void UEngineControlStripWidget::mirrorMenu(QMenu* src, QMenu* dst)
 {
     if(!src || !dst)
         return;
+    dst->setProperty("helpTopic",src->property("helpTopic"));
+    dst->menuAction()->setProperty("helpTopic",src->menuAction()->property("helpTopic"));
     dst->clear();
     for(QAction* action : src->actions())
     {

@@ -394,6 +394,7 @@ UGEngineControlWidget::UGEngineControlWidget(QWidget *parent, RDK::UApplication 
         closeBtn->setToolTip(tr("Close"));
         connect(closeBtn, &QToolButton::clicked, ui->dockWidgetLoger, &QWidget::close);
 
+        UContextHelp::assign("designer.html#layout", {floatBtn, closeBtn});
         titleLayout->addWidget(floatBtn);
         titleLayout->addWidget(closeBtn);
         ui->dockWidgetLoger->setTitleBarWidget(titleBar);
@@ -530,7 +531,7 @@ UGEngineControlWidget::UGEngineControlWidget(QWidget *parent, RDK::UApplication 
         resize(1200,680);
         NMSDK::Gui::UiDensityController::fit(this);
     };
-    view->addAction("Restore window layout",this,resetLayout);
+    auto* restoreLayout=view->addAction("Restore window layout",this,resetLayout);
     auto* resetUi=view->addAction("Reset interface preferences",this,[=]{
         resetLayout();
         auto user=NMSDK::Gui::preferences();
@@ -541,10 +542,12 @@ UGEngineControlWidget::UGEngineControlWidget(QWidget *parent, RDK::UApplication 
         user.setValue("Startup/Theme","Modern Light");
     });
     resetUi->setObjectName("resetUi");
+    UContextHelp::assign("designer.html#layout", {restoreLayout, resetUi});
     createWorkspaceLayoutMenu();
     QAction* componentGuiHostAction = ui->menuWindow->addAction(tr("Component GUI Tab Host..."));
     connect(componentGuiHostAction, &QAction::triggered, this, [this]() { promptAndOpenComponentGuiTabHost(); });
     QAction* componentGuiSecondaryHostAction = ui->menuWindow->addAction(tr("Component GUI Secondary Host..."));
+    UContextHelp::assign("designer.html#hosts", {componentGuiHostAction, componentGuiSecondaryHostAction});
     connect(componentGuiSecondaryHostAction, &QAction::triggered, this, &UGEngineControlWidget::showComponentGuiSecondaryHostWindow);
 
     updateRecentConfigsMenu();
@@ -589,6 +592,7 @@ UGEngineControlWidget::UGEngineControlWidget(QWidget *parent, RDK::UApplication 
         language = QSettings("NeuroModeler","NeuroModeler").value("Startup/Language").toString();
     if (language != "en" && language != "ru")
         language = QLocale::system().language() == QLocale::Russian ? "ru" : "en";
+    setProperty("designerHelpLanguage", language);
     guide = new UContextHelp(this,application,"index.html",language);
     UContextHelp::assign("configuration-wizard.html", {ui->actionCreateConfig, ui->actionConfigOptions, createConfigurationWizardWidget});
     UContextHelp::assign("designer.html#open", {ui->actionLoadConfig, ui->actionCreateSimple, ui->actionCloseConfig, ui->actionExit});
@@ -2785,7 +2789,7 @@ static QMenu* ensureTopLevelMenu(QMenuBar* menuBar, const QString& title,
             return menu;
     }
 
-    QMenu* menu = new QMenu(title);
+    QMenu* menu = new QMenu(title, menuBar);
     if(insertBeforeTitle.isEmpty())
     {
         menuBar->addMenu(menu);
@@ -2888,6 +2892,7 @@ void UGEngineControlWidget::registerCustomWidget(const UCustomWidgetDescriptor &
         if(currentMenu)
         {
             QAction *action = currentMenu->addAction(descriptor.title);
+            UContextHelp::assign("designer.html#hosts", {action});
             if (!descriptor.shortcut.isEmpty())
             {
                 action->setShortcut(descriptor.shortcut);
@@ -3719,6 +3724,7 @@ void UGEngineControlWidget::showComponentGuiHostMenu(UVisualControllerWidget* wi
     QAction* attachAction = menu.addAction("Attach to MDI");
     QAction* moveToTabHostAction = menu.addAction("Move to Tab Host...");
     QAction* moveToSecondaryDockAction = menu.addAction("Move to Secondary Host");
+    UContextHelp::assign("designer.html#hosts", {detachAction, attachAction, moveToTabHostAction, moveToSecondaryDockAction});
     detachAction->setEnabled(mode == UComponentGuiHostMode::Mdi ||
                              mode == UComponentGuiHostMode::TabHost ||
                              mode == UComponentGuiHostMode::SecondaryDock);
@@ -3837,6 +3843,11 @@ void UGEngineControlWidget::ensureComponentGuiQuickActionsInstalled(UVisualContr
     {
         panel = new QWidget(widget);
         panel->setObjectName(QStringLiteral("ComponentGuiQuickActionsPanel"));
+        // Docked and floating forms need the same menu as MDI tabs.
+        panel->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(panel, &QWidget::customContextMenuRequested, this, [this, widget, panel](const QPoint& point) {
+            showComponentGuiHostMenu(widget, panel->mapToGlobal(point));
+        });
         panel->setStyleSheet(QStringLiteral(
             "QWidget#ComponentGuiQuickActionsPanel {"
             " background: rgba(40,40,40,120);"
@@ -3864,6 +3875,9 @@ void UGEngineControlWidget::ensureComponentGuiQuickActionsInstalled(UVisualContr
         QToolButton* toTab = makeButton(QStringLiteral("To Tab"), tr("Move to Tab Host"));
         QToolButton* toSecondary = makeButton(QStringLiteral("To Secondary"), tr("Move to Secondary Host"));
 
+        // The form can leave the Designer tree when detached.
+        new UContextHelp(panel,application,"index.html",property("designerHelpLanguage").toString());
+        UContextHelp::assign("designer.html#hosts", {toMdi, toTab, toSecondary});
         connect(toMdi, &QToolButton::clicked, this, [this, widget]() {
             UComponentGuiContext context;
             if(!m_componentGuiService.tryGetContextByWidget(widget, context))
@@ -4093,6 +4107,8 @@ void UGEngineControlWidget::createThemeMenu()
     m_darkThemeAction->setCheckable(true);
     themeGroup->addAction(m_darkThemeAction);
 
+    UContextHelp::assign("designer.html#theme", {m_lightThemeAction, m_darkThemeAction});
+
     // Connect theme actions
     connect(m_lightThemeAction, &QAction::triggered, this, [this]() {
         switchToTheme("Modern Light");
@@ -4157,12 +4173,14 @@ void UGEngineControlWidget::createWorkspaceLayoutMenu()
         QAction* apply = workspaceMenu->addAction(label);
         connect(apply, &QAction::triggered, this, [this, key]() { applyNamedWorkspace(key); });
         QAction* save = workspaceMenu->addAction(tr("Save as \"%1\"…").arg(label));
+        UContextHelp::assign("designer.html#preset", {apply, save});
         connect(save, &QAction::triggered, this, [this, key]() { captureNamedWorkspace(key); });
     }
     workspaceMenu->addSeparator();
     QAction* reset = workspaceMenu->addAction(tr("Reset to factory layout"));
     connect(reset, &QAction::triggered, this, [this]() { applyNamedWorkspace(QStringLiteral("factory")); });
     QAction* captureFactory = workspaceMenu->addAction(tr("Capture factory layout"));
+    UContextHelp::assign("designer.html#preset", {reset, captureFactory});
     connect(captureFactory, &QAction::triggered, this, [this]() { captureNamedWorkspace(QStringLiteral("factory")); });
 
     ui->menuWindow->addSeparator();
@@ -4227,6 +4245,7 @@ void UGEngineControlWidget::updateRecentConfigsMenu()
         if (displayName.isEmpty())
             displayName = path;
         QAction* action = ui->menuRecentConfigs->addAction(displayName);
+        UContextHelp::assign("designer.html#open", {action});
         action->setData(path);
         action->setToolTip(path);
         connect(action, &QAction::triggered, this, [this, path]() { loadProjectExternal(path); });
