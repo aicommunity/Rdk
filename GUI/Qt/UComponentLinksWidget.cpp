@@ -1,5 +1,6 @@
 #include "UiDensity.h"
 #include "UComponentLinksWidget.h"
+#include "UContextHelp.h"
 #include "ui_UComponentLinksWidget.h"
 
 #include "rdk_application.h"
@@ -12,6 +13,9 @@ UComponentLinksWidget::UComponentLinksWidget(QWidget *parent, RDK::UApplication 
     ui(new Ui::UComponentLinksWidget)
 {
     ui->setupUi(this);
+    UContextHelp::assign("component-links-widget.html#break", {ui->treeWidgetLinks, ui->pushButtonBreakLink});
+    UContextHelp::assign("component-links-widget.html#nested", {ui->hideInternalLinksCheckBox});
+    UContextHelp::assign("component-links-widget.html#close", {ui->autoCloseDisableCheckBox, ui->pushButtonCancel});
     UpdateInterval = 0; //пїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅ пїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅ
     setAccessibleName("UComponentLinksWidget"); // пїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ
     ui->treeWidgetInputs->header()->setVisible(true);
@@ -41,6 +45,13 @@ UComponentLinksWidget::~UComponentLinksWidget()
 
 void UComponentLinksWidget::AUpdateInterface()
 {
+    // This form is reused. Restore both port topics after switching outputs.
+    if(mode == 3) {
+        UContextHelp::assign("component-links-widget.html#switch", {ui->treeWidgetOutputs, ui->treeWidgetInputs, ui->pushButtonCreateLink});
+    } else {
+        UContextHelp::assign("component-links-widget.html#ports", {ui->treeWidgetOutputs, ui->treeWidgetInputs});
+        UContextHelp::assign("component-links-widget.html#create", {ui->pushButtonCreateLink});
+    }
     switch(mode)
     {
     case 0:
