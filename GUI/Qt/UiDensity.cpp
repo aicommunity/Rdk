@@ -52,11 +52,16 @@ void UiDensityController::setPlotMode(PlotDensity mode) {
     refresh();
 }
 void UiDensityController::addMenu(QMenu* view,bool ru) {
-    auto choices=[this,view](QString title,QStringList labels,bool plot){
+    // Both laboratories supply a topic before constructing the submenus.
+    const auto ownerTopic=view->menuAction()->property("helpTopic").toString();
+    const auto topic=ownerTopic.isEmpty()?QStringLiteral("index.html#mode"):ownerTopic;
+    auto choices=[this,view,topic](QString title,QStringList labels,bool plot){
         auto* menu=view->addMenu(title);
+        menu->menuAction()->setProperty("helpTopic",topic);
         auto* group=new QActionGroup(menu);
         for(int i=0;i<labels.size();++i) {
             auto* action=menu->addAction(labels[i]);
+            action->setProperty("helpTopic",topic);
             group->addAction(action);action->setCheckable(true);
             action->setObjectName(QString(plot?"plotDensity%1":"uiDensity%1").arg(i));
             connect(menu,&QMenu::aboutToShow,action,[=]{action->setChecked(i==(plot?int(plots):int(density)));});
