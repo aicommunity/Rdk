@@ -5,6 +5,7 @@
 #include "ProjectDisk.h"
 #include "VerifiedSave.h"
 #include "ProjectFileSet.h"
+#include "ProjectReferences.h"
 #include "ProjectSettingsOutput.h"
 #include "../Engine/ProjectRevision.h"
 #include <algorithm>
@@ -20,11 +21,6 @@
 namespace RDK::project_files
 {
 namespace {
-struct Conflict final : std::runtime_error
-{
- Conflict():std::runtime_error("Project files changed since they were opened") {}
-};
-
 struct PathOrder
 {
  bool operator()(const fs::path& a,const fs::path& b) const
@@ -36,12 +32,6 @@ struct PathOrder
 #endif
  }
 };
-
-fs::path location(const fs::path& path)
-{
- if(path.empty() || path.filename().empty()) throw std::runtime_error("Missing project filename");
- return fs::weakly_canonical(fs::absolute(path).parent_path())/path.filename();
-}
 
 // There is a significant difference between an absent file and an empty one.
 // Hash bytes rather than timestamps. SDK builds without Qt keep exact bytes.
@@ -87,21 +77,17 @@ fs::path projectFile(const UApplication& app)
  return location(app.GetProjectPath()+app.GetProjectFileName());
 }
 
-// Match OpenProject: bare names are project relative, legacy references
-// with directory components are passed directly to the file API.
-fs::path channelFile(const UApplication& app,const std::string& name)
-{
- return location(extract_file_path(name).empty()?app.GetProjectPath()+name:name);
-}
-
-Documents references(const UApplication& app,const TProjectConfig& config,bool allStates=false)
+Documents references(const UApplication& app,const TProjectConfig& config,ReferencePaths& paths,
+                     const ReferencePaths* previous=nullptr,bool allStates=false)
 {
  Documents docs;
  const auto local=[&](const std::string& name){
-  if(!name.empty())docs.try_emplace(location(app.GetProjectPath()+name));
+  if(!name.empty())docs.try_emplace(paths.local(name));
  };
  const auto include=[&](const std::string& name){
-  if(!name.empty())docs.try_emplace(channelFile(app,name));
+  if(name.empty())return;
+  if(previous)paths.retain(*previous,name);
+  docs.try_emplace(paths.bind(name));
  };
  docs.try_emplace(projectFile(app));
  local("History.xml");
@@ -162,10 +148,11 @@ bool portableNames(const Names& names)
  return true;
 }
 
-void checkNames(const UApplication& app,const TProjectConfig& config,const fs::path& dir,const Names& names)
+void checkNames(const UApplication& app,const TProjectConfig& config,const fs::path& dir,const Names& names,const ReferencePaths& opened)
 {
  if(names.empty())return;
- const auto reserved=references(app,config,true);
+ auto paths=opened.next();
+ const auto reserved=references(app,config,paths,&opened,true);
  for(const auto& name:names)
  {
   const auto path=dir/name;
@@ -193,6 +180,7 @@ struct Version
 {
  fs::path file;
  Documents documents;
+ ReferencePaths paths;
  Names registered;
  const char* status="failed";
  bool writing=false;
@@ -225,11 +213,12 @@ struct Applications
  }
 };
 
-void beginProject(const UApplication& app,Documents current)
+void beginProject(const UApplication& app,Documents current,ReferencePaths paths)
 {
  auto& version=Applications::get(app);
  version.file=projectFile(app);
  version.documents=std::move(current);
+ version.paths=std::move(paths);
  version.registered.clear();
  version.status="failed";
 }
@@ -252,6 +241,7 @@ void moveProject(const UApplication& app)
    return;
   }
  }
+ v.paths.moved(next.parent_path());
  v.file=next;
  v.documents.swap(rebased);
 }
@@ -260,6 +250,7 @@ void checkOpening(const UApplication& app,FileSet& files)
 {
  auto& v=Applications::get(app);
  if(!app.GetProjectOpenFlag() || v.file.empty() || v.file!=projectFile(app))throw Conflict();
+ v.paths.verify();
  checkAll(files,v.documents);
 }
 
@@ -312,7 +303,7 @@ bool update(UApplication& app,Prepare prepare, bool* unchanged=nullptr,const TPr
   checkOpening(app,files);
   const auto& config=full?*full:app.GetProjectConfig();
   const auto dir=version.file.parent_path();
-  checkNames(app,config,dir,version.registered);
+  checkNames(app,config,dir,version.registered,version.paths);
   if(version.review && version.review->extra)
   {
    const auto& payload=*version.review->extra;
@@ -324,7 +315,8 @@ bool update(UApplication& app,Prepare prepare, bool* unchanged=nullptr,const TPr
   if(!targets.empty() && (!unchanged || !*unchanged))
   {
    const bool configuration=targets.front()==version.file;
-   Documents next=configuration?references(app,config):version.documents;
+   auto paths=configuration?version.paths.next():version.paths;
+   Documents next=configuration?references(app,config,paths,&version.paths):version.documents;
    for(const auto& name:version.registered)next.try_emplace(dir/name);
    for(const auto& path:targets)next.try_emplace(path);
    for(auto& d:next)
@@ -335,6 +327,7 @@ bool update(UApplication& app,Prepare prepare, bool* unchanged=nullptr,const TPr
    }
    const auto beforePublish=[&]{
     if(opening!=ProjectRevision::opening())throw Conflict();
+    paths.verify();
     checkAll(files,next);
    };
    beforePublish();
@@ -347,10 +340,12 @@ bool update(UApplication& app,Prepare prepare, bool* unchanged=nullptr,const TPr
      next.at(path)=observed;
     }
     checkAll(files,next);
+    paths.verify();
     if(configuration)verifyConfiguration(app,config);
     if(version.review)version.review->check(*full,targets);
    },beforePublish);
    version.documents.swap(next);
+   version.paths=std::move(paths);
   }
   version.status="saved";
   return true;
@@ -420,7 +415,7 @@ bool trackDocuments(UApplication& app,const std::vector<std::string>& names)
   registered.insert(names.begin(),names.end());
   if(!portableNames(registered))return false;
   const auto dir=v.file.parent_path();
-  checkNames(app,app.GetProjectConfig(),dir,registered);
+  checkNames(app,app.GetProjectConfig(),dir,registered,v.paths);
   docs=v.documents;
   for(const auto& name:names)
   {
