@@ -8,6 +8,7 @@
 #include <memory>
 #include "ProjectFileChecks.h"
 #include "UiDensity.h"
+#include "WindowWorkArea.h"
 #include "NmsdkQtCompat.h"
 #include "UGEngineControlWidget.h"
 #include "ui_UGEngineControllWidget.h"
@@ -584,6 +585,13 @@ UGEngineControlWidget::UGEngineControlWidget(QWidget *parent, RDK::UApplication 
         });
     }
 
+    // Apply the default once, before personal or legacy settings restore the actual layout.
+    if (isWindow() && screen()) {
+        const auto initial = NMSDK::Gui::designerInitialSize(size(), screen()->availableGeometry().size(),
+            NMSDK::Gui::preferences().contains("Ui/v1/Windows/Designer/geometry"));
+        if (initial != size())
+            resize(initial);
+    }
     readSettings();
 
     aboutDialog = 0;
