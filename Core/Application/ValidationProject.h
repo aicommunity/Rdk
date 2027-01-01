@@ -50,7 +50,16 @@ public:
   const auto original=location(file);
   originals.emplace(original,fingerprint(original));
   ReferencePaths paths(original.parent_path());
-  const auto dir=fs::temp_directory_path()/("nmsdk_validate_"+std::to_string(std::random_device{}())+
+  // A transient entry inside the source tree is observable even after cleanup.
+  // An input project below the system temp directory is valid.
+  const auto temp=fs::canonical(fs::temp_directory_path());
+  for(auto parent=temp;;parent=parent.parent_path())
+  {
+   if(fs::equivalent(parent,original.parent_path()))
+    throw std::runtime_error("Validation workspace must be outside the project directory");
+   if(parent==parent.root_path())break;
+  }
+  const auto dir=temp/("nmsdk_validate_"+std::to_string(std::random_device{}())+
                                            "_"+std::to_string(std::random_device{}()));
   if(!fs::create_directory(dir))throw std::runtime_error("Cannot reserve validation directory");
   directory=dir;
