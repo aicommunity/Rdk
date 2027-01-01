@@ -196,6 +196,7 @@ UModernDiagramWidget::UModernDiagramWidget(QWidget *parent)
 
 UModernDiagramWidget::~UModernDiagramWidget()
 {
+    m_viewportManager->rememberRoot(true);
     if(!m_externalSourceDirtyKeys.isEmpty())
         saveExternalSourcePositionsToSettings();
     if(!m_externalSinkDirtyKeys.isEmpty())
@@ -280,6 +281,7 @@ void UModernDiagramWidget::SetComponentName(const QString& name)
 {
     if(m_componentName == name)
         return;
+    m_viewportManager->rememberRoot(true);
     m_componentName = name;
     // Drill updates GUI diagram_scope only — do not Env_Select (TD-111 reverted).
     emit diagramScopeChanged(name);
@@ -377,6 +379,7 @@ void UModernDiagramWidget::Reload()
         m_mainView->setUpdatesEnabled(false);
 
     // Удалено избыточное логирование - создавало спам в INFO логах
+    m_viewportManager->rememberRoot(false);
     clearScene();
     buildScene();
 
@@ -455,6 +458,7 @@ const QSet<UModernDiagramNodeItem*>& UModernDiagramWidget::testGetComponentsWith
 
 void UModernDiagramWidget::clearDiagram()
 {
+    m_viewportManager->rememberRoot(true);
     const bool scopeChanged = !m_componentName.isEmpty();
     clearScene();
     m_componentName.clear();
@@ -1212,7 +1216,7 @@ void UModernDiagramWidget::resizeEvent(QResizeEvent *event)
     QWidget::resizeEvent(event);
     if(auto* label=findChild<QLabel*>("diagramSearchLabel"))
         label->setVisible(width()>=label->sizeHint().width()+310);
-
+    QTimer::singleShot(0, this, [this] {m_viewportManager->fitFreshRoot();});
 }
 
 void UModernDiagramWidget::keyPressEvent(QKeyEvent *event)
