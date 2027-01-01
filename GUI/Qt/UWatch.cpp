@@ -1,6 +1,11 @@
 #include "UiDensity.h"
 #include <QMenuBar>
 #include "UWatch.h"
+#include "UGEngineControlWidget.h"
+#include "UGuiShellController.h"
+#include "UGuiWindowActivation.h"
+#include <QAction>
+#include <QApplication>
 #include "UContextHelp.h"
 #include "ui_UWatch.h"
 #include "WindowWorkArea.h"
@@ -60,6 +65,35 @@ UWatch::UWatch(QWidget *parent, RDK::UApplication* app)
         ui->actionCreate_tab});
     auto* densityMenu = menuBar()->addMenu(ru?"Вид":"View");
     UContextHelp::assign("watch-window.html#chart", {densityMenu->menuAction()});
+    if(auto* designer = qobject_cast<UGEngineControlWidget*>(parent))
+    {
+        auto* back = densityMenu->addAction(ru ? tr("К Проектировщику") : tr("Back to Designer"));
+        back->setObjectName("watchBackToDesigner");
+        back->setShortcut(QKeySequence(Qt::Key_F6));
+        back->setShortcutContext(Qt::WindowShortcut);
+        back->setAutoRepeat(false);
+        addAction(back);
+        UContextHelp::assign("watch-window.html#tabs", {back});
+        connect(back, &QAction::triggered, designer, [this, designer] {
+            auto* shell = designer->shellController();
+            if(!isVisible() || QApplication::activeModalWidget() || (shell && shell->isExiting()))
+                return;
+            // A suspended scenario hides its workspace and its separate strip.
+            const bool hidden = !designer->isVisible();
+            if(hidden && !(shell && shell->isStripVisible()))
+                return;
+            // Use the ordinary close path so the window manager restores the frame.
+            // This persistent Watch keeps its tabs, inspector and plot ranges.
+            if(testAttribute(Qt::WA_DeleteOnClose) || !close())
+                return;
+            if(hidden)
+                shell->showWorkspace();
+            if(designer->isMinimized())
+                designer->setWindowState(designer->windowState() & ~Qt::WindowMinimized);
+            UGuiWindowActivation::raiseAndActivateWidget(designer);
+        });
+        densityMenu->addSeparator();
+    }
     NMSDK::Gui::UiDensityController::instance()->addMenu(densityMenu,ru);
     ui->actionChart_settings->setCheckable(true);
     ui->actionSeries_settings->setCheckable(true);
