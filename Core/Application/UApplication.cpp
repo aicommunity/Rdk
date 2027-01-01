@@ -15,6 +15,7 @@
 #include "UEngineControlThread.h"
 #include "ProjectSettingsOutput.h"
 #include "ProjectDiskState.h"
+#include "ValidationProject.h"
 
 #include <algorithm>
 #include <cctype>
@@ -491,6 +492,7 @@ bool UApplication::SetProjectOpenFlag(bool value)
   auto& previous=project_files::Applications::get(*this);
   previous.file.clear();
   previous.documents.clear();
+  previous.paths={};
   previous.status="failed";
  }
  CalcAppCaption();
@@ -1655,6 +1657,19 @@ bool UApplication::CreateAutocreatedProject(const std::string& model_classname,
 /// Создает проект (через сохранение и открытие)
 bool UApplication::CreateProject(const std::string &file_name, RDK::TProjectConfig &project_config)
 {
+ project_files::ReferencePaths opened;
+ std::string destination;
+ try
+ {
+  const auto path=project_files::location(file_name);
+  opened=project_files::ReferencePaths(path.parent_path());
+  destination=path.string();
+ }
+ catch(const std::exception& e)
+ {
+  RLOG(RDK_EX_ERROR,RDK_SYS_MESSAGE,"sys",std::string("Core-CreateProject: ")+e.what());
+  return false;
+ }
  if(!CloseProject()) return false;
  // SaveProject runs before the first OpenProject, including when a previous
  // load failed without setting ProjectOpenFlag. Start with no inherited XML.
@@ -1691,14 +1706,14 @@ bool UApplication::CreateProject(const std::string &file_name, RDK::TProjectConf
   }
  }
 
- SetProjectPath(extract_file_path(file_name));
+ SetProjectPath(extract_file_path(destination));
  MirrorLogsToWorkDirFlag=project_config.EventsLogFlag;
  SetProjectOpenFlag(true);
  Project->SetConfig(project_config);
  Project->SetForceNewConfigFilesStructure(true);
  Project->SetProjectPath(ProjectPath);
- ProjectFileName=extract_file_name(file_name);
- project_files::beginProject(*this,{});
+ ProjectFileName=extract_file_name(destination);
+ project_files::beginProject(*this,{},std::move(opened));
 
  if(SaveProject())
  {
@@ -2029,13 +2044,15 @@ bool UApplication::UpdateProject(RDK::TProjectConfig &project_config)
 }
 
 /// Открывает проект с диагностикой
-bool UApplication::OpenProject(const std::string &filename, TProjectLoadDiagnostics* diagnostics)
+bool UApplication::OpenProject(const std::string &input, TProjectLoadDiagnostics* diagnostics)
 {
  if(diagnostics) *diagnostics = TProjectLoadDiagnostics();
  std::unique_ptr<project_files::FileSet> snapshot;
  project_files::Stamp original;
+ std::string filename;
  try
  {
+  filename=project_files::location(input).string();
   // Recover before abandoning an open model. An autosave of that model may
   // itself need this directory, so reacquire the lock after CloseProject.
   snapshot=std::make_unique<project_files::FileSet>(filename);
@@ -2082,10 +2099,13 @@ RLOG(RDK_EX_INFO, RDK_SYS_MESSAGE, "sys", std::string("Open configuration ") + f
 
  TProjectConfig config=Project->GetConfig();
  project_files::Documents opened;
+ project_files::ReferencePaths paths;
  try
  {
-  opened=project_files::references(*this,config);
+  paths=project_files::ReferencePaths(project_files::projectFile(*this).parent_path());
+  opened=project_files::references(*this,config,paths);
   project_files::capture(*snapshot,opened);
+  paths.verify();
   if(opened.at(project_files::projectFile(*this))!=original)
    throw project_files::Conflict();
  }
@@ -2138,7 +2158,7 @@ try{
   std::string rtf_path;
   if(!config.DescriptionFileName.empty())
   {
-   rtf_path = ProjectPath + config.DescriptionFileName;
+   rtf_path = paths.local(config.DescriptionFileName).string();
   }
   else
   {
@@ -2202,17 +2222,8 @@ try{
 
    if(channel_config.PredefinedStructure == 0 && !channel_config.ModelFileName.empty())
    {
-	std::string model_file_path;
-	if(extract_file_path(channel_config.ModelFileName).empty())
-	{
-	 model_file_path = ProjectPath+channel_config.ModelFileName;
-	 is_loaded=LoadModelFromFile(i,model_file_path, diagnostics);
-	}
-	else
-	{
-	 model_file_path = channel_config.ModelFileName;
-	 is_loaded=LoadModelFromFile(i,model_file_path, diagnostics);
-	}
+	const auto model_file_path=paths.file(channel_config.ModelFileName).string();
+	is_loaded=LoadModelFromFile(i,model_file_path, diagnostics);
 
 	if(!is_loaded)
 	{
@@ -2230,17 +2241,8 @@ try{
 
    if(!channel_config.ParametersFileName.empty())
    {
-	std::string params_file_path;
-	if(extract_file_path(channel_config.ParametersFileName).empty())
-	{
-	 params_file_path = ProjectPath+channel_config.ParametersFileName;
-	 is_loaded=LoadParametersFromFile(i,params_file_path);
-	}
-	else
-	{
-	 params_file_path = channel_config.ParametersFileName;
-	 is_loaded=LoadParametersFromFile(i,params_file_path);
-	}
+	const auto params_file_path=paths.file(channel_config.ParametersFileName).string();
+	is_loaded=LoadParametersFromFile(i,params_file_path);
 
  	if(!is_loaded)
 	{
@@ -2258,17 +2260,8 @@ try{
    {
 	if(!channel_config.StatesFileName.empty())
 	{
-	 std::string states_file_path;
-	 if(extract_file_path(channel_config.StatesFileName).empty())
-	 {
-	  states_file_path = ProjectPath+channel_config.StatesFileName;
-	  is_loaded=LoadStatesFromFile(i,states_file_path);
-	 }
-	 else
-	 {
-	  states_file_path = channel_config.StatesFileName;
-	  is_loaded=LoadStatesFromFile(i,states_file_path);
-	 }
+	 const auto states_file_path=paths.file(channel_config.StatesFileName).string();
+	 is_loaded=LoadStatesFromFile(i,states_file_path);
 
 	 if(!is_loaded)
 	 {
@@ -2353,17 +2346,8 @@ try{
 
  if(!config.InterfaceFileName.empty())
  {
-  std::string interface_file_path;
-  if(extract_file_path(config.InterfaceFileName).empty())
-  {
-   interface_file_path = ProjectPath+config.InterfaceFileName;
-   is_loaded=InterfaceXml.LoadFromFile(interface_file_path,"Interfaces");
-  }
-  else
-  {
-   interface_file_path = config.InterfaceFileName;
-   is_loaded=InterfaceXml.LoadFromFile(interface_file_path,"Interfaces");
-  }
+  const auto interface_file_path=paths.file(config.InterfaceFileName).string();
+  is_loaded=InterfaceXml.LoadFromFile(interface_file_path,"Interfaces");
 
   if(!is_loaded)
   {
@@ -2383,7 +2367,8 @@ try{
  RDK::UIVisualControllerStorage::LoadParameters(InterfaceXml);
 
  project_files::checkAll(*snapshot,opened);
- project_files::beginProject(*this,std::move(opened));
+ paths.verify();
+ project_files::beginProject(*this,std::move(opened),std::move(paths));
  SetProjectOpenFlag(true);
  snapshot.reset();
  EngineControl->StartEngineStateThread();
@@ -2456,6 +2441,7 @@ bool UApplication::SaveProject(void)
  std::string projectBytes,layoutBytes;
 
  const bool committed=project_files::update(*this,[&](project_files::FileSet& files){
+ const auto& paths=project_files::Applications::get(*this).paths;
  const auto configuration=files.stage(ProjectPath+ProjectFileName);
  const auto saveXml=[this](const std::string& path, const USerStorageXML& xml)
  {
@@ -2549,7 +2535,7 @@ bool UApplication::SaveProject(void)
  auto& config=effective;
 
  if(!config.DescriptionFileName.empty() &&
-    !SaveFileSafe(files.stage(ProjectPath+config.DescriptionFileName),config.ProjectDescription,"save.tmp",3))
+    !SaveFileSafe(files.stage(paths.local(config.DescriptionFileName)),config.ProjectDescription,"save.tmp",3))
  {
   success=false;
   RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("Core-SaveProject: Cannot write description: ")+config.DescriptionFileName);
@@ -2557,10 +2543,7 @@ bool UApplication::SaveProject(void)
 
  if(!config.InterfaceFileName.empty() && !skip_interface_file)
  {
-  if(extract_file_path(config.InterfaceFileName).empty())
-   is_saved=saveXml(files.stage(ProjectPath+config.InterfaceFileName),pendingLayout);
-  else
-   is_saved=saveXml(files.stage(config.InterfaceFileName),pendingLayout);
+  is_saved=saveXml(files.stage(paths.file(config.InterfaceFileName,true)),pendingLayout);
  }
  else if(config.InterfaceFileName.empty() && !skip_interface_file)
  {
@@ -2577,19 +2560,13 @@ bool UApplication::SaveProject(void)
   if(Core_SelectChannel(i)!=RDK_SUCCESS)return false;
 
   TProjectChannelConfig &channel_config=config.ChannelsConfig[i];
-  if(extract_file_path(channel_config.ModelFileName).empty())
-   is_saved=SaveModelToFile(i,files.stage(ProjectPath+channel_config.ModelFileName));
-  else
-   is_saved=SaveModelToFile(i,files.stage(channel_config.ModelFileName));
+  is_saved=SaveModelToFile(i,files.stage(paths.file(channel_config.ModelFileName,true)));
 
   success=success && is_saved;
   if(!is_saved)
    RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("Core-SaveProject: Can't save model file: ") + channel_config.ModelFileName);
 
-  if(extract_file_path(channel_config.ParametersFileName).empty())
-   is_saved=SaveParametersToFile(i,files.stage(ProjectPath+channel_config.ParametersFileName));
-  else
-   is_saved=SaveParametersToFile(i,files.stage(channel_config.ParametersFileName));
+  is_saved=SaveParametersToFile(i,files.stage(paths.file(channel_config.ParametersFileName,true)));
 
   success=success && is_saved;
   if(!is_saved)
@@ -2600,10 +2577,7 @@ bool UApplication::SaveProject(void)
 
   if(config.ProjectAutoSaveStatesFlag)
   {
-   if(extract_file_path(channel_config.StatesFileName).empty())
-	is_saved=SaveStatesToFile(i,files.stage(ProjectPath+channel_config.StatesFileName));
-   else
-	is_saved=SaveStatesToFile(i,files.stage(channel_config.StatesFileName));
+   is_saved=SaveStatesToFile(i,files.stage(paths.file(channel_config.StatesFileName,true)));
 
    success=success && is_saved;
    if(!is_saved)
@@ -2931,10 +2905,15 @@ void UApplication::ReloadParameters(void)
 
  if(!params_file_name.empty())
  {
-  if(extract_file_path(params_file_name).empty())
-   LoadParametersFromFile(channel_index, ProjectPath+params_file_name);
-  else
-   LoadParametersFromFile(channel_index, params_file_name);
+  try
+  {
+   const auto& paths=project_files::Applications::get(*this).paths;
+   LoadParametersFromFile(channel_index,paths.file(params_file_name).string());
+  }
+  catch(const std::exception& e)
+  {
+   RLOG(RDK_EX_ERROR,RDK_SYS_MESSAGE,"sys",std::string("ReloadParameters: ")+e.what());
+  }
  }
 }
 
@@ -3153,8 +3132,7 @@ bool UApplication::CloneChannel(int source_id, int cloned_id)
    std::string data;
    if(!name.empty())
    {
-    // Match OpenProject's resolution of legacy paths with a directory.
-    const auto path=extract_file_path(name).empty()?root/name:fs::path(name);
+    const auto path=project_files::Applications::get(*this).paths.file(name);
     if(fs::symlink_status(path).type()!=fs::file_type::not_found)
     {
      files.includeFile(path);
@@ -3800,279 +3778,28 @@ TProjectLoadDiagnostics UApplication::ValidateProject(const std::string &filenam
 {
  TProjectLoadDiagnostics diagnostics;
 
- // Сохраняем оригинальный путь к project.ini
- std::string original_project_file = filename;
- std::string project_path_orig = extract_file_path(original_project_file);
-
- // Создаем временную директорию для копий файлов проекта
- // Это гарантирует, что оригинальные файлы не будут изменены при валидации
- std::string temp_dir;
- std::string temp_project_file;
- std::vector<std::string> temp_files_to_cleanup;
-
+ project_files::ValidationProject copy;
+ std::string validation_project_file;
  try
  {
-  // Создаем временную директорию
-  std::filesystem::path temp_base = std::filesystem::temp_directory_path();
-  std::string project_name = extract_file_name(original_project_file);
-  if(project_name.size() > 4 && project_name.substr(project_name.size() - 4) == ".ini")
-  {
-   project_name = project_name.substr(0, project_name.size() - 4);
-  }
-
-  // Создаем уникальное имя директории с временной меткой
-  std::time_t now = std::time(nullptr);
-  char time_str[64];
-  std::strftime(time_str, sizeof(time_str), "%Y%m%d_%H%M%S", std::localtime(&now));
-  std::string temp_dir_name = std::string("nmsdk_validate_") + project_name + "_" + time_str;
-  temp_dir = (temp_base / temp_dir_name).string();
-
-  if(!std::filesystem::create_directories(temp_dir))
-  {
-   RLOG(RDK_EX_WARNING, RDK_SYS_MESSAGE, "sys", std::string("Failed to create temp directory for validation: ") + temp_dir);
-   // Продолжаем без временных копий (fallback к оригинальной логике)
-   temp_dir.clear();
-  }
-  else
-  {
-   RLOG(RDK_EX_INFO, RDK_SYS_MESSAGE, "sys", std::string("Created temp directory for validation: ") + temp_dir);
-  }
+  if(GetProjectOpenFlag())throw std::runtime_error("Validation requires an idle application");
+  validation_project_file=copy.make(filename);
  }
  catch(const std::exception& e)
  {
-  RLOG(RDK_EX_WARNING, RDK_SYS_MESSAGE, "sys", std::string("Exception creating temp directory: ") + e.what());
-  temp_dir.clear();
+  diagnostics.isValid=false;
+  diagnostics.errors.push_back(std::string("Cannot prepare validation copy: ")+e.what());
+  return diagnostics;
  }
 
- // Если удалось создать временную директорию, копируем файлы
- if(!temp_dir.empty())
- {
-  try
-  {
-   RDK::USerStorageXML project_xml_orig;
-
-   if(project_xml_orig.LoadFromFile(original_project_file, ""))
-   {
-	// Копируем project.ini
-	std::filesystem::path orig_project_path(original_project_file);
-	std::filesystem::path temp_project_path = std::filesystem::path(temp_dir) / orig_project_path.filename();
-	std::filesystem::copy_file(orig_project_path, temp_project_path, std::filesystem::copy_options::overwrite_existing);
-	temp_project_file = temp_project_path.string();
-	temp_files_to_cleanup.push_back(temp_project_file);
-
-	// Читаем project.ini для извлечения путей к файлам
-	project_xml_orig.SelectNodeRoot("Project");
-
-	// Копируем InterfaceFileName (если есть)
-	if(project_xml_orig.SelectNode("General"))
-	{
-	 std::string interface_file = project_xml_orig.ReadString("InterfaceFileName", "");
-	 if(!interface_file.empty())
-	 {
-	  std::string interface_path;
-	  if(extract_file_path(interface_file).empty())
-	  {
-	   interface_path = project_path_orig + interface_file;
-	  }
-	  else
-	  {
-	   interface_path = interface_file;
-	  }
-
-	  if(std::filesystem::exists(interface_path))
-	  {
-	   std::filesystem::path temp_interface = std::filesystem::path(temp_dir) / std::filesystem::path(interface_file).filename();
-	   std::filesystem::copy_file(interface_path, temp_interface, std::filesystem::copy_options::overwrite_existing);
-	   temp_files_to_cleanup.push_back(temp_interface.string());
-	  }
-	 }
-
-     // Старый формат project.ini (без Channels): Model/Parameters/States лежат в <General>
-     // Важно скопировать именно те имена, которые указаны в project.ini, чтобы относительные пути
-     // разрешались внутри temp_dir.
-     {
-      // ModelFileName (опционально в старом формате)
-      std::string model_file = project_xml_orig.ReadString("ModelFileName", "");
-      if(!model_file.empty())
-      {
-       std::string model_path;
-       if(extract_file_path(model_file).empty())
-        model_path = project_path_orig + model_file;
-       else
-        model_path = model_file;
-
-       if(std::filesystem::exists(model_path))
-       {
-        std::filesystem::path temp_model = std::filesystem::path(temp_dir) / std::filesystem::path(model_file).filename();
-        std::filesystem::copy_file(model_path, temp_model, std::filesystem::copy_options::overwrite_existing);
-        temp_files_to_cleanup.push_back(temp_model.string());
-       }
-      }
-
-      // ParametersFileName (опционально в старом формате)
-      std::string params_file = project_xml_orig.ReadString("ParametersFileName", "");
-      if(!params_file.empty())
-      {
-       std::string params_path;
-       if(extract_file_path(params_file).empty())
-        params_path = project_path_orig + params_file;
-       else
-        params_path = params_file;
-
-       if(std::filesystem::exists(params_path))
-       {
-        std::filesystem::path temp_params = std::filesystem::path(temp_dir) / std::filesystem::path(params_file).filename();
-        std::filesystem::copy_file(params_path, temp_params, std::filesystem::copy_options::overwrite_existing);
-        temp_files_to_cleanup.push_back(temp_params.string());
-       }
-      }
-
-      // StatesFileName (опционально в старом формате)
-      std::string states_file = project_xml_orig.ReadString("StatesFileName", "");
-      if(!states_file.empty())
-      {
-       std::string states_path;
-       if(extract_file_path(states_file).empty())
-        states_path = project_path_orig + states_file;
-       else
-        states_path = states_file;
-
-       if(std::filesystem::exists(states_path))
-       {
-        std::filesystem::path temp_states = std::filesystem::path(temp_dir) / std::filesystem::path(states_file).filename();
-        std::filesystem::copy_file(states_path, temp_states, std::filesystem::copy_options::overwrite_existing);
-        temp_files_to_cleanup.push_back(temp_states.string());
-       }
-      }
-
-      // ProjectDescriptionFileName (не критично для валидации, но полезно для чистоты логов)
-      std::string desc_file = project_xml_orig.ReadString("ProjectDescriptionFileName", "");
-      if(!desc_file.empty())
-      {
-       std::string desc_path;
-       if(extract_file_path(desc_file).empty())
-        desc_path = project_path_orig + desc_file;
-       else
-        desc_path = desc_file;
-
-       if(std::filesystem::exists(desc_path))
-       {
-        std::filesystem::path temp_desc = std::filesystem::path(temp_dir) / std::filesystem::path(desc_file).filename();
-        std::filesystem::copy_file(desc_path, temp_desc, std::filesystem::copy_options::overwrite_existing);
-        temp_files_to_cleanup.push_back(temp_desc.string());
-       }
-      }
-     }
-
-	 project_xml_orig.SelectUp();
-	}
-
-	// Копируем файлы для каждого канала
-	if(project_xml_orig.SelectNode("Channels"))
-	{
-	 int channels_count = project_xml_orig.GetNumNodes();
-	 for(int ch_idx = 0; ch_idx < channels_count; ch_idx++)
-	 {
-	  if(project_xml_orig.SelectNode(ch_idx))
-	  {
-	   // ModelFileName
-	   std::string model_file = project_xml_orig.ReadString("ModelFileName", "");
-	   if(!model_file.empty())
-	   {
-		std::string model_path;
-		if(extract_file_path(model_file).empty())
-		{
-		 model_path = project_path_orig + model_file;
-		}
-		else
-		{
-		 model_path = model_file;
-		}
-
-		if(std::filesystem::exists(model_path))
-		{
-		 std::filesystem::path temp_model = std::filesystem::path(temp_dir) / std::filesystem::path(model_file).filename();
-		 std::filesystem::copy_file(model_path, temp_model, std::filesystem::copy_options::overwrite_existing);
-		 temp_files_to_cleanup.push_back(temp_model.string());
-		}
-	   }
-
-	   // ParametersFileName
-	   std::string params_file = project_xml_orig.ReadString("ParametersFileName", "");
-	   if(!params_file.empty())
-	   {
-		std::string params_path;
-		if(extract_file_path(params_file).empty())
-		{
-		 params_path = project_path_orig + params_file;
-		}
-		else
-		{
-		 params_path = params_file;
-		}
-
-		if(std::filesystem::exists(params_path))
-		{
-		 std::filesystem::path temp_params = std::filesystem::path(temp_dir) / std::filesystem::path(params_file).filename();
-		 std::filesystem::copy_file(params_path, temp_params, std::filesystem::copy_options::overwrite_existing);
-		 temp_files_to_cleanup.push_back(temp_params.string());
-		}
-	   }
-
-	   // StatesFileName (опционально)
-	   std::string states_file = project_xml_orig.ReadString("StatesFileName", "");
-	   if(!states_file.empty())
-	   {
-		std::string states_path;
-		if(extract_file_path(states_file).empty())
-		{
-		 states_path = project_path_orig + states_file;
-		}
-		else
-		{
-		 states_path = states_file;
-		}
-
-		if(std::filesystem::exists(states_path))
-		{
-		 std::filesystem::path temp_states = std::filesystem::path(temp_dir) / std::filesystem::path(states_file).filename();
-		 std::filesystem::copy_file(states_path, temp_states, std::filesystem::copy_options::overwrite_existing);
-		 temp_files_to_cleanup.push_back(temp_states.string());
-		}
-	   }
-
-	   project_xml_orig.SelectUp();
-	  }
-	 }
-	 project_xml_orig.SelectUp();
-	}
-
-	RLOG(RDK_EX_INFO, RDK_SYS_MESSAGE, "sys", std::string("Copied ") + RDK::sntoa(static_cast<int>(temp_files_to_cleanup.size())) + std::string(" files to temp directory for validation"));
-   }
-  }
-  catch(const std::exception& e)
-  {
-   RLOG(RDK_EX_WARNING, RDK_SYS_MESSAGE, "sys", std::string("Exception copying files for validation: ") + e.what());
-   // Продолжаем с оригинальным файлом
-   temp_dir.clear();
-   temp_project_file.clear();
-   temp_files_to_cleanup.clear();
-  }
- }
-
- // Определяем, какой файл использовать для валидации
- std::string validation_project_file = temp_project_file.empty() ? original_project_file : temp_project_file;
-
- // Сначала парсим XML проекта для предварительной проверки классов компонентов и связей
- // Важно: делаем это ДО загрузки проекта, чтобы XML не был изменен
- // Используем ОРИГИНАЛЬНЫЙ файл для парсинга, чтобы получить правильные пути к оригинальным файлам
- std::string project_path = extract_file_path(original_project_file);
+ // The preliminary XML checks and the loader must see the same private snapshot.
+ const auto project_path=extract_file_path(validation_project_file);
  RDK::USerStorageXML project_xml_check;
  std::map<int, std::set<std::string> > xml_components_by_channel; // Компоненты из XML по каналам
  std::map<int, std::map<std::string, std::string> > xml_component_classes_by_channel; // Классы компонентов из XML по каналам
  std::map<int, RDK::UStringLinksList> xml_links_by_channel; // Связи из XML по каналам
 
- if(project_xml_check.LoadFromFile(original_project_file, ""))
+ if(project_xml_check.LoadFromFile(validation_project_file, ""))
  {
   project_xml_check.SelectNodeRoot("Project");
   if(project_xml_check.SelectNode("Channels"))
@@ -4085,17 +3812,9 @@ TProjectLoadDiagnostics UApplication::ValidateProject(const std::string &filenam
 	 std::string model_file = project_xml_check.ReadString("ModelFileName", "");
 	 if(!model_file.empty())
 	 {
-	  std::string model_file_path;
-	  if(extract_file_path(model_file).empty())
-	  {
-	   model_file_path = project_path + model_file;
-	  }
-	  else
-	  {
-	   model_file_path = model_file;
-	  }
+	  const auto model_file_path=project_path+model_file;
 
-	   // Парсим XML модели для проверки классов компонентов
+       // Парсим XML модели для проверки классов компонентов
 	   RDK::USerStorageXML model_xml;
 	   if(model_xml.LoadFromFile(model_file_path, "Save"))
 	   {
@@ -4153,21 +3872,13 @@ TProjectLoadDiagnostics UApplication::ValidateProject(const std::string &filenam
   }
  }
 
- // Загружаем проект с диагностикой
- // Используем временный project.ini, если он был создан, иначе оригинальный
- bool loaded = OpenProject(validation_project_file, &diagnostics);
-
- // Флаг для отслеживания, нужно ли выполнить cleanup
- bool need_cleanup = !temp_dir.empty();
-
- if(!loaded)
+ if(!OpenProject(validation_project_file,&diagnostics))
  {
-  if(diagnostics.errors.empty())
-  {
-   diagnostics.errors.push_back(std::string("Failed to open project file: ") + original_project_file);
-  }
-  diagnostics.isValid = false;
-  // Продолжаем выполнение для cleanup временных файлов
+  if(GetProjectOpenFlag())CloseProject();
+  if(diagnostics.errors.empty())diagnostics.errors.push_back("Failed to open validation copy");
+  diagnostics.isValid=false;
+  copy.explain(diagnostics);
+  return diagnostics;
  }
 
  // Дополнительные проверки после загрузки
@@ -4510,43 +4221,12 @@ TProjectLoadDiagnostics UApplication::ValidateProject(const std::string &filenam
   diagnostics.isValid = false;
  }
 
- // Удаляем временные файлы и директорию (гарантированно, даже при ошибках)
- if(need_cleanup && !temp_dir.empty())
+ if(!CloseProject())
  {
-  try
-  {
-   // Закрываем проект перед удалением временных файлов
-   CloseProject();
-
-   // Удаляем все временные файлы
-   for(const std::string& temp_file : temp_files_to_cleanup)
-   {
-	try
-	{
-	 if(std::filesystem::exists(temp_file))
-	 {
-	  std::filesystem::remove(temp_file);
-	 }
-	}
-	catch(const std::exception& e)
-	{
-	 RLOG(RDK_EX_WARNING, RDK_SYS_MESSAGE, "sys", std::string("Failed to remove temp file: ") + temp_file + " - " + e.what());
-	}
-   }
-
-   // Удаляем временную директорию
-   if(std::filesystem::exists(temp_dir))
-   {
-	std::filesystem::remove_all(temp_dir);
-	RLOG(RDK_EX_INFO, RDK_SYS_MESSAGE, "sys", std::string("Removed temp validation directory: ") + temp_dir);
-   }
-  }
-  catch(const std::exception& e)
-  {
-   RLOG(RDK_EX_WARNING, RDK_SYS_MESSAGE, "sys", std::string("Exception cleaning up temp files: ") + e.what());
-  }
+  diagnostics.errors.push_back("Failed to close validation copy");
+  diagnostics.isValid=false;
  }
-
+ copy.explain(diagnostics);
  return diagnostics;
 }
 
