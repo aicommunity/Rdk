@@ -422,7 +422,7 @@ void MDMatrix<T>::Resize(int rows, int cols, T defvalue)
   // Unpack from the last retained row. Avoid pointers outside the buffer
   // for empty matrices and skip the unchanged first row and equal strides.
   const int retained=(rows<Rows)?rows:Rows;
-  if(Cols && Cols!=cols)
+  if(Cols>0 && Cols<cols)
    for(int i=retained-1;i>0;i--)
     memmove(Data+i*cols,Data+i*Cols,Cols*sizeof(T));
   for(int i=Rows;i<rows;i++)
