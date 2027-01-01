@@ -1,5 +1,6 @@
 #include "UiDensity.h"
 #include <QMenuBar>
+#include <QScopedValueRollback>
 #include "UWatch.h"
 #include "UGEngineControlWidget.h"
 #include "UGuiShellController.h"
@@ -67,6 +68,9 @@ UWatch::UWatch(QWidget *parent, RDK::UApplication* app)
     UContextHelp::assign("watch-window.html#chart", {densityMenu->menuAction()});
     if(auto* designer = qobject_cast<UGEngineControlWidget*>(parent))
     {
+        // A Wayland compositor restores keyboard focus to the guide's transient parent.
+        if(QGuiApplication::platformName().startsWith("wayland"))
+            new UContextHelp(this, app, "watch-window.html#tabs", ru ? "ru" : "en");
         auto* back = densityMenu->addAction(ru ? tr("К Проектировщику") : tr("Back to Designer"));
         back->setObjectName("watchBackToDesigner");
         back->setShortcut(QKeySequence(Qt::Key_F6));
@@ -696,6 +700,21 @@ void UWatch::ASaveParameters(RDK::USerStorageXML &xml)
     xml.SelectUp();
 }
 
+void UWatch::LoadParameters(RDK::USerStorageXML &xml)
+{
+    // On Wayland, build the saved tabs before the first mapping. Otherwise
+    // the minimum size can change after configure but before the first buffer.
+    QScopedValueRollback<bool> defer(m_positionAfterTabs,
+        !isVisible() && QGuiApplication::platformName().startsWith("wayland"));
+    UVisualControllerMainWidget::LoadParameters(xml);
+}
+
+void UWatch::LoadFormPosition(RDK::USerStorageXML &xml)
+{
+    if(!m_positionAfterTabs)
+        UVisualControllerMainWidget::LoadFormPosition(xml);
+}
+
 // Загружает параметры интерфейса из xml
 void UWatch::ALoadParameters(RDK::USerStorageXML &xml)
 {
@@ -729,6 +748,8 @@ void UWatch::ALoadParameters(RDK::USerStorageXML &xml)
         ui->tabWidget->setTabText(i, tab_key);
         tab.at(i)->setAccessibleName(tab_key);
     }
+    if(m_positionAfterTabs)
+        UVisualControllerMainWidget::LoadFormPosition(xml);
 }
 
 void UWatch::on_tabWidget_currentChanged(int index)
