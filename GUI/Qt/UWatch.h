@@ -72,6 +72,8 @@ public:
     virtual void ASaveParameters(RDK::USerStorageXML &xml);
 
     // Загружает параметры интерфейса из xml
+    void LoadParameters(RDK::USerStorageXML &xml) override;
+    void LoadFormPosition(RDK::USerStorageXML &xml) override;
     virtual void ALoadParameters(RDK::USerStorageXML &xml);
     
     // Обновление темы - применяет стили ко всем табам и графикам
@@ -114,6 +116,7 @@ private:
     QMetaObject::Connection m_workAreaChanged;
     QMetaObject::Connection m_dpiChanged;
     bool m_screenFitScheduled = false;
+    bool m_positionAfterTabs = false;
 
     Ui::UWatch *ui;
 };
