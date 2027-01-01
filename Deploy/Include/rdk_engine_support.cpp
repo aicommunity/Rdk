@@ -50,6 +50,14 @@ static_assert(ToRdkSeverity(google::GLOG_FATAL) == RDK_EX_FATAL);
 class FanoutSink: public google::LogSink
 {
 public:
+  ~FanoutSink() override
+  {
+    // A late global destructor may log after this function-local static is gone.
+    // Detach before destroying Sinks. A glog callback may itself need Mutex.
+    if(Attached)
+      google::RemoveLogSink(this);
+  }
+
   static FanoutSink& Instance()
   {
     static FanoutSink instance;
