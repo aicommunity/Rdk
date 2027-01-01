@@ -48,6 +48,7 @@
 #include <QInputDialog>
 #include <QLineEdit>
 #include <QTreeWidget>
+#include <QAction>
 #include <QActionGroup>
 #include <QTabBar>
 #include <QKeyEvent>
@@ -495,6 +496,11 @@ UGEngineControlWidget::UGEngineControlWidget(QWidget *parent, RDK::UApplication 
     connect(ui->actionChannelsControl, SIGNAL(triggered(bool)), this, SLOT(actionChannelsControl()));
     connect(ui->actionLogger, SIGNAL(triggered(bool)), this, SLOT(actionLogger()));
     connect(ui->actionTestCreator, SIGNAL(triggered(bool)), this, SLOT(actionTestCreator()));
+    // Keep F6 active in the workspace even when the Control Bar hides this menu.
+    ui->actionWatchWindow->setShortcut(QKeySequence(Qt::Key_F6));
+    ui->actionWatchWindow->setShortcutContext(Qt::WindowShortcut);
+    ui->actionWatchWindow->setAutoRepeat(false);
+    addAction(ui->actionWatchWindow);
     connect(ui->actionWatchWindow, SIGNAL(triggered(bool)), this, SLOT(actionWatchWindow()));
     connect(ui->actionProjectDescription, SIGNAL(triggered(bool)), this, SLOT(actionProjectDescription()));
     connect(ui->actionProfiling, SIGNAL(triggered(bool)), this, SLOT(actionProfiling()));
