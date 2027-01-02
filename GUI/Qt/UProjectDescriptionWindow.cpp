@@ -1,5 +1,9 @@
 #include "NmsdkQtCompat.h"
+#include "UContextHelp.h"
 #include "UProjectDescriptionWindow.h"
+#include "ProjectSaveFeedback.h"
+#include "../../Core/Engine/ProjectRevision.h"
+#include <QVariant>
 
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -39,6 +43,7 @@ UProjectDescriptionWindow::UProjectDescriptionWindow(QWidget *parent, RDK::UAppl
 
     m_toggleEditButton = new QPushButton(tr("Edit"), this);
     m_toggleEditButton->setMaximumWidth(100);
+    m_toggleEditButton->setEnabled(false);
     m_toolBar->addWidget(m_toggleEditButton);
 
     m_saveButton = new QPushButton(tr("Save"), this);
@@ -67,6 +72,7 @@ UProjectDescriptionWindow::UProjectDescriptionWindow(QWidget *parent, RDK::UAppl
         m_homeButton->setIcon(style->standardIcon(QStyle::SP_DirHomeIcon));
     m_toolBar->addWidget(m_homeButton);
 
+    UContextHelp::assign("designer.html#description", {m_backButton, m_forwardButton, m_homeButton});
     m_backButton->setEnabled(false);
     m_forwardButton->setEnabled(false);
     m_homeButton->setEnabled(false);
@@ -86,6 +92,8 @@ UProjectDescriptionWindow::UProjectDescriptionWindow(QWidget *parent, RDK::UAppl
 
     // Создаем виджет для редактирования Markdown
     m_markdownEditor = new QPlainTextEdit(this);
+    UContextHelp::assign("designer.html#description", {this, m_toolBar, m_toggleEditButton, m_saveButton,
+                                                      m_markdownViewer, m_markdownEditor});
     m_markdownEditor->setFont(QFont("Courier", 10));
     m_markdownEditor->setPlaceholderText(tr("Enter project description in Markdown format..."));
     m_markdownEditor->hide(); // По умолчанию скрыт
@@ -126,39 +134,23 @@ void UProjectDescriptionWindow::AAfterLoadProject(void)
 
 void UProjectDescriptionWindow::ABeforeCloseProject(void)
 {
-    // Не сохраняем автоматически - пользователь должен явно нажать Save
-
-    if(m_markdownViewer)
-    {
-        m_markdownViewer->clear();
-    }
-    if(m_markdownEditor)
-    {
-        m_markdownEditor->clear();
-    }
-    m_readmeFilePath.clear();
-    m_originalContent.clear();
-    m_hasUnsavedChanges = false;
-    m_history.clear();
-    m_historyIndex = 0;
-    if(m_saveButton)
-    {
-        m_saveButton->setEnabled(false);
-    }
-    updateNavigationButtons();
+    AClearInterface();
 }
 
 void UProjectDescriptionWindow::AUpdateInterface(void)
 {
-    // Обновляем содержимое при обновлении интерфейса
-    if(application && application->GetProjectOpenFlag())
-    {
+    if(!m_isEditMode && !hasUnsavedChanges() && application && application->GetProjectOpenFlag())
         loadProjectDescription();
-    }
 }
 
 void UProjectDescriptionWindow::AClearInterface(void)
 {
+    m_isEditMode = false;
+    m_toggleEditButton->setEnabled(false);
+    m_toggleEditButton->setText(tr("Edit"));
+    m_markdownEditor->hide();
+    m_markdownViewer->show();
+    setWindowTitle(tr("Project Description"));
     if(m_markdownViewer)
     {
         m_markdownViewer->clear();
@@ -186,9 +178,8 @@ void UProjectDescriptionWindow::toggleEditMode()
 
     if(m_isEditMode)
     {
-        // Переключаемся в режим просмотра
-        // НЕ сохраняем автоматически - пользователь должен явно нажать Save
-
+        // Preview the draft, including a deliberately empty document.
+        m_markdownViewer->setMarkdown(m_markdownEditor->toPlainText());
         m_markdownViewer->show();
         m_markdownEditor->hide();
         m_toggleEditButton->setText(tr("Edit"));
@@ -196,38 +187,6 @@ void UProjectDescriptionWindow::toggleEditMode()
     }
     else
     {
-        // Переключаемся в режим редактирования
-        // Загружаем текущий markdown из файла в редактор, если редактор пуст или не синхронизирован
-        QString currentMarkdown = m_markdownEditor->toPlainText();
-        if((currentMarkdown.isEmpty() || m_originalContent.isEmpty()) && !m_readmeFilePath.isEmpty() && QFile::exists(m_readmeFilePath))
-        {
-            QFile file(m_readmeFilePath);
-            if(file.open(QIODevice::ReadOnly | QIODevice::Text))
-            {
-                QTextStream in(&file);
-                NMSDK_QT_TEXT_STREAM_SET_CODEC(in, "UTF-8");
-                QString content = in.readAll();
-                m_markdownEditor->setPlainText(content);
-                m_originalContent = content; // Сохраняем исходное содержимое
-                m_hasUnsavedChanges = false;
-                if(m_saveButton)
-                {
-                    m_saveButton->setEnabled(false);
-                }
-                file.close();
-            }
-        }
-        else if(!currentMarkdown.isEmpty() && m_originalContent.isEmpty())
-        {
-            // Если содержимое есть, но исходное не сохранено, сохраняем его
-            m_originalContent = currentMarkdown;
-            m_hasUnsavedChanges = false;
-            if(m_saveButton)
-            {
-                m_saveButton->setEnabled(false);
-            }
-        }
-
         m_markdownViewer->hide();
         m_markdownEditor->show();
         m_markdownEditor->setFocus();
@@ -263,7 +222,7 @@ void UProjectDescriptionWindow::onTextChanged()
 
 bool UProjectDescriptionWindow::hasUnsavedChanges() const
 {
-    return m_hasUnsavedChanges && m_isEditMode;
+    return m_hasUnsavedChanges;
 }
 
 void UProjectDescriptionWindow::closeEvent(QCloseEvent *event)
@@ -282,10 +241,15 @@ void UProjectDescriptionWindow::closeEvent(QCloseEvent *event)
         if(reply == QMessageBox::Save)
         {
             saveReadme();
-            event->accept();
+            event->setAccepted(!hasUnsavedChanges());
         }
         else if(reply == QMessageBox::Discard)
         {
+            m_markdownEditor->setPlainText(m_originalContent);
+            m_markdownViewer->setMarkdown(m_originalContent);
+            m_hasUnsavedChanges = false;
+            m_saveButton->setEnabled(false);
+            setWindowTitle(tr("Project Description"));
             event->accept();
         }
         else // Cancel
@@ -301,59 +265,41 @@ void UProjectDescriptionWindow::closeEvent(QCloseEvent *event)
 
 void UProjectDescriptionWindow::saveReadme()
 {
-    if(!m_markdownEditor || m_readmeFilePath.isEmpty())
+    if(!hasUnsavedChanges()) return;
+    if(!application || !application->GetProjectOpenFlag() ||
+       property("descriptionOpening").toULongLong() != RDK::ProjectRevision::opening() ||
+       property("descriptionSource").toByteArray() != QByteArray::fromStdString(application->GetProjectConfig().ProjectDescription))
+    {
+        QMessageBox::warning(this, tr("Project Description"), NMSDK::Gui::russianSaveMessages()
+            ? QStringLiteral("Проект или его описание изменились. Скопируйте черновик перед повторным открытием описания.")
+            : tr("The project or its description changed. Copy your draft before reopening the description."));
         return;
-
-    QString markdownContent = m_markdownEditor->toPlainText();
-
-    // Сохраняем в файл README.md
-    QFile file(m_readmeFilePath);
-    if(file.open(QIODevice::WriteOnly | QIODevice::Text))
-    {
-        QTextStream out(&file);
-        NMSDK_QT_TEXT_STREAM_SET_CODEC(out, "UTF-8");
-        out << markdownContent;
-        file.close();
-
-        // Обновляем исходное содержимое для отслеживания изменений
-        m_originalContent = markdownContent;
-        m_hasUnsavedChanges = false;
-        if(m_saveButton)
-        {
-            m_saveButton->setEnabled(false);
-        }
-
-        // Обновляем отображение в viewer
-        if(m_markdownViewer)
-        {
-            m_markdownViewer->setMarkdown(markdownContent);
-        }
-
-        // Обновляем ProjectDescriptionFileName в конфигурации проекта
-        if(application && application->GetProjectOpenFlag())
-        {
-            RDK::TProjectConfig projectConfig = application->GetProjectConfig();
-
-            // Добавляем ProjectDescriptionFileName в project.ini если его там еще нет
-            if(projectConfig.DescriptionFileName != "README.md")
-            {
-                projectConfig.DescriptionFileName = "README.md";
-                application->UpdateProject(projectConfig);
-            }
-        }
-
-        // Обновляем заголовок окна для индикации сохранения
-        setWindowTitle(tr("Project Description"));
     }
-    else
+    const auto text = m_markdownEditor->toPlainText();
+    const auto bytes = text.toUtf8();
+    if(!RDK::project_files::saveReadme(*application, bytes.toStdString()))
     {
-        QMessageBox::warning(this, tr("Error"),
-            tr("Failed to save README.md:\n%1").arg(file.errorString()));
+        QMessageBox::warning(this, tr("Project Description"), NMSDK::Gui::projectSaveError(*application));
+        return;
     }
+
+    // Only the canonical README was committed. Leave the old RTF/Markdown
+    // file, the model's saved signature and unrelated project edits alone.
+    setProperty("descriptionSource", bytes);
+    m_readmeFilePath = QDir(QString::fromLocal8Bit(application->GetProjectPath().c_str())).filePath("README.md");
+    m_originalContent = text;
+    m_hasUnsavedChanges = false;
+    m_saveButton->setEnabled(false);
+    m_markdownViewer->setMarkdown(text);
+    m_history = QStringList() << m_readmeFilePath;
+    m_historyIndex = 0;
+    updateNavigationButtons();
+    setWindowTitle(tr("Project Description"));
 }
 
 void UProjectDescriptionWindow::loadProjectDescription()
 {
+    if(hasUnsavedChanges()) return;
     if(!m_markdownViewer || !application || !application->GetProjectOpenFlag())
     {
         qDebug() << "UProjectDescriptionWindow: Cannot load - viewer:" << (m_markdownViewer != nullptr)
@@ -362,7 +308,7 @@ void UProjectDescriptionWindow::loadProjectDescription()
         return;
     }
 
-    QString projectPath = QString::fromStdString(application->GetProjectPath());
+    QString projectPath = QString::fromLocal8Bit(application->GetProjectPath().c_str());
     if(projectPath.isEmpty())
     {
         qDebug() << "UProjectDescriptionWindow: Project path is empty";
@@ -379,7 +325,7 @@ void UProjectDescriptionWindow::loadProjectDescription()
 
     // Определяем имя файла описания из конфигурации проекта
     RDK::TProjectConfig projectConfig = application->GetProjectConfig();
-    QString descriptionFileName = QString::fromStdString(projectConfig.DescriptionFileName);
+    QString descriptionFileName = QString::fromLocal8Bit(projectConfig.DescriptionFileName.c_str());
     if(descriptionFileName.isEmpty())
     {
         descriptionFileName = "README.md"; // По умолчанию
@@ -473,6 +419,9 @@ void UProjectDescriptionWindow::loadProjectDescription()
         qDebug() << "UProjectDescriptionWindow: Successfully loaded" << descriptionFileName;
     }
 
+    setProperty("descriptionOpening", QVariant::fromValue<qulonglong>(RDK::ProjectRevision::opening()));
+    setProperty("descriptionSource", QByteArray::fromStdString(projectConfig.ProjectDescription));
+    m_toggleEditButton->setEnabled(true);
     // Сбрасываем флаг несохраненных изменений после загрузки
     m_hasUnsavedChanges = false;
     if(m_saveButton)

@@ -50,6 +50,7 @@
 #include <functional>
 #include "UComponentGuiTabHostWidget.h"
 
+class UContextHelp;
 class UGuiShellController;
 class QMenu;
 
@@ -154,6 +155,14 @@ public:
     /// False keeps the session alive so a failed autosave can be retried.
     bool performSessionTeardown();
     bool confirmProjectChange();
+    /// Model, parameters and Watch documents, excluding live samples.
+    bool hasUnsavedModelChanges() const;
+    QByteArray projectSignature() const;
+    bool calculationScheduled() const;
+    bool hasPendingEditor() const;
+    void refreshParameterEditor(int channel, const QString& component);
+    /// Serialize only an idle, committed editor state without switching projects.
+    bool saveProjectCopy(const QString& path);
     void notifyShellMenusChanged();
 
     QToolBar* primaryToolBar() const;
@@ -175,7 +184,12 @@ public:
 #ifndef RDK_DISABLE_EXT_GUI
     void setExternVideoAnalyticsSimpleWidget(UVideoAnalyticsSimpleSettingsWidget *externalWidget);
 #endif
+public:
+    // Explicit menu invocations only. The second notification requires success.
+    enum class ProjectFileAction { CreateBegin, SimpleCreated, SaveBegin, ConfigSaved, LoadBegin, ConfigLoaded };
+
 signals:
+    void projectFileAction(ProjectFileAction stage);
     void showSimpleSettings();
 
 public slots:
@@ -304,7 +318,6 @@ private:
     static const int kComponentGuiLayoutSchemaVersion = 1;
 
     // Helper methods
-    QByteArray projectSignature() const;
     bool saveCurrentProject();
     void createThemeMenu();
     void createWorkspaceLayoutMenu();
@@ -353,7 +366,7 @@ private:
     QMainWindow *tcpServerControlWindow;
     UTcpServerControlWidget *tcpServerControlWidget;
     UAboutDialog *aboutDialog;
-    UHelpWindow *helpWindow;
+    UContextHelp *guide = nullptr;
     UMarkdownDocWindow* markdownDocWindow = nullptr;
 #ifndef RDK_DISABLE_EXT_GUI
     UVideoAnalyticsSimpleSettingsWidget *videoAnalyticsSimpleWidget;

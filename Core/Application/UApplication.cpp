@@ -10,7 +10,12 @@
 
 #include "UApplication.h"
 #include "ProjectFileSet.h"
+#include "ProjectSnapshot.h"
+#include "../Engine/ProjectRevision.h"
+#include "UEngineControlThread.h"
 #include "ProjectSettingsOutput.h"
+#include "ProjectDiskState.h"
+#include "ValidationProject.h"
 
 #include <algorithm>
 #include <cctype>
@@ -282,11 +287,12 @@ UApplication::UApplication(void)
 
  LoadEnvLogOverrides();
  CurrentLogSessionStart = std::time(nullptr);
+ project_files::Applications::get(*this);
 }
 
 UApplication::~UApplication(void)
 {
-
+ project_files::Applications::release(*this);
 }
 // --------------------------
 
@@ -479,8 +485,16 @@ bool UApplication::SetProjectOpenFlag(bool value)
   return true;
 
  ProjectOpenFlag=value;
+ ProjectRevision::newOpening();
  if(!ProjectOpenFlag)
+ {
   MirrorLogsToWorkDirFlag=true;
+  auto& previous=project_files::Applications::get(*this);
+  previous.file.clear();
+  previous.documents.clear();
+  previous.paths={};
+  previous.status="failed";
+ }
  CalcAppCaption();
  UpdateLoggers();
  return true;
@@ -1193,8 +1207,10 @@ bool UApplication::SetProjectConfig(const TProjectConfig& value)
 {
  if(!Project)
   return false;
+ const bool different=Project->GetConfig()!=value;
  if(!Project->SetConfig(value))
   return false;
+ if(different) ProjectRevision::changed();
  MirrorLogsToWorkDirFlag=value.EventsLogFlag;
  UpdateLoggers();
  return true;
@@ -1641,6 +1657,19 @@ bool UApplication::CreateAutocreatedProject(const std::string& model_classname,
 /// Создает проект (через сохранение и открытие)
 bool UApplication::CreateProject(const std::string &file_name, RDK::TProjectConfig &project_config)
 {
+ project_files::ReferencePaths opened;
+ std::string destination;
+ try
+ {
+  const auto path=project_files::location(file_name);
+  opened=project_files::ReferencePaths(path.parent_path());
+  destination=path.string();
+ }
+ catch(const std::exception& e)
+ {
+  RLOG(RDK_EX_ERROR,RDK_SYS_MESSAGE,"sys",std::string("Core-CreateProject: ")+e.what());
+  return false;
+ }
  if(!CloseProject()) return false;
  // SaveProject runs before the first OpenProject, including when a previous
  // load failed without setting ProjectOpenFlag. Start with no inherited XML.
@@ -1677,13 +1706,14 @@ bool UApplication::CreateProject(const std::string &file_name, RDK::TProjectConf
   }
  }
 
- SetProjectPath(extract_file_path(file_name));
+ SetProjectPath(extract_file_path(destination));
  MirrorLogsToWorkDirFlag=project_config.EventsLogFlag;
  SetProjectOpenFlag(true);
  Project->SetConfig(project_config);
  Project->SetForceNewConfigFilesStructure(true);
  Project->SetProjectPath(ProjectPath);
- ProjectFileName=extract_file_name(file_name);
+ ProjectFileName=extract_file_name(destination);
+ project_files::beginProject(*this,{},std::move(opened));
 
  if(SaveProject())
  {
@@ -1736,8 +1766,21 @@ bool UApplication::UpdateProject(RDK::TProjectConfig &project_config)
  // Если необходима перезагрузка конфигурации, то выполняем перезагрузку
  bool is_reload_needed(false);
 
+ // Check for a stale opening before touching either the runtime or its
+ // configuration. SaveProject checks again under the actual write lock.
+ if(!project_files::update(*this,[](project_files::FileSet&){return true;}))return false;
  const TProjectConfig old_project_config=Project->GetConfig();
- Project->SetConfig(project_config);
+ const bool wasModified=Project->IsModified();
+ const auto restore=[&]{
+  Project->SetConfig(old_project_config);
+  if(!wasModified)Project->ResetModified();
+  if(MirrorLogsToWorkDirFlag!=old_project_config.EventsLogFlag)
+  {
+   MirrorLogsToWorkDirFlag=old_project_config.EventsLogFlag;
+   UpdateLoggers();
+  }
+ };
+ if(!Project->SetConfig(project_config))return false;
 
  // Первый проход. Определяем необходима ли перезагрузка конфигурации
 
@@ -1949,7 +1992,10 @@ bool UApplication::UpdateProject(RDK::TProjectConfig &project_config)
  if(is_reload_needed)
  {
   if(!SaveProject())
+  {
+   restore();
    return false;
+  }
 
   if(!OpenProject(GetProjectPath()+GetProjectFileName()))
    return false;
@@ -1958,266 +2004,55 @@ bool UApplication::UpdateProject(RDK::TProjectConfig &project_config)
  }
 
  // ... иначе применяем отдельные настройки
- if(old_project_config.ProjectName != project_config.ProjectName)
+ const auto applyRuntime=[&](const TProjectConfig& previous,const TProjectConfig& desired)
  {
- }
-
- if(old_project_config.ProjectDescription != project_config.ProjectDescription)
- {
- }
-
- if(old_project_config.DescriptionFileName != project_config.DescriptionFileName)
- {
- }
-
- if(old_project_config.ProjectAutoSaveFlag != project_config.ProjectAutoSaveFlag)
- {
- }
-
- if(old_project_config.ProjectAutoSaveStatesFlag != project_config.ProjectAutoSaveStatesFlag)
- {
- }
-
- if(old_project_config.ProjectMode != project_config.ProjectMode)
- {
-  // нет действий - приводит к повторному открытию конфигурации ранее
- }
-
- if(old_project_config.ProjectType != project_config.ProjectType)
- {
-  // нет действий - приводит к повторному открытию конфигурации ранее
- }
-
- if(old_project_config.MultiThreadingMode != project_config.MultiThreadingMode)
- {
-  // нет действий - приводит к повторному открытию конфигурации ранее
- }
-
- if(old_project_config.CalcSourceTimeMode != project_config.CalcSourceTimeMode)
- {
-  for(int i=0;i<project_config.NumChannels;i++)
+  if(previous.GuiUpdateMode!=desired.GuiUpdateMode)
+   EngineControl->SetGuiUpdateMode(desired.GuiUpdateMode);
+  for(int i=0;i<desired.NumChannels;++i)
   {
-   EngineControl->SetCalculationTimeSource(i, project_config.CalcSourceTimeMode);
+   if(previous.CalcSourceTimeMode!=desired.CalcSourceTimeMode)
+    EngineControl->SetCalculationTimeSource(i,desired.CalcSourceTimeMode);
+   if(previous.DebugMode!=desired.DebugMode)MLog_SetDebugMode(i,desired.DebugMode);
+   if(previous.DebugSysEventsMask!=desired.DebugSysEventsMask)MLog_SetDebugSysEventsMask(i,desired.DebugSysEventsMask);
+   if(previous.DebuggerMessageFlag!=desired.DebuggerMessageFlag)MLog_SetDebuggerMessageFlag(i,desired.DebuggerMessageFlag);
+
+   const auto& from=previous.ChannelsConfig[i];
+   const auto& to=desired.ChannelsConfig[i];
+   if(from.GlobalTimeStep!=to.GlobalTimeStep && MModel_Check(i))
+    MModel_SetGlobalTimeStep(i,"",to.GlobalTimeStep);
+   if(from.DefaultTimeStep!=to.DefaultTimeStep && MModel_Check(i))
+    MModel_SetDefaultTimeStep(i,to.DefaultTimeStep);
+   if(from.CalculationMode!=to.CalculationMode)EngineControl->SetCalculateMode(i,to.CalculationMode);
+   if(from.MinInterstepsInterval!=to.MinInterstepsInterval)
+    EngineControl->SetMinInterstepsInterval(i,to.MinInterstepsInterval);
+   if(from.DebugMode!=to.DebugMode)MLog_SetDebugMode(i,to.DebugMode);
+   if(from.DebugSysEventsMask!=to.DebugSysEventsMask)MLog_SetDebugSysEventsMask(i,to.DebugSysEventsMask);
+   if(from.DebuggerMessageFlag!=to.DebuggerMessageFlag)MLog_SetDebuggerMessageFlag(i,to.DebuggerMessageFlag);
+   if(from.MaxCalculationModelTime!=to.MaxCalculationModelTime)
+    GetEnvironmentLock(i)->SetMaxCalcTime(to.MaxCalculationModelTime);
+   if(from.FractionalModelTime!=to.FractionalModelTime)
+    GetEnvironmentLock(i)->GetTime().SetFractionalModelTime(to.FractionalModelTime);
+   if(from.UseIndTimeStepFlag!=to.UseIndTimeStepFlag)
+    GetEnvironmentLock(i)->SetUseIndTimeStepFlag(to.UseIndTimeStepFlag);
   }
- }
-
- if(old_project_config.MTUpdateInterfaceInterval != project_config.MTUpdateInterfaceInterval)
- {
-
- }
-
- if(old_project_config.GuiUpdateMode != project_config.GuiUpdateMode)
- {
-  EngineControl->SetGuiUpdateMode(project_config.GuiUpdateMode);
- }
-
- if(old_project_config.ShowChannelsStateFlag != project_config.ShowChannelsStateFlag)
- {
-
- }
-
- if(old_project_config.ReflectionFlag != project_config.ReflectionFlag)
- {
-
- }
-
- if(old_project_config.DisableStopVideoSources != project_config.DisableStopVideoSources)
- {
-
- }
-
- if(old_project_config.DebugMode != project_config.DebugMode)
- {
-  for(int i=0;i<project_config.NumChannels;i++)
-  {
-   MLog_SetDebugMode(i,project_config.DebugMode);
-  }
- }
-
- if(old_project_config.DebugSysEventsMask != project_config.DebugSysEventsMask)
- {
-  for(int i=0;i<project_config.NumChannels;i++)
-  {
-   MLog_SetDebugSysEventsMask(i,project_config.DebugSysEventsMask);
-  }
- }
-
- if(old_project_config.DebuggerMessageFlag != project_config.DebuggerMessageFlag)
- {
-  for(int i=0;i<project_config.NumChannels;i++)
-  {
-   MLog_SetDebuggerMessageFlag(i,project_config.DebuggerMessageFlag);
-  }
- }
-
- if(old_project_config.EventsLogMode != project_config.EventsLogMode)
- {
-  is_reload_needed=true;
- }
-
- if(old_project_config.OverrideLogParameters != project_config.OverrideLogParameters)
- {
-  is_reload_needed=true;
- }
-
- if(old_project_config.ServerInterfaceAddress != project_config.ServerInterfaceAddress)
- {
-
- }
-
- if(old_project_config.ServerInterfacePort != project_config.ServerInterfacePort)
- {
-
- }
-
-  if(old_project_config.HttpServerInterfaceAddress != project_config.HttpServerInterfaceAddress)
- {
-
- }
-
- if(old_project_config.HttpServerInterfacePort != project_config.HttpServerInterfacePort)
- {
-
- }
-
-
-  if(old_project_config.HttpServerLogin != project_config.HttpServerLogin)
- {
-
- }
-
- if(old_project_config.HttpServerPassword != project_config.HttpServerPassword)
- {
-
- }
-
-
- if(old_project_config.ProjectShowChannelsStates != project_config.ProjectShowChannelsStates)
- {
-
- }
-
- if(old_project_config.InterfaceFileName != project_config.InterfaceFileName)
- {
-  // нет действий - приводит к повторному открытию конфигурации ранее
- }
-
- if(old_project_config.NumChannels != project_config.NumChannels)
- {
-  // нет действий - приводит к повторному открытию конфигурации ранее
- }
-
- // обработка каналов
- for(int i=0;i<project_config.NumChannels;i++)
- {
-  if(old_project_config.ChannelsConfig[i].ModelMode != project_config.ChannelsConfig[i].ModelMode)
-  {
-   // нет действий - приводит к повторному открытию конфигурации ранее
-  }
-
-  if(old_project_config.ChannelsConfig[i].PredefinedStructure != project_config.ChannelsConfig[i].PredefinedStructure)
-  {
-   // нет действий - приводит к повторному открытию конфигурации ранее
-  }
-
-  if(old_project_config.ChannelsConfig[i].ModelFileName != project_config.ChannelsConfig[i].ModelFileName)
-  {
-   // нет действий - приводит к повторному открытию конфигурации ранее
-  }
-
-  if(old_project_config.ChannelsConfig[i].ParametersFileName != project_config.ChannelsConfig[i].ParametersFileName)
-  {
-   // нет действий - приводит к повторному открытию конфигурации ранее
-  }
-
-  if(old_project_config.ChannelsConfig[i].StatesFileName != project_config.ChannelsConfig[i].StatesFileName)
-  {
-   // нет действий - приводит к повторному открытию конфигурации ранее
-  }
-
-  if(old_project_config.ChannelsConfig[i].ClassName != project_config.ChannelsConfig[i].ClassName)
-  {
-   // нет действий - приводит к повторному открытию конфигурации ранее
-  }
-
-  if(old_project_config.ChannelsConfig[i].GlobalTimeStep != project_config.ChannelsConfig[i].GlobalTimeStep)
-  {
-   if(MModel_Check(i))
-   {
-    MModel_SetGlobalTimeStep(i,"",project_config.ChannelsConfig[i].GlobalTimeStep);
-   }
-  }
-
-  if(old_project_config.ChannelsConfig[i].DefaultTimeStep != project_config.ChannelsConfig[i].DefaultTimeStep)
-  {
-   if(MModel_Check(i))
-   {
-    MModel_SetDefaultTimeStep(i,project_config.ChannelsConfig[i].DefaultTimeStep);
-   }
-  }
-
-  if(old_project_config.ChannelsConfig[i].CalculationMode != project_config.ChannelsConfig[i].CalculationMode)
-  {
-   EngineControl->SetCalculateMode(i, project_config.ChannelsConfig[i].CalculationMode);
-  }
-
-  if(old_project_config.ChannelsConfig[i].MinInterstepsInterval != project_config.ChannelsConfig[i].MinInterstepsInterval)
-  {
-   EngineControl->SetMinInterstepsInterval(i,project_config.ChannelsConfig[i].MinInterstepsInterval);
-  }
-
-  if(old_project_config.ChannelsConfig[i].InitAfterLoad != project_config.ChannelsConfig[i].InitAfterLoad)
-  {
-  }
-
-  if(old_project_config.ChannelsConfig[i].ResetAfterLoad != project_config.ChannelsConfig[i].ResetAfterLoad)
-  {
-  }
-
-  if(old_project_config.ChannelsConfig[i].DebugMode != project_config.ChannelsConfig[i].DebugMode)
-  {
-   MLog_SetDebugMode(i,project_config.ChannelsConfig[i].DebugMode);
-  }
-
-  if(old_project_config.ChannelsConfig[i].DebugSysEventsMask != project_config.ChannelsConfig[i].DebugSysEventsMask)
-  {
-   MLog_SetDebugSysEventsMask(i,project_config.ChannelsConfig[i].DebugSysEventsMask);
-  }
-
-  if(old_project_config.ChannelsConfig[i].DebuggerMessageFlag != project_config.ChannelsConfig[i].DebuggerMessageFlag)
-  {
-   MLog_SetDebuggerMessageFlag(i,project_config.ChannelsConfig[i].DebuggerMessageFlag);
-  }
-
-  if(old_project_config.ChannelsConfig[i].ChannelName != project_config.ChannelsConfig[i].ChannelName)
-  {
-  }
-
-  if(old_project_config.ChannelsConfig[i].MaxCalculationModelTime != project_config.ChannelsConfig[i].MaxCalculationModelTime)
-  {
-   GetEnvironmentLock(i)->SetMaxCalcTime(project_config.ChannelsConfig[i].MaxCalculationModelTime);
-  }
-
-  if(old_project_config.ChannelsConfig[i].FractionalModelTime != project_config.ChannelsConfig[i].FractionalModelTime)
-   GetEnvironmentLock(i)->GetTime().SetFractionalModelTime(project_config.ChannelsConfig[i].FractionalModelTime);
-
-  if(old_project_config.ChannelsConfig[i].UseIndTimeStepFlag != project_config.ChannelsConfig[i].UseIndTimeStepFlag)
-  {
-   GetEnvironmentLock(i)->SetUseIndTimeStepFlag(project_config.ChannelsConfig[i].UseIndTimeStepFlag);
-  }
-
- }
-
- return SaveProject();
+ };
+ applyRuntime(old_project_config,project_config);
+ if(SaveProject())return true;
+ applyRuntime(project_config,old_project_config);
+ restore();
+ return false;
 }
 
 /// Открывает проект с диагностикой
-bool UApplication::OpenProject(const std::string &filename, TProjectLoadDiagnostics* diagnostics)
+bool UApplication::OpenProject(const std::string &input, TProjectLoadDiagnostics* diagnostics)
 {
  if(diagnostics) *diagnostics = TProjectLoadDiagnostics();
  std::unique_ptr<project_files::FileSet> snapshot;
+ project_files::Stamp original;
+ std::string filename;
  try
  {
+  filename=project_files::location(input).string();
   // Recover before abandoning an open model. An autosave of that model may
   // itself need this directory, so reacquire the lock after CloseProject.
   snapshot=std::make_unique<project_files::FileSet>(filename);
@@ -2227,6 +2062,7 @@ bool UApplication::OpenProject(const std::string &filename, TProjectLoadDiagnost
    if(!CloseProject()) return false;
    snapshot=std::make_unique<project_files::FileSet>(filename);
   }
+  original=project_files::fingerprint(filename);
  }
  catch(const std::exception& error)
  {
@@ -2262,21 +2098,16 @@ RLOG(RDK_EX_INFO, RDK_SYS_MESSAGE, "sys", std::string("Open configuration ") + f
   UpdateLoggers();
 
  TProjectConfig config=Project->GetConfig();
+ project_files::Documents opened;
+ project_files::ReferencePaths paths;
  try
  {
-  auto include=[&](const std::string& path)
-  {
-   if(!path.empty() && !extract_file_path(path).empty()) snapshot->includeFile(path);
-  };
-  include(config.InterfaceFileName);
-  if(!config.DescriptionFileName.empty()) snapshot->includeFile(ProjectPath+config.DescriptionFileName);
-  for(int i=0;i<config.NumChannels;++i)
-  {
-   const auto& channel=config.ChannelsConfig[i];
-   include(channel.ModelFileName);
-   include(channel.ParametersFileName);
-   if(config.ProjectAutoSaveStatesFlag) include(channel.StatesFileName);
-  }
+  paths=project_files::ReferencePaths(project_files::projectFile(*this).parent_path());
+  opened=project_files::references(*this,config,paths);
+  project_files::capture(*snapshot,opened);
+  paths.verify();
+  if(opened.at(project_files::projectFile(*this))!=original)
+   throw project_files::Conflict();
  }
  catch(const std::exception& error)
  {
@@ -2327,7 +2158,7 @@ try{
   std::string rtf_path;
   if(!config.DescriptionFileName.empty())
   {
-   rtf_path = ProjectPath + config.DescriptionFileName;
+   rtf_path = paths.local(config.DescriptionFileName).string();
   }
   else
   {
@@ -2391,17 +2222,8 @@ try{
 
    if(channel_config.PredefinedStructure == 0 && !channel_config.ModelFileName.empty())
    {
-	std::string model_file_path;
-	if(extract_file_path(channel_config.ModelFileName).empty())
-	{
-	 model_file_path = ProjectPath+channel_config.ModelFileName;
-	 is_loaded=LoadModelFromFile(i,model_file_path, diagnostics);
-	}
-	else
-	{
-	 model_file_path = channel_config.ModelFileName;
-	 is_loaded=LoadModelFromFile(i,model_file_path, diagnostics);
-	}
+	const auto model_file_path=paths.file(channel_config.ModelFileName).string();
+	is_loaded=LoadModelFromFile(i,model_file_path, diagnostics);
 
 	if(!is_loaded)
 	{
@@ -2419,17 +2241,8 @@ try{
 
    if(!channel_config.ParametersFileName.empty())
    {
-	std::string params_file_path;
-	if(extract_file_path(channel_config.ParametersFileName).empty())
-	{
-	 params_file_path = ProjectPath+channel_config.ParametersFileName;
-	 is_loaded=LoadParametersFromFile(i,params_file_path);
-	}
-	else
-	{
-	 params_file_path = channel_config.ParametersFileName;
-	 is_loaded=LoadParametersFromFile(i,params_file_path);
-	}
+	const auto params_file_path=paths.file(channel_config.ParametersFileName).string();
+	is_loaded=LoadParametersFromFile(i,params_file_path);
 
  	if(!is_loaded)
 	{
@@ -2447,17 +2260,8 @@ try{
    {
 	if(!channel_config.StatesFileName.empty())
 	{
-	 std::string states_file_path;
-	 if(extract_file_path(channel_config.StatesFileName).empty())
-	 {
-	  states_file_path = ProjectPath+channel_config.StatesFileName;
-	  is_loaded=LoadStatesFromFile(i,states_file_path);
-	 }
-	 else
-	 {
-	  states_file_path = channel_config.StatesFileName;
-	  is_loaded=LoadStatesFromFile(i,states_file_path);
-	 }
+	 const auto states_file_path=paths.file(channel_config.StatesFileName).string();
+	 is_loaded=LoadStatesFromFile(i,states_file_path);
 
 	 if(!is_loaded)
 	 {
@@ -2542,17 +2346,8 @@ try{
 
  if(!config.InterfaceFileName.empty())
  {
-  std::string interface_file_path;
-  if(extract_file_path(config.InterfaceFileName).empty())
-  {
-   interface_file_path = ProjectPath+config.InterfaceFileName;
-   is_loaded=InterfaceXml.LoadFromFile(interface_file_path,"Interfaces");
-  }
-  else
-  {
-   interface_file_path = config.InterfaceFileName;
-   is_loaded=InterfaceXml.LoadFromFile(interface_file_path,"Interfaces");
-  }
+  const auto interface_file_path=paths.file(config.InterfaceFileName).string();
+  is_loaded=InterfaceXml.LoadFromFile(interface_file_path,"Interfaces");
 
   if(!is_loaded)
   {
@@ -2571,7 +2366,11 @@ try{
 
  RDK::UIVisualControllerStorage::LoadParameters(InterfaceXml);
 
+ project_files::checkAll(*snapshot,opened);
+ paths.verify();
+ project_files::beginProject(*this,std::move(opened),std::move(paths));
  SetProjectOpenFlag(true);
+ snapshot.reset();
  EngineControl->StartEngineStateThread();
 
  RDK::UIVisualControllerStorage::UpdateInterface();
@@ -2587,6 +2386,17 @@ catch(RDK::UException &exception)
   diagnostics->errors.push_back(error_msg);
   diagnostics->isValid = false;
  }
+ return false;
+}
+catch(const std::exception& error)
+{
+ RLOG(RDK_EX_ERROR,RDK_SYS_MESSAGE,"sys",std::string("Core-OpenProject: ")+error.what());
+ if(diagnostics)
+ {
+  diagnostics->errors.push_back(error.what());
+  diagnostics->isValid=false;
+ }
+ return false;
 }
 
  std::list<std::string> last_list=LastProjectsList;
@@ -2626,39 +2436,52 @@ bool UApplication::SaveProject(void)
  int selected_channel_index=Core_GetSelectedChannelIndex();
  bool is_saved(false);
  bool success=true;
+ TProjectConfig effective;
+ USerStorageXML pendingProject,pendingLayout;
+ std::string projectBytes,layoutBytes;
 
- try
- {
- project_files::FileSet files(ProjectPath+ProjectFileName);
+ const bool committed=project_files::update(*this,[&](project_files::FileSet& files){
+ const auto& paths=project_files::Applications::get(*this).paths;
  const auto configuration=files.stage(ProjectPath+ProjectFileName);
  const auto saveXml=[this](const std::string& path, const USerStorageXML& xml)
  {
   std::string bytes;
   return xml.Save(bytes) && !bytes.empty() && SaveFileSafe(path,bytes,"save.tmp",3);
  };
- ProjectXml.Create("Project");
- Project->WriteToXml(ProjectXml);
-
- HistoryXml.LoadFromFile(ProjectPath+"History.xml", "History");
- FixSavePoint(HistoryXml);
+ // Populate defaults on a private configuration. A refused save must
+ // not change empty filenames or the live XML cursor.
+ UProject writer;
+ writer.SetForceOldXmlFormat(Project->GetForceOldXmlFormat());
+ writer.SetForceNewConfigFilesStructure(Project->GetForceNewConfigFilesStructure());
+ if(!writer.SetConfig(Project->GetConfig()) || !pendingProject.Create("Project") ||
+    !writer.WriteToXml(pendingProject))return false;
+ USerStorageXML history;
+ const auto historyPath=ProjectPath+"History.xml";
+ if(std::filesystem::exists(historyPath))
+ {
+  if(!history.LoadFromFile(historyPath,"History"))return false;
+ }
+ else if(!history.Create("History"))return false;
+ if(!FixSavePoint(history))return false;
  // Qt recreates its own interface tree. The original C++Builder Watch layout
  // remains available for a later import, even after saving a partial mapping.
- RDK::USerStorageXML legacyWatch;
- InterfaceXml.SelectRoot();
- const bool hasLegacyWatch = InterfaceXml.SelectNode("UWatchForm");
+ RDK::USerStorageXML legacyWatch,previous;
+ std::string previousLayout;
+ InterfaceXml.Save(previousLayout,false);
+ if(!previousLayout.empty() && !previous.Load(previousLayout,"Interfaces"))return false;
+ const bool hasLegacyWatch = !previousLayout.empty() && previous.SelectNode("UWatchForm");
  if(hasLegacyWatch)
  {
   std::string form;
-  InterfaceXml.SaveFromNode(form,false);
-  InterfaceXml.SelectRoot();
+  previous.SaveFromNode(form,false);
   if(form.empty() || !legacyWatch.Load(form,"UWatchForm"))
   {
    RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", "Core-SaveProject: cannot preserve UWatchForm");
    return false;
   }
  }
- InterfaceXml.Create(std::string("Interfaces"));
- InterfaceXml.SelectNodeRoot(std::string("Interfaces"));
+ if(!pendingLayout.Create("Interfaces"))return false;
+ pendingLayout.SelectNodeRoot(std::string("Interfaces"));
  {
   std::string stagedSettings;
   project_files::SettingsOutput settings([&](const std::string& file)
@@ -2674,17 +2497,17 @@ bool UApplication::SaveProject(void)
    }
    return stagedSettings;
   });
-  RDK::UIVisualControllerStorage::SaveParameters(InterfaceXml);
+  RDK::UIVisualControllerStorage::SaveParameters(pendingLayout);
   if(settings.failed) success=false;
  }
 
  const size_t n_ctrl = RDK::UIVisualControllerStorage::InterfaceUpdaters.size();
- InterfaceXml.SelectRoot();
- const int n_nodes = InterfaceXml.GetNumNodes();
+ pendingLayout.SelectRoot();
+ const int n_nodes = pendingLayout.GetNumNodes();
  // Keep the shutdown guard below based on live controllers only. A BCB
  // controller, if present, has already written its own current UWatchForm.
- if(hasLegacyWatch && !InterfaceXml.GetNumNodes("UWatchForm")
-    && !InterfaceXml.LoadToNode(legacyWatch,false))
+ if(hasLegacyWatch && !pendingLayout.GetNumNodes("UWatchForm")
+    && !pendingLayout.LoadToNode(legacyWatch,false))
  {
   RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", "Core-SaveProject: cannot restore UWatchForm");
   return false;
@@ -2708,11 +2531,11 @@ bool UApplication::SaveProject(void)
        "(would wipe Watch/charts). Save while the main window is still alive.");
  }
 
- TProjectConfig config=Project->GetConfig();
- ProjectXml.SelectNodeRoot("Project/General");
+ effective=writer.GetConfig();
+ auto& config=effective;
 
  if(!config.DescriptionFileName.empty() &&
-    !SaveFileSafe(files.stage(ProjectPath+config.DescriptionFileName),config.ProjectDescription,"save.tmp",3))
+    !SaveFileSafe(files.stage(paths.local(config.DescriptionFileName)),config.ProjectDescription,"save.tmp",3))
  {
   success=false;
   RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("Core-SaveProject: Cannot write description: ")+config.DescriptionFileName);
@@ -2720,16 +2543,12 @@ bool UApplication::SaveProject(void)
 
  if(!config.InterfaceFileName.empty() && !skip_interface_file)
  {
-  if(extract_file_path(config.InterfaceFileName).empty())
-   is_saved=saveXml(files.stage(ProjectPath+config.InterfaceFileName),InterfaceXml);
-  else
-   is_saved=saveXml(files.stage(config.InterfaceFileName),InterfaceXml);
+  is_saved=saveXml(files.stage(paths.file(config.InterfaceFileName,true)),pendingLayout);
  }
  else if(config.InterfaceFileName.empty() && !skip_interface_file)
  {
   config.InterfaceFileName="Interface.xml";
-  ProjectXml.WriteString("InterfaceFileName",config.InterfaceFileName);
-  is_saved=saveXml(files.stage(ProjectPath+config.InterfaceFileName),InterfaceXml);
+  is_saved=saveXml(files.stage(ProjectPath+config.InterfaceFileName),pendingLayout);
  }
 
  if(!skip_interface_file)success=success && is_saved;
@@ -2738,22 +2557,16 @@ bool UApplication::SaveProject(void)
 
  for(int i=0;i<config.NumChannels;i++)
  {
-  Core_SelectChannel(i);
+  if(Core_SelectChannel(i)!=RDK_SUCCESS)return false;
 
   TProjectChannelConfig &channel_config=config.ChannelsConfig[i];
-  if(extract_file_path(channel_config.ModelFileName).empty())
-   is_saved=SaveModelToFile(i,files.stage(ProjectPath+channel_config.ModelFileName));
-  else
-   is_saved=SaveModelToFile(i,files.stage(channel_config.ModelFileName));
+  is_saved=SaveModelToFile(i,files.stage(paths.file(channel_config.ModelFileName,true)));
 
   success=success && is_saved;
   if(!is_saved)
    RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("Core-SaveProject: Can't save model file: ") + channel_config.ModelFileName);
 
-  if(extract_file_path(channel_config.ParametersFileName).empty())
-   is_saved=SaveParametersToFile(i,files.stage(ProjectPath+channel_config.ParametersFileName));
-  else
-   is_saved=SaveParametersToFile(i,files.stage(channel_config.ParametersFileName));
+  is_saved=SaveParametersToFile(i,files.stage(paths.file(channel_config.ParametersFileName,true)));
 
   success=success && is_saved;
   if(!is_saved)
@@ -2764,10 +2577,7 @@ bool UApplication::SaveProject(void)
 
   if(config.ProjectAutoSaveStatesFlag)
   {
-   if(extract_file_path(channel_config.StatesFileName).empty())
-	is_saved=SaveStatesToFile(i,files.stage(ProjectPath+channel_config.StatesFileName));
-   else
-	is_saved=SaveStatesToFile(i,files.stage(channel_config.StatesFileName));
+   is_saved=SaveStatesToFile(i,files.stage(paths.file(channel_config.StatesFileName,true)));
 
    success=success && is_saved;
    if(!is_saved)
@@ -2778,31 +2588,211 @@ bool UApplication::SaveProject(void)
   Sleep(0);
  }
 
- Core_SelectChannel(selected_channel_index);
+ if(Core_SelectChannel(selected_channel_index)!=RDK_SUCCESS)return false;
 
-
- if(!success || !saveXml(configuration,ProjectXml) ||
-    !saveXml(files.stage(ProjectPath+"History.xml"),HistoryXml))
+ // Serialize the effective per-channel time flags after reading the engines.
+ // Stage the document trees locally; a failed check must leave the live
+ // project XML and the previous Watch layout available for another attempt.
+ if(!success || !writer.SetConfig(config) || !pendingProject.Create("Project") ||
+    !writer.WriteToXml(pendingProject) || !pendingProject.SelectNodeRoot("Project/MultiGeneral"))
+  return false;
+ pendingProject.WriteInteger("SelectedChannelIndex",selected_channel_index);
+ // A controller's display label can contain spaces. Never publish malformed
+ // XML, then discover the error when refreshing the live document below.
+ USerStorageXML checkedProject,checkedLayout;
+ if(!skip_interface_file &&
+    (!pendingLayout.Save(layoutBytes) || !checkedLayout.Load(layoutBytes,"Interfaces")))
+  throw std::runtime_error("Cannot reopen staged interface XML");
+ if(!pendingProject.Save(projectBytes) || projectBytes.empty() ||
+    !checkedProject.Load(projectBytes,"Project") ||
+    !SaveFileSafe(configuration,projectBytes,"save.tmp",3) ||
+    !saveXml(files.stage(historyPath),history))
  {
   RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("Project files were not committed: ")+ProjectFileName);
   return false;
  }
- files.commit();
- RLOG(RDK_EX_INFO, RDK_SYS_MESSAGE, "sys", std::string("Configuration and history saved: ")+ProjectPath+ProjectFileName);
- }
- catch(const std::exception& error)
+ return true;
+ },nullptr,&effective);
+ if(Core_GetSelectedChannelIndex()!=selected_channel_index)Core_SelectChannel(selected_channel_index);
+ if(committed)
  {
-  Core_SelectChannel(selected_channel_index);
-  RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("Core-SaveProject: ")+error.what());
-  return false;
+  if(!Project->SetConfig(effective) || !ProjectXml.Load(projectBytes,"Project") ||
+     (!layoutBytes.empty() && !InterfaceXml.Load(layoutBytes,"Interfaces")))
+   return false;
+  RLOG(RDK_EX_INFO, RDK_SYS_MESSAGE, "sys", std::string("Configuration and history saved: ")+ProjectPath+ProjectFileName);
  }
-
- return success;
+ return committed;
 }
 
+// Save the open model as a separate project. The working directory, active
+// configuration and saved/dirty state continue to belong to the original.
 bool UApplication::SaveProjectAs(const std::string &filename)
 {
- return true;
+ if(!ProjectOpenFlag || filename.empty() || ProjectPath.empty() || ProjectFileName.empty()
+    || !EngineControl || !Project || project_files::SettingsOutput::active)
+  return false;
+
+ auto& version=project_files::Applications::get(*this);
+ if(version.writing || (version.review && !version.review->copy))return false;
+ struct CopyGuard
+ {
+  bool& active;
+  ~CopyGuard(){active=false;}
+ } guard{version.writing};
+ version.writing=true;
+ namespace fs=std::filesystem;
+ const int selected=Core_GetSelectedChannelIndex();
+ struct RestoreChannel
+ {
+  int previous;
+  ~RestoreChannel() {if(Core_GetSelectedChannelIndex()!=previous) Core_SelectChannel(previous);}
+ } restore{selected};
+
+ try
+ {
+  TProjectConfig config=Project->GetConfig();
+  const auto idle=[&]
+  {
+   if(config.NumChannels<=0 || config.NumChannels!=GetNumChannels() ||
+      size_t(config.NumChannels)!=config.ChannelsConfig.size()) return false;
+   for(int i=0;i<config.NumChannels;++i)
+   {
+    auto* thread=EngineControl->GetEngineThread(i);
+    if(!MCore_IsChannelInit(i) || (thread && thread->IsCalcStarted()) ||
+       CheckCalcState(i)!=UEngineControl::csStopped) return false;
+   }
+   return true;
+  };
+  if(!idle()) return false;
+
+  project_files::ProjectSnapshot files(fs::path(ProjectPath)/ProjectFileName,filename);
+  const auto configuration=files.stageConfiguration();
+  auto write=[](const std::string& path,const std::string& bytes)
+  {
+   std::ofstream out;
+   out.exceptions(std::ios::failbit | std::ios::badbit);
+   out.open(path,std::ios::binary);
+   out.write(bytes.data(),static_cast<std::streamsize>(bytes.size()));
+   out.close();
+  };
+  const auto verify=[](const std::string& path,const char* root)
+  {
+   USerStorageXML check;
+   if(!check.LoadFromFile(path,root) || check.GetNodeName()!=root)
+    throw std::runtime_error(std::string("Cannot reopen staged ")+root);
+  };
+  const auto saveXml=[&](const std::string& path,const USerStorageXML& doc,const char* root)
+  {
+   std::string bytes;
+   if(!doc.Save(bytes) || bytes.empty()) throw std::runtime_error("Empty project document");
+   write(path,bytes);
+   verify(path,root);
+  };
+
+  config.InterfaceFileName=files.resolve(config.InterfaceFileName,"Interface.xml");
+  config.DescriptionFileName=files.resolve(config.DescriptionFileName,"README.md");
+  write(files.stage(config.DescriptionFileName),config.ProjectDescription);
+  const auto layout=files.stage(config.InterfaceFileName);
+  // XMLNode copies share nodes. Make a separate tree before selecting any child.
+  USerStorageXML previous, current;
+  std::string xml;
+  InterfaceXml.Save(xml,false);
+  if(!xml.empty() && !previous.Load(xml,"Interfaces")) return false;
+  if(!current.Create("Interfaces")) return false;
+  const auto& controllers=UIVisualControllerStorage::InterfaceUpdaters;
+  const bool hasDesigner=std::any_of(controllers.begin(),controllers.end(),[](auto* ctrl){
+   return ctrl && ctrl->GetName()=="UGEngineControllWidget";
+  });
+  if(hasDesigner)
+  {
+   std::string settingsPath;
+   project_files::SettingsOutput settings([&](const std::string& file)
+   {
+    if(file!=ProjectPath+"settings.qt") throw std::runtime_error("Unexpected controller settings path");
+    if(settingsPath.empty())
+    {
+     settingsPath=files.stage("settings.qt");
+     if(files.hasLocalFile("settings.qt"))
+     {
+      fs::copy_file(file,settingsPath);
+      fs::permissions(settingsPath,fs::perms::owner_write,fs::perm_options::add);
+     }
+     else write(settingsPath,"");
+    }
+    return settingsPath;
+   });
+   settings.snapshot=true;
+   UIVisualControllerStorage::SaveParameters(current);
+   current.SelectRoot();
+   if(settings.failed || !current.GetNumNodes("UGEngineControllWidget")) return false;
+   if(!xml.empty() && previous.SelectNode("UWatchForm") && !current.GetNumNodes("UWatchForm"))
+   {
+    std::string form;
+    if(!previous.SaveFromNode(form,false) || form.empty() ||
+       !current.LoadToNode(form,"UWatchForm",false)) return false;
+   }
+   saveXml(layout,current,"Interfaces");
+  }
+  else if(!xml.empty())
+   saveXml(layout,previous,"Interfaces");
+  else saveXml(layout,current,"Interfaces");
+
+  for(int i=0;i<config.NumChannels;++i)
+  {
+   if(Core_SelectChannel(i)!=RDK_SUCCESS)return false;
+   auto& channel=config.ChannelsConfig[i];
+   const auto suffix=RDK::sntoa(i,2)+".xml";
+   channel.ModelFileName=files.resolve(channel.ModelFileName,"Model_"+suffix);
+   channel.ParametersFileName=files.resolve(channel.ParametersFileName,"Parameters_"+suffix);
+   const auto model=files.stage(channel.ModelFileName);
+   const auto parameters=files.stage(channel.ParametersFileName);
+   if(!SaveModelToFile(i,model) || !SaveParametersToFile(i,parameters)) return false;
+   verify(model,"Save");
+   verify(parameters,"SaveProperties");
+   if(config.ProjectAutoSaveStatesFlag)
+   {
+    channel.StatesFileName=files.resolve(channel.StatesFileName,"States_"+suffix);
+    const auto states=files.stage(channel.StatesFileName);
+    if(!SaveStatesToFile(i,states)) return false;
+    verify(states,"SaveProperties");
+   }
+   channel.UseIndTimeStepFlag=GetEnvironmentLock()->GetUseIndTimeStepFlag();
+   channel.FractionalModelTime=GetEnvironmentLock()->GetTime().GetFractionalModelTime();
+  }
+  if(Core_SelectChannel(selected)!=RDK_SUCCESS)return false;
+
+  UProject copy;
+  USerStorageXML project,history;
+  copy.SetForceNewConfigFilesStructure(true);
+  if(!copy.SetConfig(config) || !project.Create("Project") || !copy.WriteToXml(project)) return false;
+  project.SelectNodeRoot("Project/MultiGeneral");
+  project.WriteInteger("SelectedChannelIndex",selected);
+  saveXml(configuration,project,"Project");
+  const auto log=ProjectPath+"History.xml";
+  if(files.hasLocalFile("History.xml"))
+  {
+   if(!history.LoadFromFile(log,"History")) return false;
+  }
+  else if(!history.Create("History")) return false;
+  if(!FixSavePoint(history)) return false;
+  saveXml(files.stage("History.xml"),history,"History");
+  if(!idle()) return false;
+  files.commit([&](const std::vector<fs::path>& paths){
+   if(version.review)version.review->check(config,paths);
+  });
+  return true;
+ }
+ catch(const project_files::ProjectBusy&)
+ {
+  if(version.review)version.status="busy";
+  return false;
+ }
+ catch(const std::exception& e)
+ {
+  // A project may mirror the application log into its own directory.
+  std::fprintf(stderr,"SaveProjectAs: %s\n",e.what());
+  return false;
+ }
 }
 
 /// Закрывает проект
@@ -2853,7 +2843,7 @@ RLOG(RDK_EX_INFO, RDK_SYS_MESSAGE, "sys", std::string("Configuration ") + filena
 /// Клонирует проект в новое расположение
 bool UApplication::CloneProject(const std::string &filename)
 {
- return true;
+ return SaveProjectAs(filename);
 }
 
 /// Переименовывает папку проекта
@@ -2878,6 +2868,7 @@ bool UApplication::RenameProject(const std::string &filename)
  {
   SetProjectPath(resfilename);
   Project->SetProjectPath(ProjectPath);
+  project_files::moveProject(*this);
   Env_SetCurrentDataDir(ProjectPath.c_str());
 
   std::list<std::string> last_list=LastProjectsList;
@@ -2914,10 +2905,15 @@ void UApplication::ReloadParameters(void)
 
  if(!params_file_name.empty())
  {
-  if(extract_file_path(params_file_name).empty())
-   LoadParametersFromFile(channel_index, ProjectPath+params_file_name);
-  else
-   LoadParametersFromFile(channel_index, params_file_name);
+  try
+  {
+   const auto& paths=project_files::Applications::get(*this).paths;
+   LoadParametersFromFile(channel_index,paths.file(params_file_name).string());
+  }
+  catch(const std::exception& e)
+  {
+   RLOG(RDK_EX_ERROR,RDK_SYS_MESSAGE,"sys",std::string("ReloadParameters: ")+e.what());
+  }
  }
 }
 
@@ -2973,33 +2969,15 @@ bool UApplication::SaveProjectConfig(void)
  if(!ProjectOpenFlag)
   return false;
 
- bool is_saved(false);
- Project->WriteToXml(ProjectXml);
-
- try
- {
-  TProjectConfig config=Project->GetConfig();
+ return project_files::update(*this,[&](project_files::FileSet& files){
+  if(!Project->WriteToXml(ProjectXml))return false;
   ProjectXml.SelectNodeRoot("Project/General");
-
-  if(config.InterfaceFileName.empty())
-  {
+  if(Project->GetConfig().InterfaceFileName.empty())
    ProjectXml.WriteString("InterfaceFileName","Interface.xml");
-  }
-
-  project_files::FileSet files(ProjectPath+ProjectFileName);
   std::string bytes;
-  if(!ProjectXml.Save(bytes) || bytes.empty() ||
-     !SaveFileSafe(files.stage(ProjectPath+ProjectFileName),bytes,"save.tmp",3))
-   return false;
-  files.commit();
-  is_saved=true;
- }
- catch(const std::exception& error)
- {
-  RLOG(RDK_EX_ERROR, RDK_SYS_MESSAGE, "sys", std::string("Core-SaveProjectConfig: ")+error.what());
- }
-
- return is_saved;
+  return ProjectXml.Save(bytes) && !bytes.empty() &&
+    SaveFileSafe(files.stage(ProjectPath+ProjectFileName),bytes,"save.tmp",3);
+ });
 }
 // --------------------------
 
@@ -3015,14 +2993,10 @@ int UApplication::GetNumChannels(void) const
 
 bool UApplication::SetNumChannels(int num)
 {
- int old_num=GetNumChannels();
- if(!EngineControl->SetNumChannels(num))
-  return false;
-
- if(!ServerControl->SetNumChannels(old_num))
-  return false;
-
- Project->SetNumChannels(num);
+ const int old_num=GetNumChannels();
+ if(num<=0 || !EngineControl->SetNumChannels(num)) return false;
+ if(num!=old_num) ProjectRevision::changed();
+ if(!Project->SetNumChannels(num) || !ServerControl->SetNumChannels(num)) return false;
 
  for(int i=old_num;i<num;i++)
  {
@@ -3033,159 +3007,249 @@ bool UApplication::SetNumChannels(int num)
  return true;
 }
 
+namespace {
+// Reserve the whole triple, including outputs that will only be written on
+// the next save. A channel can move without renaming any of its files.
+void chooseChannelFiles(TProjectConfig& config,int index,const std::string& directory,
+                        const std::string& project)
+{
+ namespace fs=std::filesystem;
+ std::set<std::string> used;
+ const auto reserve=[&](const std::string& path){
+  if(!path.empty()) used.insert(ToLowerCopy(fs::path(path).filename().string()));
+ };
+ reserve(project);
+ reserve(config.InterfaceFileName);
+ reserve(config.DescriptionFileName);
+ for(int i=0;i<config.NumChannels;++i)
+ {
+  if(i==index) continue;
+  const auto& ch=config.ChannelsConfig[i];
+  reserve(ch.ModelFileName);
+  reserve(ch.ParametersFileName);
+  reserve(ch.StatesFileName);
+  // A previously appended, unnamed channel may move during insertion.
+  if(ch.ModelFileName.empty() || ch.ParametersFileName.empty() || ch.StatesFileName.empty())
+   for(const auto& suffix:{sntoa(i,2),sntoa(i)})
+    for(const auto* stem:{"model_","parameters_","states_"}) used.insert(stem+suffix+".xml");
+ }
+ const auto available=[&](const std::string& name){
+  return !used.count(ToLowerCopy(name)) && (directory.empty() ||
+      fs::symlink_status(fs::path(directory)/name).type()==fs::file_type::not_found);
+ };
+ auto& ch=config.ChannelsConfig[index];
+ for(int n=config.NumChannels-1;n<std::numeric_limits<int>::max();++n)
+ {
+  const auto suffix=sntoa(n,2)+".xml";
+  ch.ModelFileName="Model_"+suffix;
+  ch.ParametersFileName="Parameters_"+suffix;
+  ch.StatesFileName="States_"+suffix;
+  if(available(ch.ModelFileName) && available(ch.ParametersFileName) && available(ch.StatesFileName))return;
+ }
+ throw std::runtime_error("No unused channel filenames");
+}
+}
+
 bool UApplication::InsertChannel(int index)
 {
- if(!EngineControl->InsertChannel(index))
+ const int count=GetNumChannels();
+ if(index<0 || index>count || count==std::numeric_limits<int>::max() || Project->GetNumChannels()!=count)
   return false;
-
- if(!ServerControl->InsertChannel(index))
-  return false;
-
- Project->InsertChannel(index);
-
- if(!MCore_IsChannelInit(index))
-  MCore_ChannelInit(index,0,(void*)ExceptionHandler);
- return true;
+ const int selected=Core_GetSelectedChannelIndex();
+ const bool modified=Project->IsModified();
+ const auto before=GetProjectConfig();
+ bool serverAdded=false;
+ try
+ {
+  auto config=before;
+  if(!config.InsertChannel(index)) return false;
+  chooseChannelFiles(config,index,ProjectPath,ProjectFileName);
+  if(!EngineControl->InsertChannel(index)) return false;
+  ProjectRevision::changed();
+  if(Project->SetConfig(config) && (serverAdded=ServerControl->InsertChannel(index)) &&
+     (MCore_IsChannelInit(index) || MCore_ChannelInit(index,0,(void*)ExceptionHandler)==RDK_SUCCESS))
+   return true;
+ }
+ catch(const std::exception& e)
+ {
+  RLOG(RDK_EX_ERROR,RDK_SYS_MESSAGE,"sys",std::string("InsertChannel: ")+e.what());
+ }
+ catch(...) {}
+ if(GetNumChannels()==count+1 && EngineControl->DeleteChannel(index))
+ {
+  Project->SetConfig(before);
+  if(!modified) Project->ResetModified();
+  if(serverAdded) ServerControl->DeleteChannel(index);
+  Core_SelectChannel(selected);
+ }
+ return false;
 }
 
 bool UApplication::DeleteChannel(int index)
 {
-if (index == 0)
-    return false;
-
- if(!EngineControl->DeleteChannel(index))
-  return false;
-
- if(!ServerControl->DeleteChannel(index))
-  return false;
-
- Project->DeleteChannel(index);
-
- return true;
+ if(index<=0 || index>=GetNumChannels() || Project->GetNumChannels()!=GetNumChannels()
+    || !EngineControl->DeleteChannel(index)) return false;
+ ProjectRevision::changed();
+ return Project->DeleteChannel(index) && ServerControl->DeleteChannel(index);
 }
 
-/// Клонирует канал source_id в cloned_id
+/// Клонирует сохранённую модель в новый канал, не меняя файлы источника.
 bool UApplication::CloneChannel(int source_id, int cloned_id)
 {
- if(source_id<0 || cloned_id <0)
+ namespace fs=std::filesystem;
+ const int count=GetNumChannels();
+ if(!GetProjectOpenFlag() || source_id<0 || source_id>=count || cloned_id<=0 ||
+    source_id==cloned_id || cloned_id>count || count==std::numeric_limits<int>::max() ||
+    Project->GetNumChannels()!=count || GetProjectConfig().ChannelsConfig.size()!=size_t(count))
   return false;
-
- if(cloned_id>=Core_GetNumChannels())
+ const auto before=GetProjectConfig();
+ const bool append=cloned_id==count;
+ if(!append)
  {
-  if(!SetNumChannels(cloned_id+1))
+  // InsertChannel checks the workers for the usual append path.
+  for(int i=0;i<count;++i)
+  {
+   const auto* worker=EngineControl->GetEngineThread(i);
+   if(!worker || worker->IsCalcStarted() || !worker->WaitForCalculationComplete(0) ||
+      CheckCalcState(i)!=UEngineControl::csStopped) return false;
+  }
+  // The legacy BCB form appends a blank slot before calling CloneChannel.
+  const auto& slot=before.ChannelsConfig[cloned_id];
+  if(cloned_id!=count-1 || slot.PredefinedStructure || MModel_Check(cloned_id) ||
+     !slot.ModelFileName.empty() || !slot.ParametersFileName.empty() || !slot.StatesFileName.empty())
    return false;
  }
-
+ const bool modified=Project->IsModified();
+ const int selected=Core_GetSelectedChannelIndex();
+ bool added=false,initializing=false;
  try
  {
-  RDK::TProjectConfig config=GetProjectConfig();
-  config.ChannelsConfig[cloned_id]=config.ChannelsConfig[source_id];
-
-  TProjectChannelConfig &source_channel=config.ChannelsConfig[source_id];
-  TProjectChannelConfig &cloned_channel=config.ChannelsConfig[cloned_id];
-
-  // Меняем номера индексов в именах файлов модели, параметров и состояний
-  if(cloned_id>0)
-   cloned_channel.ModelFileName=std::string("model_")+sntoa(cloned_id+1)+".xml";
-  else
-   cloned_channel.ModelFileName=std::string("model")+".xml";
-
-  if(cloned_id>0)
-   cloned_channel.ParametersFileName=std::string("parameters_")+sntoa(cloned_id+1)+".xml";
-  else
-   cloned_channel.ParametersFileName=std::string("parameters")+".xml";
-
-  if(cloned_id>0)
-   cloned_channel.StatesFileName=std::string("states_")+sntoa(cloned_id+1)+".xml";
-  else
-   cloned_channel.StatesFileName=std::string("states")+".xml";
-
-  int selected_engine=Core_GetSelectedChannelIndex();
-  Core_SelectChannel(cloned_id);
-
-  if(!Core_IsChannelInit())
-   Core_ChannelInit(cloned_channel.PredefinedStructure,reinterpret_cast<void*>(ExceptionHandler));
-  else
-   Env_SetPredefinedStructure(cloned_channel.PredefinedStructure);
-
-   GetEnvironmentLock()->SetUseIndTimeStepFlag(cloned_channel.UseIndTimeStepFlag);
-   Model_SetDefaultTimeStep(cloned_channel.DefaultTimeStep);
-   Log_SetDebugMode(config.DebugMode);
-   Log_SetDebugSysEventsMask(config.DebugSysEventsMask);
-   Log_SetDebuggerMessageFlag(config.DebuggerMessageFlag);
-   Env_SetCurrentDataDir(ProjectPath.c_str());
-   Env_CreateStructure();
-   Env_Init();
-
- if(cloned_channel.PredefinedStructure == 0 && !cloned_channel.ModelFileName.empty())
- {
-  if(extract_file_path(cloned_channel.ModelFileName).empty())
-  {
-   RdkCopyFile(ProjectPath+source_channel.ModelFileName, ProjectPath+cloned_channel.ModelFileName);
-   LoadModelFromFile(cloned_id, ProjectPath+cloned_channel.ModelFileName);
-  }
-  else
-  {
-   RdkCopyFile(source_channel.ModelFileName, ProjectPath+cloned_channel.ModelFileName);
-   LoadModelFromFile(cloned_id, cloned_channel.ModelFileName);
-  }
- }
-
- if(!cloned_channel.ParametersFileName.empty())
- {
-  if(extract_file_path(cloned_channel.ParametersFileName).empty())
-  {
-   RdkCopyFile(ProjectPath+source_channel.ParametersFileName, ProjectPath+cloned_channel.ParametersFileName);
-   LoadParametersFromFile(cloned_id, ProjectPath+cloned_channel.ParametersFileName);
-  }
-  else
-  {
-   RdkCopyFile(source_channel.ParametersFileName, ProjectPath+cloned_channel.ParametersFileName);
-   LoadParametersFromFile(cloned_id, cloned_channel.ParametersFileName);
-  }
- }
-
- if(config.ProjectAutoSaveStatesFlag)
- {
-  if(!cloned_channel.StatesFileName.empty())
-  {
-   if(extract_file_path(cloned_channel.StatesFileName).empty())
+  const fs::path root(ProjectPath);
+  project_files::FileSet files(root/ProjectFileName);
+  project_files::checkOpening(*this,files);
+  const auto& source=before.ChannelsConfig[source_id];
+  const auto read=[&](const std::string& name,bool required){
+   std::string data;
+   if(!name.empty())
    {
-	RdkCopyFile(ProjectPath+source_channel.StatesFileName, ProjectPath+cloned_channel.StatesFileName);
-	LoadStatesFromFile(cloned_id, ProjectPath+cloned_channel.StatesFileName);
+    const auto path=project_files::Applications::get(*this).paths.file(name);
+    if(fs::symlink_status(path).type()!=fs::file_type::not_found)
+    {
+     files.includeFile(path);
+     if(!fs::is_regular_file(path) || !LoadFile(path.string(),data) || data.empty())
+      throw std::runtime_error("Cannot read channel file "+name);
+     return data;
+    }
    }
-   else
-   {
-	RdkCopyFile(source_channel.StatesFileName, ProjectPath+cloned_channel.StatesFileName);
-	LoadStatesFromFile(cloned_id, cloned_channel.StatesFileName);
-   }
+   if(required) throw std::runtime_error("Missing channel model "+name);
+   return data;
+  };
+  const auto model=source.PredefinedStructure==0 ? read(source.ModelFileName,true) : std::string();
+  const auto parameters=read(source.ParametersFileName,false);
+  auto states=before.ProjectAutoSaveStatesFlag ? read(source.StatesFileName,false) : std::string();
+
+  if(append && !(added=InsertChannel(cloned_id))) return false;
+  auto config=GetProjectConfig();
+  auto& channel=config.ChannelsConfig[cloned_id];
+  if(!append) chooseChannelFiles(config,cloned_id,ProjectPath,ProjectFileName);
+  const auto names=channel;
+  channel=source;
+  channel.ModelFileName=names.ModelFileName;
+  channel.ParametersFileName=names.ParametersFileName;
+  channel.StatesFileName=names.StatesFileName;
+
+  // Stage and verify the bytes before initializing the new engine. Missing
+  // optional files get reserved names for the next save, not empty XML.
+  std::vector<std::pair<fs::path,fs::path>> outputs;
+  const auto stage=[&](const std::string& name,const std::string& data){
+   if(data.empty()) return;
+   const auto target=root/name;
+   const auto staged=files.stage(target);
+   if(!SaveFileSafe(staged,data,"clone.tmp"))
+    throw std::runtime_error("Cannot stage channel file "+name);
+   outputs.emplace_back(staged,target);
+  };
+  stage(channel.ModelFileName,model);
+  stage(channel.ParametersFileName,parameters);
+  stage(channel.StatesFileName,states);
+
+  initializing=true;
+  const int i=cloned_id;
+  if((MCore_IsChannelInit(i) ? MEnv_SetPredefinedStructure(i,channel.PredefinedStructure) :
+      MCore_ChannelInit(i,channel.PredefinedStructure,(void*)ExceptionHandler))!=RDK_SUCCESS ||
+     Core_SelectChannel(i)!=RDK_SUCCESS ||
+     !EngineControl->SetCalculationTimeSource(i,config.CalcSourceTimeMode) ||
+     !EngineControl->SetMinInterstepsInterval(i,channel.MinInterstepsInterval))
+   throw std::runtime_error("Cannot initialize new channel");
+  MLog_SetDebugMode(i,config.DebugMode);
+  MLog_SetDebugSysEventsMask(i,config.DebugSysEventsMask);
+  MLog_SetDebuggerMessageFlag(i,config.DebuggerMessageFlag);
+  {
+   const auto environment=GetEnvironmentLock(i);
+   if(!environment || !environment->SetUseIndTimeStepFlag(channel.UseIndTimeStepFlag))
+    throw std::runtime_error("Cannot configure the channel environment");
   }
- }
+  if(MModel_SetDefaultTimeStep(i,channel.DefaultTimeStep)!=RDK_SUCCESS ||
+     MEnv_SetCurrentDataDir(i,ProjectPath.c_str())!=RDK_SUCCESS ||
+     MEnv_CreateStructure(i)!=RDK_SUCCESS || MEnv_Init(i)!=RDK_SUCCESS ||
+     (!model.empty() && !LoadModelFromFile(i,outputs.front().first.string())) || !MModel_Check(i) ||
+     (!parameters.empty() && MModel_LoadComponentParameters(i,"",parameters.c_str())!=RDK_SUCCESS) ||
+     (!states.empty() && MModel_LoadComponentState(i,"",states.data())!=RDK_SUCCESS))
+   throw std::runtime_error("Cannot load channel model, parameters or states");
+  if((!channel.UseIndTimeStepFlag && MModel_SetGlobalTimeStep(i,"",channel.GlobalTimeStep)!=RDK_SUCCESS) ||
+     (channel.InitAfterLoad && MEnv_ModelInit(i,nullptr)!=RDK_SUCCESS) ||
+     (channel.ResetAfterLoad && MEnv_Reset(i,nullptr)!=RDK_SUCCESS))
+   throw std::runtime_error("Cannot initialize cloned model");
+  EngineControl->SetCalculateMode(i,channel.CalculationMode);
+  {
+   const auto environment=GetEnvironmentLock(i);
+   if(!environment || !environment->SetMaxCalcTime(channel.MaxCalculationModelTime))
+    throw std::runtime_error("Cannot set the channel time limit");
+   environment->GetTime().SetFractionalModelTime(channel.FractionalModelTime);
+  }
+  if(!SetProjectConfig(config) || Core_SelectChannel(selected)!=RDK_SUCCESS)
+   throw std::runtime_error("Cannot activate cloned channel configuration");
 
- if(Model_Check())
+  // FileSet owns all staging paths. Publish exclusively even if a different
+  // application created a target since the initial filename check.
+  auto& accepted=project_files::Applications::get(*this).documents;
+  auto next=accepted;
+  for(const auto& item:outputs)
+   next[project_files::location(item.second)]=project_files::fingerprint(item.first);
+  size_t published=0;
+  try
+  {
+   for(const auto& item:outputs)
+   {
+    project_files::publishNew(item.first,item.second);
+    ++published;
+   }
+   project_files::checkAll(files,next);
+   accepted.swap(next);
+  }
+  catch(...)
+  {
+   std::error_code ec;
+   while(published) fs::remove(outputs[--published].second,ec);
+   throw;
+  }
+  return true;
+ }
+ catch(const std::exception& e)
  {
-  if(!cloned_channel.UseIndTimeStepFlag)
-   Model_SetGlobalTimeStep("",cloned_channel.GlobalTimeStep);
-  if(cloned_channel.InitAfterLoad)
-   MEnv_Init(cloned_id);
-  if(cloned_channel.ResetAfterLoad)
-   MEnv_Reset(cloned_id,0);
+  RLOG(RDK_EX_ERROR,RDK_SYS_MESSAGE,"sys",std::string("CloneChannel: ")+e.what());
  }
- EngineControl->SetCalculateMode(cloned_id, cloned_channel.CalculationMode);
+ catch(...) {RLOG(RDK_EX_ERROR,RDK_SYS_MESSAGE,"sys","CloneChannel failed");}
 
- Core_SelectChannel(selected_engine);
- SetProjectConfig(config);
-}
-catch(RDK::UException &exception)
-{
-RLOG(exception.GetType(), RDK_SYS_MESSAGE, "sys", std::string("Core-OpenCloneChannel Exception: (Name=") + Name + std::string(") ") + exception.what());
-}
-catch(...)
-{
- throw;
-}
-
- return true;
+ if(added) DeleteChannel(cloned_id);
+ else if(initializing) MCore_ChannelInit(cloned_id,0,(void*)ExceptionHandler);
+ if(GetNumChannels()==count && (added || initializing))
+ {
+  Project->SetConfig(before);
+  if(!modified) Project->ResetModified();
+ }
+ Core_SelectChannel(selected);
+ return false;
 }
 
 
@@ -3304,7 +3368,7 @@ bool UApplication::SaveModelToFile(int channel_index, const std::string &file_na
  if(p_buf)
  {
   SaveBuffer=p_buf;
-  Engine_FreeBufString(p_buf);
+  MEngine_FreeBufString(channel_index,p_buf);
   if(SaveBuffer.empty())
   {
    RLOG(RDK_EX_ERROR, channel_index, nullptr, std::string("SaveModelToFile in") + file_name + " error: model size iz zero! File not changed.");
@@ -3352,7 +3416,7 @@ bool UApplication::SaveParametersToFile(int channel_index, const std::string &fi
  if(p_buf)
  {
   SaveBuffer=p_buf;
-  Engine_FreeBufString(p_buf);
+  MEngine_FreeBufString(channel_index,p_buf);
   if(SaveBuffer.empty())
   {
    RLOG(RDK_EX_ERROR, channel_index, nullptr, std::string("SaveParametersToFile in") + file_name + " error: model size iz zero! File not changed.");
@@ -3714,279 +3778,28 @@ TProjectLoadDiagnostics UApplication::ValidateProject(const std::string &filenam
 {
  TProjectLoadDiagnostics diagnostics;
 
- // Сохраняем оригинальный путь к project.ini
- std::string original_project_file = filename;
- std::string project_path_orig = extract_file_path(original_project_file);
-
- // Создаем временную директорию для копий файлов проекта
- // Это гарантирует, что оригинальные файлы не будут изменены при валидации
- std::string temp_dir;
- std::string temp_project_file;
- std::vector<std::string> temp_files_to_cleanup;
-
+ project_files::ValidationProject copy;
+ std::string validation_project_file;
  try
  {
-  // Создаем временную директорию
-  std::filesystem::path temp_base = std::filesystem::temp_directory_path();
-  std::string project_name = extract_file_name(original_project_file);
-  if(project_name.size() > 4 && project_name.substr(project_name.size() - 4) == ".ini")
-  {
-   project_name = project_name.substr(0, project_name.size() - 4);
-  }
-
-  // Создаем уникальное имя директории с временной меткой
-  std::time_t now = std::time(nullptr);
-  char time_str[64];
-  std::strftime(time_str, sizeof(time_str), "%Y%m%d_%H%M%S", std::localtime(&now));
-  std::string temp_dir_name = std::string("nmsdk_validate_") + project_name + "_" + time_str;
-  temp_dir = (temp_base / temp_dir_name).string();
-
-  if(!std::filesystem::create_directories(temp_dir))
-  {
-   RLOG(RDK_EX_WARNING, RDK_SYS_MESSAGE, "sys", std::string("Failed to create temp directory for validation: ") + temp_dir);
-   // Продолжаем без временных копий (fallback к оригинальной логике)
-   temp_dir.clear();
-  }
-  else
-  {
-   RLOG(RDK_EX_INFO, RDK_SYS_MESSAGE, "sys", std::string("Created temp directory for validation: ") + temp_dir);
-  }
+  if(GetProjectOpenFlag())throw std::runtime_error("Validation requires an idle application");
+  validation_project_file=copy.make(filename);
  }
  catch(const std::exception& e)
  {
-  RLOG(RDK_EX_WARNING, RDK_SYS_MESSAGE, "sys", std::string("Exception creating temp directory: ") + e.what());
-  temp_dir.clear();
+  diagnostics.isValid=false;
+  diagnostics.errors.push_back(std::string("Cannot prepare validation copy: ")+e.what());
+  return diagnostics;
  }
 
- // Если удалось создать временную директорию, копируем файлы
- if(!temp_dir.empty())
- {
-  try
-  {
-   RDK::USerStorageXML project_xml_orig;
-
-   if(project_xml_orig.LoadFromFile(original_project_file, ""))
-   {
-	// Копируем project.ini
-	std::filesystem::path orig_project_path(original_project_file);
-	std::filesystem::path temp_project_path = std::filesystem::path(temp_dir) / orig_project_path.filename();
-	std::filesystem::copy_file(orig_project_path, temp_project_path, std::filesystem::copy_options::overwrite_existing);
-	temp_project_file = temp_project_path.string();
-	temp_files_to_cleanup.push_back(temp_project_file);
-
-	// Читаем project.ini для извлечения путей к файлам
-	project_xml_orig.SelectNodeRoot("Project");
-
-	// Копируем InterfaceFileName (если есть)
-	if(project_xml_orig.SelectNode("General"))
-	{
-	 std::string interface_file = project_xml_orig.ReadString("InterfaceFileName", "");
-	 if(!interface_file.empty())
-	 {
-	  std::string interface_path;
-	  if(extract_file_path(interface_file).empty())
-	  {
-	   interface_path = project_path_orig + interface_file;
-	  }
-	  else
-	  {
-	   interface_path = interface_file;
-	  }
-
-	  if(std::filesystem::exists(interface_path))
-	  {
-	   std::filesystem::path temp_interface = std::filesystem::path(temp_dir) / std::filesystem::path(interface_file).filename();
-	   std::filesystem::copy_file(interface_path, temp_interface, std::filesystem::copy_options::overwrite_existing);
-	   temp_files_to_cleanup.push_back(temp_interface.string());
-	  }
-	 }
-
-     // Старый формат project.ini (без Channels): Model/Parameters/States лежат в <General>
-     // Важно скопировать именно те имена, которые указаны в project.ini, чтобы относительные пути
-     // разрешались внутри temp_dir.
-     {
-      // ModelFileName (опционально в старом формате)
-      std::string model_file = project_xml_orig.ReadString("ModelFileName", "");
-      if(!model_file.empty())
-      {
-       std::string model_path;
-       if(extract_file_path(model_file).empty())
-        model_path = project_path_orig + model_file;
-       else
-        model_path = model_file;
-
-       if(std::filesystem::exists(model_path))
-       {
-        std::filesystem::path temp_model = std::filesystem::path(temp_dir) / std::filesystem::path(model_file).filename();
-        std::filesystem::copy_file(model_path, temp_model, std::filesystem::copy_options::overwrite_existing);
-        temp_files_to_cleanup.push_back(temp_model.string());
-       }
-      }
-
-      // ParametersFileName (опционально в старом формате)
-      std::string params_file = project_xml_orig.ReadString("ParametersFileName", "");
-      if(!params_file.empty())
-      {
-       std::string params_path;
-       if(extract_file_path(params_file).empty())
-        params_path = project_path_orig + params_file;
-       else
-        params_path = params_file;
-
-       if(std::filesystem::exists(params_path))
-       {
-        std::filesystem::path temp_params = std::filesystem::path(temp_dir) / std::filesystem::path(params_file).filename();
-        std::filesystem::copy_file(params_path, temp_params, std::filesystem::copy_options::overwrite_existing);
-        temp_files_to_cleanup.push_back(temp_params.string());
-       }
-      }
-
-      // StatesFileName (опционально в старом формате)
-      std::string states_file = project_xml_orig.ReadString("StatesFileName", "");
-      if(!states_file.empty())
-      {
-       std::string states_path;
-       if(extract_file_path(states_file).empty())
-        states_path = project_path_orig + states_file;
-       else
-        states_path = states_file;
-
-       if(std::filesystem::exists(states_path))
-       {
-        std::filesystem::path temp_states = std::filesystem::path(temp_dir) / std::filesystem::path(states_file).filename();
-        std::filesystem::copy_file(states_path, temp_states, std::filesystem::copy_options::overwrite_existing);
-        temp_files_to_cleanup.push_back(temp_states.string());
-       }
-      }
-
-      // ProjectDescriptionFileName (не критично для валидации, но полезно для чистоты логов)
-      std::string desc_file = project_xml_orig.ReadString("ProjectDescriptionFileName", "");
-      if(!desc_file.empty())
-      {
-       std::string desc_path;
-       if(extract_file_path(desc_file).empty())
-        desc_path = project_path_orig + desc_file;
-       else
-        desc_path = desc_file;
-
-       if(std::filesystem::exists(desc_path))
-       {
-        std::filesystem::path temp_desc = std::filesystem::path(temp_dir) / std::filesystem::path(desc_file).filename();
-        std::filesystem::copy_file(desc_path, temp_desc, std::filesystem::copy_options::overwrite_existing);
-        temp_files_to_cleanup.push_back(temp_desc.string());
-       }
-      }
-     }
-
-	 project_xml_orig.SelectUp();
-	}
-
-	// Копируем файлы для каждого канала
-	if(project_xml_orig.SelectNode("Channels"))
-	{
-	 int channels_count = project_xml_orig.GetNumNodes();
-	 for(int ch_idx = 0; ch_idx < channels_count; ch_idx++)
-	 {
-	  if(project_xml_orig.SelectNode(ch_idx))
-	  {
-	   // ModelFileName
-	   std::string model_file = project_xml_orig.ReadString("ModelFileName", "");
-	   if(!model_file.empty())
-	   {
-		std::string model_path;
-		if(extract_file_path(model_file).empty())
-		{
-		 model_path = project_path_orig + model_file;
-		}
-		else
-		{
-		 model_path = model_file;
-		}
-
-		if(std::filesystem::exists(model_path))
-		{
-		 std::filesystem::path temp_model = std::filesystem::path(temp_dir) / std::filesystem::path(model_file).filename();
-		 std::filesystem::copy_file(model_path, temp_model, std::filesystem::copy_options::overwrite_existing);
-		 temp_files_to_cleanup.push_back(temp_model.string());
-		}
-	   }
-
-	   // ParametersFileName
-	   std::string params_file = project_xml_orig.ReadString("ParametersFileName", "");
-	   if(!params_file.empty())
-	   {
-		std::string params_path;
-		if(extract_file_path(params_file).empty())
-		{
-		 params_path = project_path_orig + params_file;
-		}
-		else
-		{
-		 params_path = params_file;
-		}
-
-		if(std::filesystem::exists(params_path))
-		{
-		 std::filesystem::path temp_params = std::filesystem::path(temp_dir) / std::filesystem::path(params_file).filename();
-		 std::filesystem::copy_file(params_path, temp_params, std::filesystem::copy_options::overwrite_existing);
-		 temp_files_to_cleanup.push_back(temp_params.string());
-		}
-	   }
-
-	   // StatesFileName (опционально)
-	   std::string states_file = project_xml_orig.ReadString("StatesFileName", "");
-	   if(!states_file.empty())
-	   {
-		std::string states_path;
-		if(extract_file_path(states_file).empty())
-		{
-		 states_path = project_path_orig + states_file;
-		}
-		else
-		{
-		 states_path = states_file;
-		}
-
-		if(std::filesystem::exists(states_path))
-		{
-		 std::filesystem::path temp_states = std::filesystem::path(temp_dir) / std::filesystem::path(states_file).filename();
-		 std::filesystem::copy_file(states_path, temp_states, std::filesystem::copy_options::overwrite_existing);
-		 temp_files_to_cleanup.push_back(temp_states.string());
-		}
-	   }
-
-	   project_xml_orig.SelectUp();
-	  }
-	 }
-	 project_xml_orig.SelectUp();
-	}
-
-	RLOG(RDK_EX_INFO, RDK_SYS_MESSAGE, "sys", std::string("Copied ") + RDK::sntoa(static_cast<int>(temp_files_to_cleanup.size())) + std::string(" files to temp directory for validation"));
-   }
-  }
-  catch(const std::exception& e)
-  {
-   RLOG(RDK_EX_WARNING, RDK_SYS_MESSAGE, "sys", std::string("Exception copying files for validation: ") + e.what());
-   // Продолжаем с оригинальным файлом
-   temp_dir.clear();
-   temp_project_file.clear();
-   temp_files_to_cleanup.clear();
-  }
- }
-
- // Определяем, какой файл использовать для валидации
- std::string validation_project_file = temp_project_file.empty() ? original_project_file : temp_project_file;
-
- // Сначала парсим XML проекта для предварительной проверки классов компонентов и связей
- // Важно: делаем это ДО загрузки проекта, чтобы XML не был изменен
- // Используем ОРИГИНАЛЬНЫЙ файл для парсинга, чтобы получить правильные пути к оригинальным файлам
- std::string project_path = extract_file_path(original_project_file);
+ // The preliminary XML checks and the loader must see the same private snapshot.
+ const auto project_path=extract_file_path(validation_project_file);
  RDK::USerStorageXML project_xml_check;
  std::map<int, std::set<std::string> > xml_components_by_channel; // Компоненты из XML по каналам
  std::map<int, std::map<std::string, std::string> > xml_component_classes_by_channel; // Классы компонентов из XML по каналам
  std::map<int, RDK::UStringLinksList> xml_links_by_channel; // Связи из XML по каналам
 
- if(project_xml_check.LoadFromFile(original_project_file, ""))
+ if(project_xml_check.LoadFromFile(validation_project_file, ""))
  {
   project_xml_check.SelectNodeRoot("Project");
   if(project_xml_check.SelectNode("Channels"))
@@ -3999,17 +3812,9 @@ TProjectLoadDiagnostics UApplication::ValidateProject(const std::string &filenam
 	 std::string model_file = project_xml_check.ReadString("ModelFileName", "");
 	 if(!model_file.empty())
 	 {
-	  std::string model_file_path;
-	  if(extract_file_path(model_file).empty())
-	  {
-	   model_file_path = project_path + model_file;
-	  }
-	  else
-	  {
-	   model_file_path = model_file;
-	  }
+	  const auto model_file_path=project_path+model_file;
 
-	   // Парсим XML модели для проверки классов компонентов
+       // Парсим XML модели для проверки классов компонентов
 	   RDK::USerStorageXML model_xml;
 	   if(model_xml.LoadFromFile(model_file_path, "Save"))
 	   {
@@ -4067,21 +3872,13 @@ TProjectLoadDiagnostics UApplication::ValidateProject(const std::string &filenam
   }
  }
 
- // Загружаем проект с диагностикой
- // Используем временный project.ini, если он был создан, иначе оригинальный
- bool loaded = OpenProject(validation_project_file, &diagnostics);
-
- // Флаг для отслеживания, нужно ли выполнить cleanup
- bool need_cleanup = !temp_dir.empty();
-
- if(!loaded)
+ if(!OpenProject(validation_project_file,&diagnostics))
  {
-  if(diagnostics.errors.empty())
-  {
-   diagnostics.errors.push_back(std::string("Failed to open project file: ") + original_project_file);
-  }
-  diagnostics.isValid = false;
-  // Продолжаем выполнение для cleanup временных файлов
+  if(GetProjectOpenFlag())CloseProject();
+  if(diagnostics.errors.empty())diagnostics.errors.push_back("Failed to open validation copy");
+  diagnostics.isValid=false;
+  copy.explain(diagnostics);
+  return diagnostics;
  }
 
  // Дополнительные проверки после загрузки
@@ -4424,43 +4221,12 @@ TProjectLoadDiagnostics UApplication::ValidateProject(const std::string &filenam
   diagnostics.isValid = false;
  }
 
- // Удаляем временные файлы и директорию (гарантированно, даже при ошибках)
- if(need_cleanup && !temp_dir.empty())
+ if(!CloseProject())
  {
-  try
-  {
-   // Закрываем проект перед удалением временных файлов
-   CloseProject();
-
-   // Удаляем все временные файлы
-   for(const std::string& temp_file : temp_files_to_cleanup)
-   {
-	try
-	{
-	 if(std::filesystem::exists(temp_file))
-	 {
-	  std::filesystem::remove(temp_file);
-	 }
-	}
-	catch(const std::exception& e)
-	{
-	 RLOG(RDK_EX_WARNING, RDK_SYS_MESSAGE, "sys", std::string("Failed to remove temp file: ") + temp_file + " - " + e.what());
-	}
-   }
-
-   // Удаляем временную директорию
-   if(std::filesystem::exists(temp_dir))
-   {
-	std::filesystem::remove_all(temp_dir);
-	RLOG(RDK_EX_INFO, RDK_SYS_MESSAGE, "sys", std::string("Removed temp validation directory: ") + temp_dir);
-   }
-  }
-  catch(const std::exception& e)
-  {
-   RLOG(RDK_EX_WARNING, RDK_SYS_MESSAGE, "sys", std::string("Exception cleaning up temp files: ") + e.what());
-  }
+  diagnostics.errors.push_back("Failed to close validation copy");
+  diagnostics.isValid=false;
  }
-
+ copy.explain(diagnostics);
  return diagnostics;
 }
 

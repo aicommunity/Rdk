@@ -1,4 +1,5 @@
 #include "UClassFavoritesEditor.h"
+#include "UContextHelp.h"
 #include "ui_UClassFavoritesEditor.h"
 #include "../../Core/Engine/UStorage.h"
 #include "../../Core/Engine/UContainerDescription.h"
@@ -22,6 +23,9 @@ UClassFavoritesEditor::UClassFavoritesEditor(std::string class_name, QWidget *pa
     ui->labelClassName->setText(QString::fromStdString(ClassName));
 
     ui->verticalLayoutClassProp->addWidget(componentList);
+
+    UContextHelp::assign("class-editor.html#path", {this, componentList, ui->lineEditFullPath, ui->lineEditFavName});
+    UContextHelp::assign("class-editor.html#insert", {ui->pushButtonCreate, ui->pushButtonClose});
 
     connect(ui->pushButtonClose, &QPushButton::clicked, this, &QWidget::close);
     connect(ui->pushButtonCreate,   &QPushButton::clicked, this, &UClassFavoritesEditor::CreateFavorite);

@@ -1,4 +1,5 @@
 #include "UCreateTestWidget.h"
+#include "UContextHelp.h"
 #include "ProjectSettingsWriter.h"
 #include "ui_UCreateTestWidget.h"
 
@@ -12,6 +13,11 @@ UCreateTestWidget::UCreateTestWidget(QWidget *parent, RDK::UApplication *app) :
   ui(new Ui::UCreateTestWidget)
 {
   ui->setupUi(this);
+  UContextHelp::assign("test-creator.html#duration", {ui->lineEditPeriodSize, ui->radioButtonSteps, ui->radioButtonMilliseconds});
+  UContextHelp::assign("test-creator.html#delta", {ui->lineEditDelta});
+  UContextHelp::assign("test-creator.html#add", {ui->pushButtonAddProperty, ui->treeWidgetSelectedProperties});
+  UContextHelp::assign("test-creator.html#remove", {ui->pushButtonDeleteSelectedProperty, ui->pushButtonClearTest});
+  UContextHelp::assign("test-creator.html#save", {ui->pushButtonCreateTest, ui->pushButtonCancel});
   componentsList = NULL;
   setAccessibleName("UCreateTestWidget");
 
@@ -41,14 +47,13 @@ void UCreateTestWidget::ASaveParameters()
 {
   if(!application) return;
 
-  RDK::ProjectSettingsWriter settings(QString::fromLocal8Bit(
-                       application->GetProjectPath().c_str())+"settings.qt",
-                     QSettings::IniFormat);
-  settings.beginGroup(accessibleName());
-  settings.setValue("geometry", saveGeometry());
-  settings.setValue("splitterState", ui->splitter->saveState());
-  settings.setValue("treeWidgetSelectedProperties", ui->treeWidgetSelectedProperties->header()->saveState());
-  settings.endGroup();
+  RDK::writeProjectSettings(application, [&](QSettings& settings) {
+      settings.beginGroup(accessibleName());
+      settings.setValue("geometry", saveGeometry());
+      settings.setValue("splitterState", ui->splitter->saveState());
+      settings.setValue("treeWidgetSelectedProperties", ui->treeWidgetSelectedProperties->header()->saveState());
+      settings.endGroup();
+  });
 }
 
 void UCreateTestWidget::ALoadParameters()

@@ -5,6 +5,7 @@
 #include <QScopeGuard>
 #include <QLegend>
 #include "UWatchChart.h"
+#include "UContextHelp.h"
 #include <QSaveFile>
 #include "ui_UWatchChart.h"
 #include "UStyleManager.h"
@@ -58,6 +59,9 @@ UWatchChart::UWatchChart(QWidget *parent) :
     actTrack = modeBar->addAction(tr("Track"));
     actReset = modeBar->addAction(tr("Reset"));
     actExpand = modeBar->addAction(tr("Expand"));
+    UContextHelp::assign("graph-widget.html#panels", {actExpand});
+    UContextHelp::assign("graph-widget.html#zoom", {actPan, actBoxZoom, actTrack, actReset});
+    UContextHelp::assign("graph-widget.html#axes", {this, chartView});
     actPan->setCheckable(true);
     actBoxZoom->setCheckable(true);
     actTrack->setCheckable(true);
@@ -842,11 +846,12 @@ void UWatchChart::keyReleaseEvent(QKeyEvent *event)
 void UWatchChart::slotCustomMenuRequested(QPoint pos)
 {
     QMenu * menu = new QMenu(this);
+    connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
 
-    QAction * quickAddAction =      new QAction(tr("Quick add Y(t)…"), this);
-    QAction * addSeiesAction =      new QAction(tr("Add series (advanced)…"), this);
-    QAction * seriesOptionAction =  new QAction(tr("Series settings"), this);
-    QAction * chartOptionAction =   new QAction(tr("Chart settings"), this);
+    QAction * quickAddAction =      new QAction(tr("Quick add Y(t)…"), menu);
+    QAction * addSeiesAction =      new QAction(tr("Add series (advanced)…"), menu);
+    QAction * seriesOptionAction =  new QAction(tr("Series settings"), menu);
+    QAction * chartOptionAction =   new QAction(tr("Chart settings"), menu);
     seriesOptionAction->setCheckable(true);
     chartOptionAction->setCheckable(true);
     if (WatchTab && WatchTab->isInspectorVisible())
@@ -856,13 +861,21 @@ void UWatchChart::slotCustomMenuRequested(QPoint pos)
         chartOptionAction->setChecked(
             WatchTab->currentInspectorPage() == PlotInspectorPage::Chart);
     }
-    QAction * duplicateAction =     new QAction(tr("Duplicate panel"), this);
-    QAction * hideAction =          new QAction(tr("Hide panel"), this);
-    QAction * deleteAction =        new QAction(tr("Delete panel"), this);
-    QAction * expandAction =        new QAction(tr("Expand"), this);
-    QAction * saveAsAction =        new QAction(tr("Save chart…"), this);
-    QAction * quickSaveAction =     new QAction(tr("Quick save chart"), this);
-    QAction * restoreAxesAction =   new QAction(tr("Restore Axes"), this);
+    QAction * duplicateAction =     new QAction(tr("Duplicate panel"), menu);
+    QAction * hideAction =          new QAction(tr("Hide panel"), menu);
+    QAction * deleteAction =        new QAction(tr("Delete panel"), menu);
+    QAction * expandAction =        new QAction(tr("Expand"), menu);
+    QAction * saveAsAction =        new QAction(tr("Save chart…"), menu);
+    QAction * quickSaveAction =     new QAction(tr("Quick save chart"), menu);
+    QAction * restoreAxesAction =   new QAction(tr("Restore Axes"), menu);
+    UContextHelp::assign("graph-widget.html#zoom", {restoreAxesAction});
+    UContextHelp::assign("watch-window.html#export", {saveAsAction, quickSaveAction});
+    UContextHelp::assign("graph-widget.html#panels", {duplicateAction, hideAction, deleteAction,
+        expandAction});
+    UContextHelp::assign("graph-widget.html#axes", {chartOptionAction});
+    UContextHelp::assign("graph-widget.html#series", {seriesOptionAction});
+    UContextHelp::assign("graph-widget.html#advanced", {addSeiesAction});
+    UContextHelp::assign("graph-widget.html#quick", {quickAddAction});
 
     connect(quickAddAction, &QAction::triggered, this, [this]() {
         emit chartActivated(chartIndex);

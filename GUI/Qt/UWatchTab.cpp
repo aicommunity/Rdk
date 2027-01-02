@@ -2,6 +2,8 @@
 #include "UiDensity.h"
 #include <QTimer>
 #include "UWatchTab.h"
+#include "UContextHelp.h"
+#include "../../Core/Application/ProjectSettingsOutput.h"
 #include "UWatch.h"
 #include "ui_UWatchTab.h"
 #include "UGuiTelemetry.h"
@@ -46,6 +48,7 @@ UWatchTab::UWatchTab(QWidget *parent, RDK::UApplication* app) :
     ui->setupUi(this);
     colSplitter = nullptr;
     m_undoStack = new QUndoStack(this);
+    UContextHelp::assign("watch-window.html#layout", {this});
 
     mainSplitter = new QSplitter(Qt::Horizontal, this);
     chartsColumn = new QWidget(mainSplitter);
@@ -1004,6 +1007,13 @@ int UWatchTab::getRowNumber()
 // Сохраняет параметры интерфейса в xml
 void UWatchTab::ASaveParameters(RDK::USerStorageXML &xml)
 {
+    if (RDK::project_files::SettingsOutput::copying())
+    {
+        const auto snapshot = capturePlotDocument();
+        xml.DelNodeInternalContent();
+        NMSDK::Plot::savePlotDocument(xml, snapshot);
+        return;
+    }
     // CurrentNode уже выбран SaveParameters (узел вкладки). Нельзя вызывать
     // DelNodeInternalContent, если SelectNodeForce не удался и мы всё ещё на
     // Interfaces — это сносит всё дерево GUI.
@@ -1269,6 +1279,9 @@ void UWatchTab::ensureSharedModeBar()
     m_sharedTrack = m_sharedModeBar->addAction(tr("Track"));
     m_sharedReset = m_sharedModeBar->addAction(tr("Reset"));
     m_sharedExpand = m_sharedModeBar->addAction(tr("Expand"));
+    UContextHelp::assign("graph-widget.html#panels", {m_sharedExpand});
+    UContextHelp::assign("graph-widget.html#zoom", {m_sharedPan, m_sharedBoxZoom, m_sharedTrack,
+        m_sharedReset});
     for (QAction* a : {m_sharedPan, m_sharedBoxZoom, m_sharedTrack})
     {
         if (a)
@@ -1868,6 +1881,7 @@ int prepareTemplatePanels(NMSDK::Plot::PlotDocument& doc, QStringList& notes,
 bool confirmTemplatePlan(QWidget* parent, int count, const QStringList& notes)
 {
     QDialog dialog(parent);
+    UContextHelp::assign("watch-window.html#templates", {&dialog});
     dialog.setObjectName(QStringLiteral("watchTemplateReview"));
     dialog.setWindowTitle(QObject::tr("Review Watch template"));
     auto* layout = new QVBoxLayout(&dialog);

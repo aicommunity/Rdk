@@ -1,4 +1,5 @@
 #include "UImagesWidget.h"
+#include "UContextHelp.h"
 #include "ui_UImagesWidget.h"
 
 #include <QDialog>
@@ -80,6 +81,14 @@ UImagesWidget::UImagesWidget(QWidget *parent, RDK::UApplication* app) :
     connect(ui->actionAddRow, SIGNAL(triggered(bool)), this, SLOT(actionAddRow()));
     connect(ui->actionDeleteColumn, SIGNAL(triggered(bool)), this, SLOT(actionDeleteColumn()));
     connect(ui->actionDeleteRow, SIGNAL(triggered(bool)), this, SLOT(actionDeleteRow()));
+    UContextHelp::assign("images-widget.html#channels", {ui->checkBoxIndChannels});
+    UContextHelp::assign("images-widget.html#size", {ui->checkBoxShowLegend,
+        ui->radioButtonOriginalSize, ui->radioButtonPropSize, ui->radioButtonTiledSize});
+    UContextHelp::assign("images-widget.html#save", {ui->actionSaveToBMP, ui->actionSaveToJPEG,
+        ui->actionSaveAllToBMP, ui->actionSaveAllToJPEG});
+    UContextHelp::assign("images-widget.html#grid", {ui->actionAddColumn, ui->actionAddRow,
+        ui->actionDeleteColumn, ui->actionDeleteRow});
+    UContextHelp::assign("images-widget.html#source", {this, ui->frameImages, ui->actionSelectSource});
 
     //связывание виджетов нижней панельки
     connect(ui->radioButtonOriginalSize, SIGNAL(clicked(bool)), this, SLOT(setOriginalSize()));
@@ -127,6 +136,7 @@ void UImagesWidget::SetImageLayout(int layoutW, int layoutH)
 void UImagesWidget::selectCapture(const int channelNum, QString componentLongName, QString propertyName)
 {
     USingleImageWidget *item = selectedImage;
+    if (!item) return;
 
     item->setCalcChannel(channelNum);
     item->setComponentName(componentLongName);
@@ -472,6 +482,7 @@ void UImagesWidget::actionDeleteColumn()
         {
             USingleImageWidget *forDelete = *i;
             i = imagesList.erase(i);
+            if (selectedImage == forDelete) selectedImage = nullptr;
             delete forDelete;
         }
         else ++i;
@@ -494,6 +505,7 @@ void UImagesWidget::actionDeleteRow()
         {
             USingleImageWidget *forDelete = *i;
             i = imagesList.erase(i);
+            if (selectedImage == forDelete) selectedImage = nullptr;
             delete forDelete;
         }
         else ++i;
@@ -631,6 +643,7 @@ void UImagesWidget::clearImagesWidget()
   {
       USingleImageWidget *forDelete = *deleteIterator;
       deleteIterator = imagesList.erase(deleteIterator);
+      if (selectedImage == forDelete) selectedImage = nullptr;
       delete forDelete;
   }
 

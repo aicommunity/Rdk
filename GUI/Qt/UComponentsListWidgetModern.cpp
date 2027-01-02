@@ -1,6 +1,7 @@
 #include <QTimer>
 #include "UiDensity.h"
 #include "UComponentsListWidgetModern.h"
+#include "UContextHelp.h"
 #include "Plot/WatchPropertyDndPayload.h"
 #include <QDrag>
 #include <QMimeData>
@@ -265,6 +266,7 @@ bool editMultilineValueDialog(QWidget* parent, QString& value)
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     auto* ctrlEnter = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Return")), &dialog);
+    UContextHelp::assign("component-property-editor.html#multiline", {&dialog, ctrlEnter});
     QObject::connect(ctrlEnter, &QShortcut::activated, &dialog, &QDialog::accept);
     if(dialog.exec() != QDialog::Accepted)
         return false;
@@ -713,6 +715,18 @@ UComponentsListWidgetModern::UComponentsListWidgetModern(QWidget *parent, RDK::U
     componentsTree->addAction(ui->actionComponentGUI);
     componentsTree->addAction(actionSeparator5);
     componentsTree->addAction(ui->actionReloadTree);
+    UContextHelp::assign("components-list-widget.html#move", {ui->actionComponentMoveUp, ui->actionComponentMoveDown});
+    UContextHelp::assign("components-list-widget.html#rename", {ui->actionComponentRename});
+    UContextHelp::assign("components-list-widget.html#delete", {ui->actionComponentDelete});
+    UContextHelp::assign("components-list-widget.html#copy", {ui->actionCopyNameToClipboard,
+                         ui->actionCopyLongNameToClipboard, ui->actionCopyClassNameToClipboard});
+    UContextHelp::assign("components-list-widget.html#state", {ui->actionComponentReset,
+                         ui->actionComponentCalculate, ui->actionComponentInit, ui->actionComponentUnInit});
+    UContextHelp::assign("components-list-widget.html#defaults", {ui->actionDefaultAllParameters});
+    UContextHelp::assign("components-list-widget.html#gui", {ui->actionComponentGUI});
+    UContextHelp::assign("components-list-widget.html#tree", {ui->actionReloadTree});
+    UContextHelp::assign("component-property-editor.html#clipboard", {ui->actionCopyPropertyNameToClipboard,
+                         ui->actionCopyPropertyValueToClipboard, ui->actionPastePropertyValueFromClipboard});
     ui->actionComponentGUI->setEnabled(false); // пїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ, пїЅпїЅ пїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ пїЅ enable
     connect(ui->actionComponentMoveUp, SIGNAL(triggered()), this, SLOT(componentMoveUp()));
     connect(ui->actionComponentMoveDown, SIGNAL(triggered()), this, SLOT(componentMoveDown()));
@@ -759,6 +773,10 @@ UComponentsListWidgetModern::UComponentsListWidgetModern(QWidget *parent, RDK::U
     connect(m_actionFavoritesShowInAllSections, &QAction::toggled,
             this, &UComponentsListWidgetModern::onFavoritesShowInAllSectionsToggled);
     ui->treeWidgetFavorites->addAction(m_actionFavoritesShowInAllSections);
+    UContextHelp::assign("components-list-widget.html#tree", {toggleModeButton});
+    UContextHelp::assign("component-property-editor.html#edit", {m_actionEditProperty});
+    UContextHelp::assign("component-property-editor.html#xml", {m_actionShowPropertyXml});
+    UContextHelp::assign("component-property-editor.html#favorites", {m_actionFavoritesShowInAllSections});
 
     setupPropertyEditing();
     setupColumnWidthSync();
@@ -2792,6 +2810,7 @@ void UComponentsListWidgetModern::propertyShowXml()
   if(!m_propertyXmlDialog)
   {
     m_propertyXmlDialog = new UPropertyXMLWidget(this);
+    UContextHelp::assign("component-property-editor.html#xml", {m_propertyXmlDialog});
     connect(m_propertyXmlDialog, &UPropertyXMLWidget::propertiesApplied, this, [this]() {
       reloadPropertys(true);
     });

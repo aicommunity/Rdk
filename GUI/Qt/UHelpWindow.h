@@ -14,11 +14,13 @@ class UHelpWindow : public QMainWindow
     Q_OBJECT
 
 public:
-    explicit UHelpWindow(QWidget *parent = nullptr, RDK::UApplication* app = nullptr);
+    explicit UHelpWindow(QWidget *parent = nullptr, RDK::UApplication* app = nullptr,
+                         const QString& home = QString());
     ~UHelpWindow();
     
     void showHelp(const QString& topic = QString());
     void setLanguage(const QString& langCode);
+    static QString manualRoot(RDK::UApplication* application);
     
 private slots:
     void onHomeClicked();
@@ -35,6 +37,9 @@ private:
     QString getCurrentLanguage() const;
     void setupUI();
     void setupToolbar();
+    void bindCommand(QWidget* control);
+    bool eventFilter(QObject* object, QEvent* event) override;
+    QString m_commandTopic;
     void updateLanguageButtonText();
     
     QTextBrowser* m_textBrowser;

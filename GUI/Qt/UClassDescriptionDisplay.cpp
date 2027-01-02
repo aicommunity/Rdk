@@ -1,4 +1,11 @@
 #include "UClassDescriptionDisplay.h"
+#include "UContextHelp.h"
+#include <QDialogButtonBox>
+#include <QLabel>
+#include <QLocale>
+#include <QPushButton>
+#include <QSettings>
+#include <QVBoxLayout>
 #include "ui_UClassDescriptionDisplay.h"
 #include "UClassFavoritesEditor.h"
 
@@ -24,6 +31,12 @@ UClassDescriptionDisplay::UClassDescriptionDisplay(std::string class_name, QWidg
     ui->treeWidgetFavorites->addAction(createNewFavorite);
     ui->treeWidgetFavorites->addAction(deleteFavorite);
 
+    UContextHelp::assign("class-editor.html#class", {ui->textEditHeader, ui->textEditDescription});
+    UContextHelp::assign("class-editor.html#properties", {ui->listWidgetProperties, ui->textEditHeaderProp, ui->textEditDescProp});
+    UContextHelp::assign("class-editor.html#selection", {ui->spinBoxDataSelecType, ui->lineEditValList, ui->lineEditStep});
+    UContextHelp::assign("class-editor.html#favorites", {ui->treeWidgetFavorites, createNewFavorite, deleteFavorite});
+    UContextHelp::assign("class-editor.html#save", {ui->pushButtonCancel});
+
     connect(createNewFavorite, SIGNAL(triggered()), this, SLOT(createNewFavoriteEditorSlot()));
     connect(deleteFavorite,    SIGNAL(triggered()), this, SLOT(deleteFavoriteSlot()));
 
@@ -41,6 +54,7 @@ UClassDescriptionDisplay::~UClassDescriptionDisplay()
 
 void UClassDescriptionDisplay::SaveDescription()
 {
+  if (!ClassDescription || ClassName.empty()) return;
   ClassDescription->SetHeader(ui->textEditHeader->toPlainText().toStdString());
   ClassDescription->SetDescription(ui->textEditDescription->toPlainText().toStdString());
 
@@ -48,22 +62,36 @@ void UClassDescriptionDisplay::SaveDescription()
   if(!storage)
     return;
 
-  // Если описания не существовало
-  if(!storage->GetClassDescription(ClassName, true))
-  {
-    if(QMessageBox::question(this, "Information",
-                             "There is no description for this class. \n Create a description?",
-                             QMessageBox::Yes|QMessageBox::No) == QMessageBox::No)
-      return;
-  }
-  // Если существовало, просто сохраняем
-  else
-  {
-    if(QMessageBox::question(this, "Information",
-                             "Description for class already exists. Overwrite?",
-                             QMessageBox::Yes|QMessageBox::No) == QMessageBox::No)
-      return;
-  }
+  // The form is already being hidden. Use an owned dialog with its own help
+  // destination and require an explicit Yes before writing the XML.
+  const bool exists = !!storage->GetClassDescription(ClassName, true);
+  auto language = qEnvironmentVariable("NMSDK_TRAINING_LANGUAGE");
+  if (language.isEmpty())
+    language = QSettings("NeuroModeler", "NeuroModeler").value("Startup/Language").toString();
+  const bool ru = language == "ru" || (language.isEmpty() && QLocale().language() == QLocale::Russian);
+  QPointer<QDialog> prompt = new QDialog(this);
+  prompt->setObjectName("classDescriptionSave");
+  prompt->setProperty("helpTopic", "class-editor.html#save");
+  prompt->setWindowTitle(ru ? "Описание класса" : "Class Description");
+  auto* layout = new QVBoxLayout(prompt);
+  const auto question = exists
+      ? (ru ? "Перезаписать описание класса %1 в файле XML?" : "Overwrite the XML description of class %1?")
+      : (ru ? "Создать описание класса %1 в файле XML?" : "Create the XML description of class %1?");
+  auto* text = new QLabel(QString::fromUtf8(question).arg(QString::fromStdString(ClassName)), prompt);
+  text->setTextFormat(Qt::PlainText);
+  layout->addWidget(text);
+  auto* buttons = new QDialogButtonBox(QDialogButtonBox::Yes | QDialogButtonBox::No, prompt);
+  buttons->button(QDialogButtonBox::Yes)->setText(ru ? "Да" : "Yes");
+  auto* no = buttons->button(QDialogButtonBox::No);
+  no->setText(ru ? "Нет" : "No");
+  no->setDefault(true);
+  no->setFocus();
+  connect(buttons, &QDialogButtonBox::accepted, prompt.data(), &QDialog::accept);
+  connect(buttons, &QDialogButtonBox::rejected, prompt.data(), &QDialog::reject);
+  layout->addWidget(buttons);
+  const bool confirmed = prompt->exec() == QDialog::Accepted && prompt;
+  delete prompt.data();
+  if (!confirmed) return;
 
   storage->SetClassDescription(ClassName, ClassDescription);
   storage->SaveClassDescriptionToFile(ClassName);
@@ -264,6 +292,8 @@ void UClassDescriptionDisplay::createNewFavoriteEditorSlot()
     else
     {
         clFavEditor = new UClassFavoritesEditor(ClassName);
+        // Keep a separate window with a path back to the existing F1 scope.
+        clFavEditor->setParent(this, Qt::Window);
         connect(clFavEditor, &UClassFavoritesEditor::CreateNewFavorite, this, &UClassDescriptionDisplay::createNewFavorite);
         clFavEditor->setWindowTitle("Classes Favorites");
         clFavEditor->show();

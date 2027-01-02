@@ -1,4 +1,5 @@
 #include "UiDensity.h"
+#include "UContextHelp.h"
 #include "UGuiShellController.h"
 
 #include "UGEngineControlWidget.h"
@@ -234,6 +235,7 @@ void UGuiShellController::installWindowMenuActions()
     m_actionAlwaysOnTop = layoutMenu->addAction(tr("Control Bar Always on Top"));
     m_actionAlwaysOnTop->setCheckable(true);
 
+    UContextHelp::assign("designer.html#layout", {m_actionStudio, m_actionControlBar, m_actionShowControlBar, m_actionShowWorkspace, m_actionAlwaysOnTop});
     connect(m_actionStudio, &QAction::triggered, this, &UGuiShellController::onShellStudioTriggered);
     connect(m_actionControlBar, &QAction::triggered, this, &UGuiShellController::onShellControlBarTriggered);
     connect(m_actionShowControlBar, &QAction::toggled, this, &UGuiShellController::onShowControlBarToggled);

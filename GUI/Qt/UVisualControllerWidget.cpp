@@ -1,3 +1,4 @@
+#include "../../Core/Application/ProjectSettingsOutput.h"
 #include "UVisualControllerWidget.h"
 #include "UGuiTelemetry.h"
 
@@ -379,7 +380,10 @@ void UVisualControllerWidget::SaveParameters(RDK::USerStorageXML &xml)
         // очистить уже записанное дерево.
         xml.SelectRoot();
         if(!xml.SelectNodeForce(CalcFullName()))
+        {
+            RDK::project_files::SettingsOutput::fail();
             return;
+        }
         ASaveParameters(xml);
         xml.WriteInteger("UpdateInterval",UpdateInterval);
         xml.WriteBool("AlwaysUpdateFlag",AlwaysUpdateFlag);
@@ -387,10 +391,12 @@ void UVisualControllerWidget::SaveParameters(RDK::USerStorageXML &xml)
     }
     catch (RDK::UException &exception)
     {
+        RDK::project_files::SettingsOutput::fail();
         RDK::Logging::SystemLog(exception.GetType(), (std::string("Core-SaveParameters Exception: (Name=")+std::string(accessibleName().toLocal8Bit().constData())+std::string(") ")+exception.what()).c_str());
     }
     catch (std::exception &exception)
     {
+        RDK::project_files::SettingsOutput::fail();
         RDK::Logging::SystemLog(RDK_EX_ERROR, (std::string("Core-SaveParameters Exception: (Name=")+std::string(accessibleName().toLocal8Bit().constData())+std::string(") ")+exception.what()).c_str());
     }
 }

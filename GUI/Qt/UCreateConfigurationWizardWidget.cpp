@@ -1,6 +1,8 @@
 #include "NmsdkQtCompat.h"
 #include "UCreateConfigurationWizardWidget.h"
+#include "UContextHelp.h"
 #include "ProjectFileChecks.h"
+#include "ProjectSaveFeedback.h"
 #include "ui_UCreateConfigurationWizardWidget.h"
 #include "UMarkdownViewerWidget.h"
 
@@ -77,6 +79,44 @@ UCreateConfigurationWizardWidget::UCreateConfigurationWizardWidget(QWidget *pare
 
   classesList = new UClassesListWidget(this);
   ui->horizontalLayoutFromComponent->addWidget(classesList);
+  UContextHelp::assign("configuration-wizard.html#directory", {toggleEditButton, markdownViewer,
+      markdownEditor});
+  UContextHelp::assign("configuration-wizard.html#options", {ui->wizardPage3, ui->radioButtonSimplePM,
+      ui->radioButtonServerPM, ui->radioButtonSingleThread, ui->radioButtonMultiThreads,
+      ui->radioButtonSystemTime, ui->radioButtonExternalDataTime, ui->radioButtonGuiUpdateMode0,
+      ui->radioButtonGuiUpdateMode1, ui->lineEditMTUpdateInterfaceInterval,
+      ui->checkBoxAutosaveProject, ui->checkBoxAutosaveStates, ui->checkBoxSDiasbleStopVS});
+  UContextHelp::assign("configuration-wizard.html#project-events", {ui->checkBox,
+      ui->checkBoxDebuggerMessageFlag, ui->checkBoxLogEvents, ui->checkBoxEventsLogMode,
+      ui->checkBoxOverrideLogParameters, ui->checkBoxDebugSysEventsNone,
+      ui->checkBoxDebugSysEventsCalc, ui->checkBoxDebugSysEventsReset,
+      ui->checkBoxDebugSysEventsProperties, ui->checkBoxDebugSysEventsParameters,
+      ui->checkBoxDebugSysEventsStates, ui->checkBoxDebugSysEventsInputs,
+      ui->checkBoxDebugSysEventsOutputs});
+  UContextHelp::assign("configuration-wizard.html#channel-events", {ui->checkBoxChannelDebugMode,
+      ui->checkBoxDebuggerMessageFlag_2, ui->checkBoxLogEvents_2, ui->checkBoxDebugSysEventsNone_2,
+      ui->checkBoxDebugSysEventsCalc_2, ui->checkBoxDebugSysEventsReset_2,
+      ui->checkBoxDebugSysEventsProperties_2, ui->checkBoxDebugSysEventsParameters_2,
+      ui->checkBoxDebugSysEventsStates_2, ui->checkBoxDebugSysEventsInputs_2,
+      ui->checkBoxDebugSysEventsOutputs_2});
+  UContextHelp::assign("configuration-wizard.html#step", {ui->radioButtonCMSimple,
+      ui->radioButtonCMRealTime, ui->radioButtonCMBySignal, ui->radioButtonCMFastest,
+      ui->lineEditTimeStepDurationGlobal, ui->lineEditTimeStepDurationDefault,
+      ui->lineEditMaxCalculationModelTime, ui->lineEditMinInterstepInterval,
+      ui->checkBoxCPInitAfterLoad, ui->checkBoxCPResetAfterLoad});
+  UContextHelp::assign("configuration-wizard.html#type", {ui->radioButtonPTUniversal,
+      ui->radioButtonPTVideoAnalysis, ui->radioButtonPTModeling});
+  UContextHelp::assign("configuration-wizard.html#source", {ui->frameFromComponent,
+      ui->radioButtonMSPredefinedModel, ui->radioButtonMSFromComponent, ui->radioButtonMSFromFile,
+      ui->radioButtonFromModelsCollection, ui->spinBoxPredefinedmModelID,
+      ui->listViewPredefinedStructures, ui->lineEditModelFromFile, ui->pushButtonBrowseModel,
+      ui->listViewModelsFromFile});
+  UContextHelp::assign("configuration-wizard.html#channels", {ui->wizardPage2,
+      ui->spinBoxChannelsNumber, ui->checkBoxSettingToAllChannels, ui->listWidgetChannels,
+      ui->lineEditChannelName});
+  UContextHelp::assign("configuration-wizard.html#directory", {ui->wizardPage1,
+      ui->lineEditProjectDirectory, ui->pushButtonBrowseProjectDirectory, ui->lineEditProjectName});
+  UContextHelp::assign("configuration-wizard.html#finish", {this});
 
   // radio buttons Channel Properties - Model selection
   connect(ui->radioButtonMSPredefinedModel, SIGNAL(toggled(bool))       , this, SLOT(onMSPredefinedModel(bool)));
@@ -180,10 +220,10 @@ void UCreateConfigurationWizardWidget::UpdateInterface(void)
  // Загружаем описание из README.md или Description.rtf
  if(markdownViewer && application && !confirmReplacement && application->GetProjectOpenFlag())
  {
-  QString projectPath = QString::fromStdString(application->GetProjectPath());
+  QString projectPath = QString::fromLocal8Bit(application->GetProjectPath().c_str());
 
   // Определяем имя файла описания из конфигурации проекта
-  QString descriptionFileName = QString::fromStdString(ProjectConfig.DescriptionFileName);
+  QString descriptionFileName = QString::fromLocal8Bit(ProjectConfig.DescriptionFileName.c_str());
   if(descriptionFileName.isEmpty())
   {
    descriptionFileName = "README.md"; // По умолчанию
@@ -1084,7 +1124,7 @@ void UCreateConfigurationWizardWidget::accept()
  {
   if(!application->UpdateProject(ProjectConfig))
   {
-   QMessageBox::critical(this,tr("Save project"),tr("Cannot save all project files. Check the log and retry."));
+   QMessageBox::critical(this,tr("Save project"),NMSDK::Gui::projectSaveError(*application));
    return;
   }
  }
@@ -1104,7 +1144,9 @@ void UCreateConfigurationWizardWidget::accept()
      return;
     if(!application->CreateProject(projectIniPath.toLocal8Bit().constData(), ProjectConfig))
     {
-     QMessageBox::critical(this,tr("New project"),tr("Cannot create %1.").arg(projectIniPath));
+     const auto status=RDK::project_files::lastSaveStatus(*application);
+     QMessageBox::critical(this,tr("New project"),status=="disk_conflict" || status=="busy"
+         ? NMSDK::Gui::projectSaveError(*application) : tr("Cannot create %1.").arg(projectIniPath));
      return;
     }
 

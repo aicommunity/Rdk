@@ -1,4 +1,7 @@
 #include "UStatusPanel.h"
+#include "ProjectSaveFeedback.h"
+#include <QMessageBox>
+#include <QSignalBlocker>
 #include "ui_UStatusPanel.h"
 #include "UGuiModelSnapshot.h"
 
@@ -75,6 +78,7 @@ void UStatusPanel::AAfterLoadProject()
   ui->checkBoxShowDebugMessages->setChecked(config.DebugMode);
   ui->checkBoxDetailedLog->setChecked(static_cast<bool>(config.DebugSysEventsMask));
   ui->checkBoxAutosaveStates->setChecked(config.ProjectAutoSaveStatesFlag);
+  const QSignalBlocker loading(ui->checkBoxAutosaveProject);
   ui->checkBoxAutosaveProject->setChecked(config.ProjectAutoSaveFlag);
 }
 
@@ -150,15 +154,36 @@ void UStatusPanel::setAutosaveStates(bool checked)
 
 void UStatusPanel::setAutosaveProject(bool checked)
 {
-  if(!application) return;
+  if(!application || !application->GetProjectOpenFlag()) return;
+  auto config = application->GetProjectConfig();
+  if(config.ProjectAutoSaveFlag == checked) return;
 
-  RDK::TProjectConfig config = application->GetProjectConfig();
-
-  if(config.ProjectAutoSaveFlag == checked)
-    return;
-
+  const auto before = config;
   config.ProjectAutoSaveFlag = checked;
+  const bool changed = application->SetProjectConfig(config);
+  if(changed && application->SaveProjectConfig()) return;
 
-  application->SetProjectConfig(config);
-  application->SaveProjectConfig();
+  const auto error = NMSDK::Gui::projectSaveError(*application);
+  const bool conflict = changed && RDK::project_files::lastSaveStatus(*application) == "disk_conflict";
+  if(changed) application->SetProjectConfig(before);
+  const QSignalBlocker updating(ui->checkBoxAutosaveProject);
+  ui->checkBoxAutosaveProject->setChecked(before.ProjectAutoSaveFlag);
+
+  // The stale instance must still be closable, without overriding the
+  // on-disk flag or silently discarding the user's outstanding edits.
+  if(conflict && !checked)
+  {
+    const auto question = NMSDK::Gui::russianSaveMessages()
+        ? QStringLiteral("Отключить автосохранение только до закрытия этого проекта? Настройка на диске останется прежней.")
+        : tr("Disable autosave just until this project is closed? The setting on disk will stay unchanged.");
+    if(QMessageBox::question(this,tr("Autosave"),error+"\n\n"+question,
+                             QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes)
+      return;
+    if(application->SetProjectConfig(config))
+    {
+      ui->checkBoxAutosaveProject->setChecked(false);
+      return;
+    }
+  }
+  QMessageBox::warning(this,tr("Autosave"),error);
 }

@@ -1,6 +1,7 @@
 #ifndef U_TABLE_INFO_WIDGET_CPP
 #define U_TABLE_INFO_WIDGET_CPP
 #include "UTableInfo.h"
+#include "UContextHelp.h"
 #include "ui_UTableInfo.h"
 #include <iostream>
 
@@ -12,7 +13,7 @@ UTableInfo::UTableInfo(QWidget *parent, RDK::UApplication *app) :
     setAccessibleName("UTableInfo");
     ui->setupUi(this);
     //столбцы
-    ui->tableWidget->setColumnCount(6);
+    ui->tableWidget->setColumnCount(7);
     //строки
     ui->tableWidget->setRowCount(0);
     // Разрешаем выделение только одного элемента
@@ -44,6 +45,12 @@ UTableInfo::UTableInfo(QWidget *parent, RDK::UApplication *app) :
     connect(ui->actionselectAllComponents, SIGNAL(triggered()), this, SLOT(slotSelectAllComponents()));
     connect(ui->actionDeleteAll, SIGNAL(triggered()), this, SLOT(slotDeleteAll()));
     connect(ui->actionAddGroupComponents, SIGNAL(triggered()), this, SLOT(slotAddGroupComponents()));
+    UContextHelp::assign("profiling-widget.html#clear", {ui->actionDeleteAll});
+    UContextHelp::assign("profiling-widget.html#all", {ui->actionselectAllComponents});
+    UContextHelp::assign("profiling-widget.html#group", {ui->actionAddGroupComponents});
+    UContextHelp::assign("profiling-widget.html#single", {ui->actionSelectComponent});
+    UContextHelp::assign("profiling-widget.html#read", {this, ui->tabWidget, ui->tableWidget,
+        ui->tableWidget_2});
 
     //столбцы
     ui->tableWidget_2->setColumnCount(5);
@@ -74,6 +81,8 @@ UTableInfo::~UTableInfo()
 
 void UTableInfo::AUpdateInterface()
 {
+    if (!application || !application->GetProjectOpenFlag())
+        return;
     int sel_index=Core_GetSelectedChannelIndex();
     RDK::UChannelProfiler* profiler=application->GetEngineControl()->GetChannelProfiler(sel_index);
 
@@ -159,8 +168,11 @@ void UTableInfo::ALoadParameters()
 
 void UTableInfo::updateVetorComponent (std::string compName)
 {
+    if (!application || !application->GetProjectOpenFlag())
+        return;
     RDK::UChannelProfiler* pefromance=application->GetEngineControl()->GetChannelProfiler(Core_GetSelectedChannelIndex());
 
+    if (!pefromance) return;
     pefromance->AddComponent(compName);
 
 }
@@ -168,7 +180,7 @@ void UTableInfo::updateVetorComponent (std::string compName)
 
 void UTableInfo::slotSelectComponent()
 {
-    if(!application)
+    if (!application || !application->GetProjectOpenFlag())
         return;
 
     UComponentPropertySelectionWidget dialog(this, 3, application);
@@ -191,22 +203,24 @@ void UTableInfo::slotSelectComponent()
 
 void UTableInfo::slotSelectAllComponents()
 {
-    if(!application)
+    if (!application || !application->GetProjectOpenFlag())
         return;
     RDK::UChannelProfiler* pefromance=application->GetEngineControl()->GetChannelProfiler(Core_GetSelectedChannelIndex());
+    if (!pefromance) return;
     pefromance->AddAllComponents("");
 
 }
 void UTableInfo::slotDeleteAll()
 {
-    if(!application)
+    if (!application || !application->GetProjectOpenFlag())
         return;
     RDK::UChannelProfiler* pefromance=application->GetEngineControl()->GetChannelProfiler(Core_GetSelectedChannelIndex());
+    if (!pefromance) return;
     pefromance->DelAllComponents();
 }
 void UTableInfo::slotAddGroupComponents()
 {
-    if(!application)
+    if (!application || !application->GetProjectOpenFlag())
         return;
 
     UComponentPropertySelectionWidget dialog(this, 3, application);
@@ -215,7 +229,7 @@ void UTableInfo::slotAddGroupComponents()
         std::string componentName = dialog.componentsList->getSelectedComponentLongName().toLocal8Bit().data();
 
         RDK::UChannelProfiler* pefromance=application->GetEngineControl()->GetChannelProfiler(Core_GetSelectedChannelIndex());
-        pefromance->AddAllComponents(componentName);
+        if (pefromance) pefromance->AddAllComponents(componentName);
 
     }
     dialog.writeSettings(QString::fromLocal8Bit(

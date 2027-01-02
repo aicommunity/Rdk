@@ -32,6 +32,9 @@ public:
     /// Восстанавливает состояние viewport для указанного компонента
     void restoreViewState(const QString& componentName);
 
+    void rememberRoot(bool leaving);
+    void fitFreshRoot();
+
     /// Сбрасывает масштаб к начальному значению
     void resetZoom();
 
@@ -67,6 +70,9 @@ public:
 
 private:
     UModernDiagramWidget* m_owner;
+    QString m_rootKey;
+    UModernDiagramViewState m_rootView;
+    UModernDiagramViewState m_autoView;
     QHash<QString, UModernDiagramViewState> m_viewStates;  // Состояние viewport для каждого компонента
     QPushButton* m_projectDescriptionButton;
     QPushButton* m_resetZoomButton;

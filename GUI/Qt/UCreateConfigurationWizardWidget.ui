@@ -647,7 +647,7 @@
            <item>
             <widget class="QGroupBox" name="groupBox_7">
              <property name="title">
-              <string>Time step duration (ms)</string>
+              <string>Model frequency (Hz)</string>
              </property>
              <layout class="QHBoxLayout" name="horizontalLayoutTimeStep">
               <property name="leftMargin">
@@ -665,7 +665,7 @@
               <item>
                <widget class="QLabel" name="label_6">
                 <property name="text">
-                 <string>T (Global) = 1./</string>
+                 <string>Global</string>
                 </property>
                </widget>
               </item>
@@ -675,7 +675,7 @@
               <item>
                <widget class="QLabel" name="label_5">
                 <property name="text">
-                 <string>T (Default) = 1./</string>
+                 <string>Default</string>
                 </property>
                </widget>
               </item>
@@ -734,7 +734,7 @@
            <item>
             <widget class="QGroupBox" name="groupBox_15">
              <property name="title">
-              <string>Iteration and interstep limits (ms)</string>
+              <string>Time limits</string>
              </property>
              <layout class="QHBoxLayout" name="horizontalLayoutMaxMin">
               <property name="leftMargin">

@@ -1,4 +1,5 @@
 #include "UModernDiagramContextMenu.h"
+#include "UContextHelp.h"
 #include "UModernDiagramWidget.h"
 #include "UModernDiagramNodeItem.h"
 #include "UModernDiagramCacheManager.h"
@@ -151,6 +152,17 @@ void UModernDiagramContextMenu::createContextMenu()
 
     QAction* actionClearComponentCache = new QAction(m_contextMenu);
     actionClearComponentCache->setText("Clear component cache");
+
+    UContextHelp::assign("modern-diagram.html#links", {m_actionViewOrBreakLink});
+    UContextHelp::assign("modern-diagram.html#create", {m_actionCreateLink, m_actionFinishLink, m_actionCancelLink});
+    UContextHelp::assign("modern-diagram.html#switch", {m_actionSwitchLink, m_actionFinishSwitching, m_actionCancelSwitching});
+    UContextHelp::assign("modern-diagram.html#move", {m_actionStartMoving, m_actionFinishMoving, m_actionCancelMoving});
+    UContextHelp::assign("modern-diagram.html#edit", {m_actionCloneComponent, actionRenameComponent, actionDeleteComponent});
+    UContextHelp::assign("modern-diagram.html#quick", {m_actionQuickLink});
+    UContextHelp::assign("modern-diagram.html#class", {actionClassDescription, m_actionComponentGui});
+    UContextHelp::assign("modern-diagram.html#copy", {actionCopyNameToClipboard, actionCopyLongNameToClipboard, actionCopyClassNameToClipboard, actionCopyComponentXMLDescription});
+    UContextHelp::assign("modern-diagram.html#state", {actionResetComponent, actionCalculateComponent, actionDefaultComponent});
+    UContextHelp::assign("modern-diagram.html#cache", {actionClearComponentCache});
 
     // Add actions to menu
     m_contextMenu->addAction(m_actionViewOrBreakLink);
@@ -453,6 +465,7 @@ void UModernDiagramContextMenu::componentRename()
     const auto address=getSelectedComponentLongName().toLocal8Bit();
     const auto parent=m_owner->m_componentName;
     RenameDialog dialog(m_owner);
+    dialog.setProperty("helpTopic","modern-diagram.html#edit");
     dialog.setWindowTitle(tr("Rename component"));
     dialog.setLabelText(tr("Enter new component name"));
     dialog.setTextValue(previous);
@@ -489,6 +502,7 @@ void UModernDiagramContextMenu::actionClassDescriptionTriggered()
     {
         QMainWindow* classDescWindow = new QMainWindow(m_owner);
         classDescWindow->setAttribute(Qt::WA_DeleteOnClose);
+        classDescWindow->setProperty("helpTopic","modern-diagram.html#class");
         UClassDescriptionDisplay* display = new UClassDescriptionDisplay(std::string(class_name));
         classDescWindow->setCentralWidget(display);
         classDescWindow->setWindowTitle("Class Description");
@@ -647,6 +661,7 @@ void UModernDiagramContextMenu::componentQuickLink()
         return;
 
     UQuickLinkDialog dialog(m_owner, m_owner->m_componentName, m_owner->m_application);
+    dialog.setProperty("helpTopic","modern-diagram.html#quick");
 
     if(dialog.exec() == QDialog::Accepted && selectedNode())
     {

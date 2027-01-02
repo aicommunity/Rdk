@@ -1,4 +1,6 @@
 #include "UModernDiagramViewportManager.h"
+#include "UContextHelp.h"
+#include "UiDensity.h"
 #include "ProjectSettingsWriter.h"
 #include "UModernDiagramWidget.h"
 #include "UModernDiagramView.h"
@@ -13,6 +15,7 @@
 #include <QSize>
 #include <QPushButton>
 #include <QTimer>
+#include <QScrollBar>
 #include <QStyle>
 #include <QApplication>
 #include "UGuiTelemetry.h"
@@ -39,10 +42,87 @@ void UModernDiagramViewportManager::saveCurrentViewState(const QString& componen
     m_viewStates[componentName] = state;
 }
 
+// Only persist usable scales. Leave manual zoom and Ctrl+0 unconstrained.
+static bool restorableScale(double value)
+{
+    return value >= 1.0 / 256 && value <= 64;
+}
+
+// The root scope has no component name. Keep its camera in the user's
+// per-project preferences, separate from the model and the project transaction.
+void UModernDiagramViewportManager::rememberRoot(bool leaving)
+{
+    if(m_rootKey.isEmpty()) return;
+    auto* view = m_owner->m_mainView;
+    if((m_rootView.isValid || m_autoView.isValid) && !m_owner->m_nodes.isEmpty() &&
+       !view->viewport()->size().isEmpty()) {
+        const auto middle = QRectF(view->viewport()->rect()).center();
+        const auto center = view->viewportTransform().inverted().map(middle);
+        const auto scale = view->transform().m11();
+        // A disappearing scrollbar can shift the layout by half its width.
+        // Only a scrollable axis can record panning by the user.
+        const auto shifted = [scale](const QScrollBar* bar, double delta) {
+            return bar->maximum()>bar->minimum() && qAbs(delta)*scale>1.5;
+        };
+        if(!m_autoView.isValid || !qFuzzyCompare(scale,m_autoView.scale) ||
+           shifted(view->horizontalScrollBar(),center.x()-m_autoView.center.x()) ||
+           shifted(view->verticalScrollBar(),center.y()-m_autoView.center.y()))
+            m_rootView = {scale, center, true};
+    }
+    if(leaving) {
+        if(m_rootView.isValid && restorableScale(m_rootView.scale))
+            NMSDK::Gui::preferences().setValue(m_rootKey, QVariantList{m_rootView.scale, m_rootView.center});
+        m_rootKey.clear();
+        m_rootView = {};
+        m_autoView = {};
+    }
+}
+
+void UModernDiagramViewportManager::fitFreshRoot()
+{
+    if(m_rootKey.isEmpty() || m_rootView.isValid || !m_owner->m_componentName.isEmpty()) return;
+    if(m_autoView.isValid) rememberRoot(false);
+    if(m_rootView.isValid || m_owner->m_nodes.isEmpty()) return;
+    const auto bounds = m_owner->m_scene->itemsBoundingRect();
+    auto* view = m_owner->m_mainView;
+    const auto area = view->maximumViewportSize() - QSize(36,36);
+    if(area.isEmpty() || bounds.isEmpty()) return;
+    const auto scale = qMin(DEFAULT_SCALE,qMin(area.width()/bounds.width(),area.height()/bounds.height()));
+    m_autoView = {scale, bounds.center(), true};
+    view->setTransform(QTransform::fromScale(scale,scale));
+    view->centerOn(bounds.center());
+}
+
 void UModernDiagramViewportManager::restoreViewState(const QString& componentName)
 {
-    if(componentName.isEmpty() || !m_owner || !m_owner->m_mainView || !m_owner->m_scene || m_owner->m_scene->items().isEmpty())
+    if(!m_owner || !m_owner->m_mainView || !m_owner->m_scene || m_owner->m_scene->items().isEmpty())
         return;
+    if(componentName.isEmpty()) {
+        const auto* app = m_owner->m_application;
+        if(!app || app->GetProjectPath().empty()) return;
+        const auto key = NMSDK::Gui::projectUiKey(QString::fromLocal8Bit(
+            (app->GetProjectPath() + app->GetProjectFileName()).c_str())) + "RootDiagramView";
+        if(key != m_rootKey) {
+            m_rootKey = key;
+            m_rootView = {};
+            const auto saved = NMSDK::Gui::preferences().value(key).toList();
+            if(saved.size() == 2 && saved.at(1).canConvert<QPointF>()) {
+                const double scale = saved.at(0).toDouble();
+                const auto center = saved.at(1).toPointF();
+                if(restorableScale(scale) && m_owner->m_scene->sceneRect().contains(center))
+                    m_rootView = {scale, center, true};
+            }
+        }
+        m_autoView = {};
+        if(!m_rootView.isValid) {
+            fitFreshRoot();
+            return;
+        }
+        auto* view = m_owner->m_mainView;
+        view->setTransform(QTransform::fromScale(m_rootView.scale,m_rootView.scale));
+        view->centerOn(m_rootView.center);
+        return;
+    }
 
     // Проверяем, есть ли сохраненное состояние для этого компонента
     if(m_viewStates.contains(componentName))
@@ -141,27 +221,26 @@ void UModernDiagramViewportManager::saveToSettings()
         saveCurrentViewState(m_owner->m_componentName);
     }
 
-    RDK::ProjectSettingsWriter settings(QString::fromLocal8Bit(
-                         m_owner->m_application->GetProjectPath().c_str())+"settings.qt",
-                       QSettings::IniFormat);
-    settings.beginGroup("UModernDiagramWidget_ViewStates");
+    RDK::writeProjectSettings(m_owner->m_application, [&](QSettings& settings) {
+        settings.beginGroup("UModernDiagramWidget_ViewStates");
 
-    // Сохраняем количество состояний
-    settings.setValue("count", m_viewStates.size());
+        // Сохраняем количество состояний
+        settings.setValue("count", m_viewStates.size());
 
-    // Сохраняем каждое состояние
-    int index = 0;
-    for(auto it = m_viewStates.begin(); it != m_viewStates.end(); ++it, ++index)
-    {
-        QString key = QString("component_%1").arg(index);
-        settings.setValue(key + "_name", it.key());
-        settings.setValue(key + "_scale", it.value().scale);
-        settings.setValue(key + "_center_x", it.value().center.x());
-        settings.setValue(key + "_center_y", it.value().center.y());
-        settings.setValue(key + "_valid", it.value().isValid);
-    }
+        // Сохраняем каждое состояние
+        int index = 0;
+        for(auto it = m_viewStates.begin(); it != m_viewStates.end(); ++it, ++index)
+        {
+            QString key = QString("component_%1").arg(index);
+            settings.setValue(key + "_name", it.key());
+            settings.setValue(key + "_scale", it.value().scale);
+            settings.setValue(key + "_center_x", it.value().center.x());
+            settings.setValue(key + "_center_y", it.value().center.y());
+            settings.setValue(key + "_valid", it.value().isValid);
+        }
 
-    settings.endGroup();
+        settings.endGroup();
+    });
 }
 
 void UModernDiagramViewportManager::loadFromSettings()
@@ -205,6 +284,7 @@ QPushButton* UModernDiagramViewportManager::createProjectDescriptionButton(QWidg
         return m_projectDescriptionButton;
 
     m_projectDescriptionButton = new QPushButton(parent);
+    UContextHelp::assign("designer.html#description", {m_projectDescriptionButton});
     QStyle* style = QApplication::style();
     if(style)
         m_projectDescriptionButton->setIcon(style->standardIcon(QStyle::SP_FileIcon));
@@ -235,6 +315,7 @@ QPushButton* UModernDiagramViewportManager::createResetZoomButton(QWidget* paren
         return m_resetZoomButton;
 
     m_resetZoomButton = new QPushButton(parent);
+    UContextHelp::assign("modern-diagram.html#view", {m_resetZoomButton});
     QStyle* style = QApplication::style();
     if(style)
         m_resetZoomButton->setIcon(style->standardIcon(QStyle::SP_BrowserReload));
@@ -267,6 +348,7 @@ QPushButton* UModernDiagramViewportManager::createClassesListButton(QWidget* par
         return m_classesListButton;
 
     m_classesListButton = new QPushButton(parent);
+    UContextHelp::assign("modern-diagram.html#palette", {m_classesListButton});
     QStyle* style = QApplication::style();
     if(style)
         m_classesListButton->setIcon(style->standardIcon(QStyle::SP_FileDialogDetailedView));

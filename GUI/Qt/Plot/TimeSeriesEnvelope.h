@@ -5,6 +5,7 @@
 #include <QVector>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <list>
 #include <limits>
 
@@ -39,14 +40,33 @@ inline QVector<QPointF> timeSeriesEnvelope(
         ++end;
     }
     last = std::min(count, last + 1); // Keep the sample adjacent to each edge.
-    const auto visible = last - first;
+    // A component and its environment may both sample a reader during one
+    // step. Count identical adjacent pairs only once *before* bucketing.
+    // Keep distinct values at the same time and plateaus across time steps.
+    const auto advance = [last](auto& time, auto& value, std::size_t& index) {
+        const auto startTime = time;
+        const auto startValue = value;
+        do
+        {
+            ++time;
+            ++value;
+            ++index;
+        }
+        while (index < last &&
+               std::memcmp(&*time, &*startTime, sizeof(double)) == 0 &&
+               std::memcmp(&*value, &*startValue, sizeof(double)) == 0);
+    };
+    std::size_t visible = 0;
+    auto scanTime = x;
+    auto scanValue = y;
+    for (auto i = first; i < last; ++visible)
+        advance(scanTime, scanValue, i);
     constexpr std::size_t budget = 8000;
     QVector<QPointF> points;
     points.reserve(static_cast<int>(std::min(visible, budget)));
     const auto next = [&]() {
         const QPointF point(*x, *y + offset);
-        ++x;
-        ++y;
+        advance(x, y, first);
         return point;
     };
     if (visible <= budget)

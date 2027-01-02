@@ -1,4 +1,9 @@
 #include "UClassesListWidget.h"
+#include "UContextHelp.h"
+#include <QPointer>
+#include <QDialogButtonBox>
+#include <QVBoxLayout>
+#include <QLabel>
 #include "ui_UClassesListWidget.h"
 #include <QMimeData>
 #include <QFile>
@@ -191,6 +196,16 @@ UClassesListWidget::UClassesListWidget(QWidget *parent, RDK::UApplication *app) 
     ui->treeWidgetStorageByLibs->setContextMenuPolicy(Qt::ActionsContextMenu);
 
     connect(action_display_class_description, SIGNAL(triggered()), this, SLOT(actionShowClassDescription()));
+    UContextHelp::assign("classes-list-widget.html#description", {action_display_class_description});
+    UContextHelp::assign("classes-list-widget.html#classes", {ui->listWidgetRTlibClasses,
+        ui->actionAddNewClass, ui->actionDeleteClass});
+    UContextHelp::assign("classes-list-widget.html#libraries", {ui->listWidgetRTlibs,
+        ui->actionCreateRuntimeLibrary, ui->actionDeleteRuntimeLibrary});
+    UContextHelp::assign("classes-list-widget.html#description", {ui->treeWidgetStorageByLibs,
+        ui->listWidgetStorageByName});
+    UContextHelp::assign("classes-list-widget.html#groups", {ui->comboBoxGroupingMethod});
+    UContextHelp::assign("classes-list-widget.html#search", {ui->lineEditSearch});
+    UContextHelp::assign("classes-list-widget.html#browse", {this, ui->tabWidget});
 
     // Инициализация combobox для выбора метода группировки
     ui->comboBoxGroupingMethod->addItem("No Grouping", static_cast<int>(GroupingMethod::None));
@@ -531,8 +546,9 @@ void UClassesListWidget::CreateRTlibrary()
     if(!storage)
         return;
 
-    CrLibDialog* dialog = new CrLibDialog;
-    if(dialog->exec() == QDialog::Accepted)
+    QPointer<CrLibDialog> dialog = new CrLibDialog(this);
+    UContextHelp::assign("classes-list-widget.html#libraries", {dialog.data()});
+    if(dialog->exec() == QDialog::Accepted && dialog)
     {
         std::string lib_name = dialog->GetLibName();
 
@@ -544,7 +560,7 @@ void UClassesListWidget::CreateRTlibrary()
 
         AUpdateLibsView(QString::fromStdString(lib_name));
     }
-    delete dialog;
+    delete dialog.data();
 }
 
 void UClassesListWidget::DeleteRTlibrary()
@@ -565,9 +581,10 @@ void UClassesListWidget::DeleteRTlibrary()
     // Диалоговое окно удаления
     QString message = "Deleting library \""+ lib_name + "\"";
 
-    DeleteDialog* dialog = new DeleteDialog("Delete Library", message);
+    QPointer<DeleteDialog> dialog = new DeleteDialog("Delete Library", message, this);
+    UContextHelp::assign("classes-list-widget.html#libraries", {dialog.data()});
 
-    if(dialog->exec() == QDialog::Accepted)
+    if(dialog->exec() == QDialog::Accepted && dialog)
     {
         if(!storage->DeleteRuntimeCollection(lib_name.toLocal8Bit().data()))
         {
@@ -577,12 +594,31 @@ void UClassesListWidget::DeleteRTlibrary()
 
         AUpdateLibsView("");
     }
-    delete dialog;
+    delete dialog.data();
 
 }
 
 void UClassesListWidget::AddNewClass(QString cur_lib)
 {
+    if (!ModelScheme)
+    {
+        const bool ru = russianLabels();
+        QPointer<QDialog> notice = new QDialog(this);
+        notice->setWindowTitle(ru ? "Добавление класса" : "Add New Class");
+        auto* layout = new QVBoxLayout(notice);
+        auto* message = new QLabel(ru ?
+            "Выберите контейнер в классическом редакторе схемы и добавьте класс из его списка компонентов." :
+            "Select a container in the classic diagram editor and add the class from its component list.", notice);
+        message->setWordWrap(true);
+        layout->addWidget(message);
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, notice);
+        connect(buttons, &QDialogButtonBox::rejected, notice.data(), &QDialog::reject);
+        layout->addWidget(buttons);
+        UContextHelp::assign("classes-list-widget.html#classes", {notice.data()});
+        notice->exec();
+        delete notice.data();
+        return;
+    }
     RDK::UELockPtr<RDK::UEngine> engine=RDK::GetEngineLock();
 
     // Если нет модели
@@ -605,8 +641,9 @@ void UClassesListWidget::AddNewClass(QString cur_lib)
     engine->GetModel()->GetStorage()->GetLibsNameListByType(buff,2);
     QStringList libs_names = QString(buff.c_str()).split(",");
 
-    CrClassDialog* dialog = new CrClassDialog(libs_names, lib_name, QString::fromStdString(container->GetName()));
-    if(dialog->exec() == QDialog::Accepted)
+    QPointer<CrClassDialog> dialog = new CrClassDialog(libs_names, lib_name, QString::fromStdString(container->GetName()), this);
+    UContextHelp::assign("classes-list-widget.html#classes", {dialog.data()});
+    if(dialog->exec() == QDialog::Accepted && dialog)
     {
         if(!engine->GetEnvironment()->
                 GetStorage()->AddClassToCollection(dialog->GetClassName(), dialog->GetCompName(),
@@ -619,7 +656,7 @@ void UClassesListWidget::AddNewClass(QString cur_lib)
         AUpdateLibsView(QString::fromStdString(dialog->GetLibName()));
     }
 
-    delete dialog;
+    delete dialog.data();
 }
 
 void UClassesListWidget::DeleteClass()
@@ -644,9 +681,10 @@ void UClassesListWidget::DeleteClass()
     // Диалоговое окно удаления
     QString message = "Deleting class \""+ class_name + "\" from library \"" + lib_name + "\"";
 
-    DeleteDialog* dialog = new DeleteDialog("Delete Class", message);
+    QPointer<DeleteDialog> dialog = new DeleteDialog("Delete Class", message, this);
+    UContextHelp::assign("classes-list-widget.html#classes", {dialog.data()});
 
-    if(dialog->exec() == QDialog::Accepted)
+    if(dialog->exec() == QDialog::Accepted && dialog)
     {
         if(!storage->DelClassFromCollection(class_name.toUtf8().data(), lib_name.toUtf8().data()))
         {
@@ -656,11 +694,12 @@ void UClassesListWidget::DeleteClass()
 
         AUpdateLibsView(lib_name);
     }
-    delete dialog;
+    delete dialog.data();
 }
 
 // Диалоговое окно для создания библиотеки
 CrLibDialog::CrLibDialog(QWidget* pwgt)
+    : QDialog(pwgt)
 {
     setWindowTitle("Create New Library");
 
@@ -725,6 +764,7 @@ const std::string CrLibDialog::GetLibName() const
 
 // Диалоговое окно для создания класса
 CrClassDialog::CrClassDialog(QStringList libs, QString cur_lib, QString cur_comp_name, QWidget* pwgt)
+    : QDialog(pwgt)
 {
     setWindowTitle("Add New Class");
 
@@ -821,14 +861,15 @@ void CrClassDialog::ReplaceClicked()
     QString message =  MessageClass->text() +
                        "\n" + "You are going to replace class \"" + InputClassName->text() + "\"";
 
-    DeleteDialog* dialog = new DeleteDialog("Replacing class", message);
+    QPointer<DeleteDialog> dialog = new DeleteDialog("Replacing class", message, this);
+    UContextHelp::assign("classes-list-widget.html#classes", {dialog.data()});
 
     // При подтверджении замены класса
-    if(dialog->exec() == QDialog::Accepted)
+    if(dialog->exec() == QDialog::Accepted && dialog)
     {
         accept();
     }
-    delete dialog;
+    delete dialog.data();
 
 }
 
@@ -854,6 +895,7 @@ const std::string CrClassDialog::GetLibName() const
 
 // Диалог для удаления библиотеки/класса
 DeleteDialog::DeleteDialog(QString title, QString message, QWidget* pwgt)
+    : QDialog(pwgt)
 {
     setWindowTitle(title);
 

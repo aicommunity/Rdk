@@ -50,6 +50,14 @@ static_assert(ToRdkSeverity(google::GLOG_FATAL) == RDK_EX_FATAL);
 class FanoutSink: public google::LogSink
 {
 public:
+  ~FanoutSink() override
+  {
+    // A late global destructor may log after this function-local static is gone.
+    // Detach before destroying Sinks. A glog callback may itself need Mutex.
+    if(Attached)
+      google::RemoveLogSink(this);
+  }
+
   static FanoutSink& Instance()
   {
     static FanoutSink instance;
@@ -731,6 +739,7 @@ int URdkCoreManager::Add(int index)
  {
   UGenericMutexExclusiveLocker lock1(MutexList[i-1]);
   EngineList[i]=EngineList[i-1];
+  if(EngineList[i]) EngineList[i]->SetChannelIndex(i);
   StorageList[i]=StorageList[i-1];
   EnvironmentList[i]=EnvironmentList[i-1];
   MutexList[i]=MutexList[i-1];
@@ -749,11 +758,12 @@ int URdkCoreManager::Add(int index)
  MutexList[index]->DebugId=index;
  #endif
 
- SetSelectedChannelIndex(SelectedChannelIndex);
  {
   UGenericMutexExclusiveLocker lock(GlobalMutex);
   NumChannels=int(EngineList.size());
  }
+ // Keep the same engine selected when another channel is inserted before it.
+ SetSelectedChannelIndex(SelectedChannelIndex+(SelectedChannelIndex>=index ? 1 : 0));
  return RDK_SUCCESS;
 }
 
@@ -780,6 +790,7 @@ int URdkCoreManager::Del(int index)
    {
     UGenericMutexExclusiveLocker lock2(MutexList[i]);
     EngineList[i-1]=EngineList[i];
+    if(EngineList[i-1]) EngineList[i-1]->SetChannelIndex(i-1);
     StorageList[i-1]=StorageList[i];
     EnvironmentList[i-1]=EnvironmentList[i];
     MutexList[i-1]=MutexList[i];
@@ -802,7 +813,7 @@ int URdkCoreManager::Del(int index)
     curr_selected_channel_index=SelectedChannelIndex;
    }
 
-   if(curr_selected_channel_index>=new_num_size)
+   if(curr_selected_channel_index>index || curr_selected_channel_index>=new_num_size)
     SetSelectedChannelIndex(curr_selected_channel_index-1);
    else
     SetSelectedChannelIndex(curr_selected_channel_index);

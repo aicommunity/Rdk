@@ -1,4 +1,5 @@
 #include "PlotSettingsSidePanel.h"
+#include "../UContextHelp.h"
 
 #include "../UWatchTab.h"
 #include "../UWatch.h"
@@ -394,6 +395,21 @@ void PlotSettingsSidePanel::buildUi()
 
     m_addSerieBtn = new QPushButton(tr("Add series…"), m_seriesPage);
     m_quickAddBtn = new QPushButton(tr("Quick add Y(t)…"), m_seriesPage);
+    UContextHelp::assign("graph-widget.html#quick", {m_quickAddBtn});
+    UContextHelp::assign("graph-widget.html#advanced", {m_addSerieBtn});
+    UContextHelp::assign("graph-widget.html#style", {m_yShift, m_lineWidth, m_lineStyle});
+    UContextHelp::assign("graph-widget.html#series", {m_seriesList, m_hideSerieBtn, m_showSerieBtn,
+        m_dupSerieBtn, m_delSerieBtn, m_upSerieBtn, m_downSerieBtn, m_serieName, m_channelSpin,
+        m_followChannel, m_gotoSourceBtn});
+    UContextHelp::assign("watch-window.html#templates", {m_saveTemplateBtn, m_loadTemplateBtn});
+    UContextHelp::assign("watch-window.html#sources", {m_syncXBtn, m_syncXBoundsBtn});
+    UContextHelp::assign("watch-window.html#chart", {m_legendVisible, m_titleVisible, m_denseGrid,
+        m_toggleLegendsBtn});
+    UContextHelp::assign("graph-widget.html#axes", {m_tabs, m_titleEdit, m_vizKind, m_axisXEdit,
+        m_axisYEdit, m_yMin, m_yMax, m_xMin, m_xMax, m_xRange, m_fixedYRange, m_fixedXRange,
+        m_trackLatest, m_resetViewBtn, m_autoScaleBtn});
+    UContextHelp::assign("graph-widget.html#panels", {this, m_expandPanelBtn, m_panelActionsBtn,
+        closeInspector, m_panelFilter, m_panelList});
     seriesLayout->addWidget(m_addSerieBtn);
     seriesLayout->addWidget(m_quickAddBtn);
     connect(m_addSerieBtn, &QPushButton::clicked, this, [this]() {
@@ -720,6 +736,7 @@ void PlotSettingsSidePanel::openPanelActionsMenu()
     if (!chart->isInGrid())
     {
         QAction* bringIntoGrid = menu.addAction(tr("Bring into grid"));
+        UContextHelp::assign("graph-widget.html#panels", {bringIntoGrid});
         connect(bringIntoGrid, &QAction::triggered, this, [this, index]() {
             if (!m_tab)
                 return;
@@ -756,11 +773,13 @@ void PlotSettingsSidePanel::openPanelActionsMenu()
     if (watch && watch->watchTabCount() > 1)
     {
         QMenu* moveMenu = menu.addMenu(tr("Move to Watch tab"));
+        UContextHelp::assign("graph-widget.html#panels", {moveMenu->menuAction()});
         for (int tabIndex = 0; tabIndex < watch->watchTabCount(); ++tabIndex)
         {
             if (tabIndex == currentTabIndex)
                 continue;
             QAction* action = moveMenu->addAction(watch->watchTabTitle(tabIndex));
+            UContextHelp::assign("graph-widget.html#panels", {action});
             action->setToolTip(tr("Moves the panel definition; live sample buffers start filling again after the move."));
             connect(action, &QAction::triggered, this, [this, index, tabIndex]() {
                 if (m_tab)
@@ -770,6 +789,8 @@ void PlotSettingsSidePanel::openPanelActionsMenu()
         }
     }
 
+UContextHelp::assign("graph-widget.html#panels", {rename, duplicate, moveUp, moveDown, toggleVisible,
+    remove, expand});
     menu.exec(m_panelActionsBtn->mapToGlobal(QPoint(0, m_panelActionsBtn->height())));
 }
 

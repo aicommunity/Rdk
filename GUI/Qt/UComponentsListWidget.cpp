@@ -1,5 +1,6 @@
 #include "UiDensity.h"
 #include "UComponentsListWidget.h"
+#include "UContextHelp.h"
 #include "ui_UComponentsListWidget.h"
 
 #include <QDebug>
@@ -123,6 +124,18 @@ UComponentsListWidget::UComponentsListWidget(QWidget *parent, RDK::UApplication 
     componentsTree->addAction(ui->actionComponentGUI);
     componentsTree->addAction(actionSeparator5);
     componentsTree->addAction(ui->actionReloadTree);
+    UContextHelp::assign("components-list-widget.html#move", {ui->actionComponentMoveUp, ui->actionComponentMoveDown});
+    UContextHelp::assign("components-list-widget.html#rename", {ui->actionComponentRename});
+    UContextHelp::assign("components-list-widget.html#delete", {ui->actionComponentDelete});
+    UContextHelp::assign("components-list-widget.html#copy", {ui->actionCopyNameToClipboard,
+                         ui->actionCopyLongNameToClipboard, ui->actionCopyClassNameToClipboard});
+    UContextHelp::assign("components-list-widget.html#state", {ui->actionComponentReset,
+                         ui->actionComponentCalculate, ui->actionComponentInit, ui->actionComponentUnInit});
+    UContextHelp::assign("components-list-widget.html#defaults", {ui->actionDefaultAllParameters});
+    UContextHelp::assign("components-list-widget.html#gui", {ui->actionComponentGUI});
+    UContextHelp::assign("components-list-widget.html#tree", {ui->actionReloadTree});
+    UContextHelp::assign("component-property-editor.html#clipboard", {ui->actionCopyPropertyNameToClipboard,
+                         ui->actionCopyPropertyValueToClipboard, ui->actionPastePropertyValueFromClipboard});
     ui->actionComponentGUI->setEnabled(false); // пїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ, пїЅпїЅ пїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ пїЅ enable
     connect(ui->actionComponentMoveUp, SIGNAL(triggered()), this, SLOT(componentMoveUp()));
     connect(ui->actionComponentMoveDown, SIGNAL(triggered()), this, SLOT(componentMoveDown()));

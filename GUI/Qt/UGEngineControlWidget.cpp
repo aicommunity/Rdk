@@ -1,8 +1,14 @@
 #include <QSignalBlocker>
 #include "ProjectSettingsWriter.h"
+#include "ProjectSaveFeedback.h"
+#include "ProjectDecisionDialog.h"
+#include "../../Core/Engine/ProjectRevision.h"
 #include <QCryptographicHash>
+#include <cstring>
+#include <memory>
 #include "ProjectFileChecks.h"
 #include "UiDensity.h"
+#include "WindowWorkArea.h"
 #include "NmsdkQtCompat.h"
 #include "UGEngineControlWidget.h"
 #include "ui_UGEngineControllWidget.h"
@@ -14,11 +20,13 @@
 #include "UEngineControlStripWidget.h"
 #include "UComponentGuiDockChrome.h"
 #include "UGuiWindowActivation.h"
+#include "UContextHelp.h"
 #include "UGuiModelSnapshot.h"
 #include "UModernDiagramWidget.h"
 
 
 #include <rdk_application.h>
+#include "../../Deploy/Include/rdk_cpp_initdll.h"
 #include <QSettings>
 #include <QDebug>
 #include <QDateTime>
@@ -39,6 +47,8 @@
 #include <QTimer>
 #include <QInputDialog>
 #include <QLineEdit>
+#include <QTreeWidget>
+#include <QAction>
 #include <QActionGroup>
 #include <QTabBar>
 #include <QKeyEvent>
@@ -133,7 +143,6 @@ UGEngineControlWidget::UGEngineControlWidget(QWidget *parent, RDK::UApplication 
 
     settings = new USettingsReaderWidget(this);
     connect(settings, SIGNAL(readSetting()) , this, SLOT(readSettings()));
-    connect(settings, SIGNAL(writeSetting()), this, SLOT(writeSettings()));
 
     propertyChanger = new UComponentPropertyChanger(this, application);
     ui->dockWidgetComponentsList->setWidget(propertyChanger);
@@ -322,6 +331,12 @@ UGEngineControlWidget::UGEngineControlWidget(QWidget *parent, RDK::UApplication 
     rect.setWidth(50);
     channels->setGeometry(rect);
     ui->dockWidgetChannels->setWidget(channels);
+    // Keep the compact dock but let a detached panel expose the whole toolbar.
+    auto* channelDock=ui->dockWidgetChannels;
+    const auto dockLimit=channelDock->maximumWidth();
+    connect(channelDock,&QDockWidget::topLevelChanged,channelDock,[channelDock,dockLimit](bool floating){
+        channelDock->setMaximumWidth(floating ? QWIDGETSIZE_MAX : dockLimit);
+    });
     ui->dockWidgetChannels->hide();
 
     //channels menu actions:
@@ -381,6 +396,7 @@ UGEngineControlWidget::UGEngineControlWidget(QWidget *parent, RDK::UApplication 
         closeBtn->setToolTip(tr("Close"));
         connect(closeBtn, &QToolButton::clicked, ui->dockWidgetLoger, &QWidget::close);
 
+        UContextHelp::assign("designer.html#layout", {floatBtn, closeBtn});
         titleLayout->addWidget(floatBtn);
         titleLayout->addWidget(closeBtn);
         ui->dockWidgetLoger->setTitleBarWidget(titleBar);
@@ -408,7 +424,17 @@ UGEngineControlWidget::UGEngineControlWidget(QWidget *parent, RDK::UApplication 
     ui->dockWidgetProfiling->hide();
 
     createConfigurationWizardWidget=new UCreateConfigurationWizardWidget(this, application);
-    connect(createConfigurationWizardWidget, &QDialog::accepted, this, &UGEngineControlWidget::syncMaxCalcTimeFromProject);
+    connect(createConfigurationWizardWidget, &QDialog::accepted, this, [this] {
+        syncMaxCalcTimeFromProject();
+        // UpdateProject includes a full SaveProject. A cancelled or failed
+        // wizard must never move the saved baseline.
+        if(application && application->GetProjectOpenFlag())
+        {
+            setProperty("savedProjectSignature",projectSignature());
+            if(statusPanel)statusPanel->AAfterLoadProject();
+            if(projectDescriptionWindow)projectDescriptionWindow->AAfterLoadProject();
+        }
+    });
 
     createTestWidget = new UCreateTestWidget(this, application);
     createTestWidget->hide();
@@ -432,7 +458,7 @@ UGEngineControlWidget::UGEngineControlWidget(QWidget *parent, RDK::UApplication 
     hint(ui->actionCreateConfig,tr("Создать проект в мастере / Create a project using the wizard"));
     hint(ui->actionCreateSimple,tr("Создать пустую модель / Create an empty model"));
     hint(ui->actionSaveConfig,tr("Сохранить модель и параметры проекта / Save model and project settings"));
-    hint(ui->actionCopyConfig,tr("Сохранить проект и создать копию / Save the project and create a copy"));
+    hint(ui->actionCopyConfig,tr("Создать копию текущей модели без сохранения исходного проекта / Copy the current model without saving the original"));
     hint(ui->actionWatchWindow,tr("Выбрать канал и наблюдаемые свойства / Choose channel and properties to plot"));
     connect(ui->actionCreateConfig, SIGNAL(triggered(bool)), this, SLOT(actionCreateConfig()));
     connect(ui->actionCreateSimple, SIGNAL(triggered(bool)), this, SLOT(actionCreateSimple()));
@@ -470,6 +496,11 @@ UGEngineControlWidget::UGEngineControlWidget(QWidget *parent, RDK::UApplication 
     connect(ui->actionChannelsControl, SIGNAL(triggered(bool)), this, SLOT(actionChannelsControl()));
     connect(ui->actionLogger, SIGNAL(triggered(bool)), this, SLOT(actionLogger()));
     connect(ui->actionTestCreator, SIGNAL(triggered(bool)), this, SLOT(actionTestCreator()));
+    // Keep F6 active in the workspace even when the Control Bar hides this menu.
+    ui->actionWatchWindow->setShortcut(QKeySequence(Qt::Key_F6));
+    ui->actionWatchWindow->setShortcutContext(Qt::WindowShortcut);
+    ui->actionWatchWindow->setAutoRepeat(false);
+    addAction(ui->actionWatchWindow);
     connect(ui->actionWatchWindow, SIGNAL(triggered(bool)), this, SLOT(actionWatchWindow()));
     connect(ui->actionProjectDescription, SIGNAL(triggered(bool)), this, SLOT(actionProjectDescription()));
     connect(ui->actionProfiling, SIGNAL(triggered(bool)), this, SLOT(actionProfiling()));
@@ -507,7 +538,7 @@ UGEngineControlWidget::UGEngineControlWidget(QWidget *parent, RDK::UApplication 
         resize(1200,680);
         NMSDK::Gui::UiDensityController::fit(this);
     };
-    view->addAction("Restore window layout",this,resetLayout);
+    auto* restoreLayout=view->addAction("Restore window layout",this,resetLayout);
     auto* resetUi=view->addAction("Reset interface preferences",this,[=]{
         resetLayout();
         auto user=NMSDK::Gui::preferences();
@@ -518,10 +549,12 @@ UGEngineControlWidget::UGEngineControlWidget(QWidget *parent, RDK::UApplication 
         user.setValue("Startup/Theme","Modern Light");
     });
     resetUi->setObjectName("resetUi");
+    UContextHelp::assign("designer.html#layout", {restoreLayout, resetUi});
     createWorkspaceLayoutMenu();
     QAction* componentGuiHostAction = ui->menuWindow->addAction(tr("Component GUI Tab Host..."));
     connect(componentGuiHostAction, &QAction::triggered, this, [this]() { promptAndOpenComponentGuiTabHost(); });
     QAction* componentGuiSecondaryHostAction = ui->menuWindow->addAction(tr("Component GUI Secondary Host..."));
+    UContextHelp::assign("designer.html#hosts", {componentGuiHostAction, componentGuiSecondaryHostAction});
     connect(componentGuiSecondaryHostAction, &QAction::triggered, this, &UGEngineControlWidget::showComponentGuiSecondaryHostWindow);
 
     updateRecentConfigsMenu();
@@ -558,10 +591,45 @@ UGEngineControlWidget::UGEngineControlWidget(QWidget *parent, RDK::UApplication 
         });
     }
 
+    // Apply the default once, before personal or legacy settings restore the actual layout.
+    if (isWindow() && screen()) {
+        const auto initial = NMSDK::Gui::designerInitialSize(size(), screen()->availableGeometry().size(),
+            NMSDK::Gui::preferences().contains("Ui/v1/Windows/Designer/geometry"));
+        if (initial != size())
+            resize(initial);
+    }
     readSettings();
 
     aboutDialog = 0;
-    helpWindow = 0;
+    auto language = qEnvironmentVariable("NMSDK_TRAINING_LANGUAGE");
+    if (language.isEmpty())
+        language = QSettings("NeuroModeler","NeuroModeler").value("Startup/Language").toString();
+    if (language != "en" && language != "ru")
+        language = QLocale::system().language() == QLocale::Russian ? "ru" : "en";
+    setProperty("designerHelpLanguage", language);
+    guide = new UContextHelp(this,application,"index.html",language);
+    UContextHelp::assign("configuration-wizard.html", {ui->actionCreateConfig, ui->actionConfigOptions, createConfigurationWizardWidget});
+    UContextHelp::assign("designer.html#open", {ui->actionLoadConfig, ui->actionCreateSimple, ui->actionCloseConfig, ui->actionExit});
+    UContextHelp::assign("designer.html#save", {ui->actionSaveConfig});
+    UContextHelp::assign("designer.html#copy", {ui->actionCopyConfig, ui->actionAutocopyConfig, ui->actionRenameConfig, ui->actionCopyConfigFolderPath});
+    UContextHelp::assign("designer.html#run", {ui->actionStart, ui->actionPause, ui->actionStep, ui->actionReset, ui->actionRunNSteps});
+    UContextHelp::assign("channels-widget.html#edit", {ui->actionAddCh, ui->actionInsertCh, ui->actionDeleteSelectedCh, ui->actionCloneCh});
+    UContextHelp::assign("channels-widget.html#control", {ui->actionStartCh, ui->actionPauseCh, ui->actionResetCh});
+    UContextHelp::assign("channels-widget.html", {ui->actionChannelsControl, ui->dockWidgetChannels, channels});
+    UContextHelp::assign("designer.html#description", {ui->actionProjectDescription});
+    UContextHelp::assign("component-property-editor.html", {ui->actionComponentsControl, propertyChanger, ui->dockWidgetComponentsList});
+    UContextHelp::assign("designer.html#libraries", {ui->actionBuildMode1, ui->actionBuildMode2, ui->actionBuildMode3});
+    UContextHelp::assign("images-widget.html", {ui->actionImagesFromWindow, ui->actionImages, images});
+    UContextHelp::assign("watch-window.html", {ui->actionWatchWindow, ui->actionWatches, watchWindow});
+    UContextHelp::assign("logger-widget.html", {ui->actionLogger, logger, ui->dockWidgetLoger});
+    UContextHelp::assign("test-creator.html", {ui->actionTestCreator, createTestWidget});
+    UContextHelp::assign("profiling-widget.html", {ui->actionProfiling, profilingWindowWidget, ui->dockWidgetProfiling});
+    UContextHelp::assign("index.html#manual", {ui->actionUserGuide, ui->actionAbout});
+    UContextHelp::assign("settings-widget.html", {settings});
+    UContextHelp::assign("designer.html#availability", {ui->actionApplicationOptions, ui->menuBroadcasters->menuAction()});
+    UContextHelp::assign("modern-diagram.html", {modernDiagram});
+    UContextHelp::assign("component-links-widget.html", {componentLinks});
+    UContextHelp::assign("status-panel.html", {statusPanel});
     markdownDocWindow = nullptr;
 }
 
@@ -650,6 +718,7 @@ void UGEngineControlWidget::openComponentGuiFromScheme(const UComponentGuiContex
 
 void UGEngineControlWidget::actionLoadConfig()
 {
+    emit projectFileAction(ProjectFileAction::LoadBegin);
     // Директория проектов (Configs)
     QString configs_path=QString::fromLocal8Bit((application->GetWorkDirectory()+"/../../Configs/").c_str());
     QDir path1(configs_path);
@@ -690,8 +759,10 @@ void UGEngineControlWidget::actionLoadConfig()
 
     if (fileName.isEmpty())
       return;
-     if (openProjectFromGui(fileName))
-      registrySettings.setValue("LastConfigDialogDir", QFileInfo(fileName).absolutePath());
+    if (openProjectFromGui(fileName)) {
+        registrySettings.setValue("LastConfigDialogDir", QFileInfo(fileName).absolutePath());
+        emit projectFileAction(ProjectFileAction::ConfigLoaded);
+    }
 }
 
 void UGEngineControlWidget::loadProjectExternal(const QString &config_path)
@@ -733,6 +804,7 @@ bool UGEngineControlWidget::openProjectFromGui(const QString& path)
     }
     if(!confirmProjectChange())return false;
 
+    const auto previousOpening=RDK::ProjectRevision::opening();
     RDK::TProjectLoadDiagnostics diagnostics;
     bool loaded = false;
     try
@@ -740,6 +812,7 @@ bool UGEngineControlWidget::openProjectFromGui(const QString& path)
         if (!watchWindow)
         {
             watchWindow = new UWatch(this, application);
+            UContextHelp::assign("watch-window.html", {watchWindow});
             watchWindow->setWindowTitle(tr("Watch window"));
         }
         loaded = application->OpenProject(path.toLocal8Bit().constData(), &diagnostics);
@@ -759,6 +832,11 @@ bool UGEngineControlWidget::openProjectFromGui(const QString& path)
         return true;
     }
 
+    if(!loaded && projectOpen && previousOpening==RDK::ProjectRevision::opening())
+    {
+        QMessageBox::critical(this,tr("Close project"),NMSDK::Gui::projectSaveError(*application));
+        return false;
+    }
     const QString message = projectOpen
         ? tr("Configuration opened with problems (%1 of %2 channels): %3")
               .arg(diagnostics.channelsLoaded).arg(diagnostics.channelsTotal).arg(path)
@@ -1270,13 +1348,29 @@ QByteArray UGEngineControlWidget::projectSignature() const
         QCryptographicHash hash(QCryptographicHash::Sha256);
         for(int i=0;i<app->GetNumChannels();++i)
         {
-            const char* xml=MModel_SaveComponent(i,"");
-            if(!xml || !*xml)return {};
-            hash.addData(QByteArray(xml));
+            // A freshly inserted channel can have a valid engine but no model.
+            // Keep its position in the signature. A serialization failure on
+            // an existing model must still fail the entire inspection.
+            {
+                const auto engine=RDK::GetEngineLock(i);
+                if(!engine)return {};
+                if(!engine->GetModel())
+                {
+                    hash.addData(QByteArray(2,'\0'));
+                    continue;
+                }
+            }
+            const auto append=[&](const char* text) {
+                if(!text)return false;
+                const auto release=[i](const char* buffer){MEngine_FreeBufString(i,buffer);};
+                const std::unique_ptr<const char,decltype(release)> held(text,release);
+                if(!*text)return false;
+                hash.addData(QByteArray::fromRawData(text,int(std::strlen(text))));
+                return true;
+            };
+            if(!append(MModel_SaveComponent(i,"")))return {};
             hash.addData(QByteArray(1,'\0'));
-            const char* parameters=MModel_SaveComponentParameters(i,"");
-            if(!parameters)return {};
-            hash.addData(QByteArray(parameters));
+            if(!append(MModel_SaveComponentParameters(i,"")))return {};
         }
         const auto addWatch=[&](const UWatchTab* tab)
         {
@@ -1313,36 +1407,69 @@ QByteArray UGEngineControlWidget::projectSignature() const
 
 bool UGEngineControlWidget::saveCurrentProject()
 {
+    if(!application || !application->GetProjectOpenFlag())return false;
+    if(projectDescriptionWindow && projectDescriptionWindow->hasUnsavedChanges())
+    {
+        UGuiWindowActivation::raiseAndActivateWidget(projectDescriptionWindow);
+        QMessageBox::warning(projectDescriptionWindow,tr("Save project"),NMSDK::Gui::russianSaveMessages()
+            ? QStringLiteral("Сначала сохраните или отмените правки в окне описания проекта.")
+            : tr("Save or discard the draft in the project description window first."));
+        return false;
+    }
+    const auto opening=RDK::ProjectRevision::opening();
+    const auto signature=projectSignature();
+    QString error;
     try
     {
-        if(application->SaveProject())
+        if(!signature.isEmpty() && application->SaveProject())
         {
-            setProperty("savedProjectSignature",projectSignature());
-            return true;
+            if(opening==RDK::ProjectRevision::opening() && signature==projectSignature())
+            {
+                setProperty("savedProjectSignature",signature);
+                return true;
+            }
         }
+        else if(!signature.isEmpty())error=NMSDK::Gui::projectSaveError(*application);
     }
     catch(const std::exception& e){qWarning() << e.what();}
     catch(...){qWarning() << "Project save failed";}
-    setProperty("savedProjectSignature",QByteArray());
-    QMessageBox::critical(this,QObject::tr("Save project"),
-        QObject::tr("Could not save all files in %1. The project is still open. Check the log and retry.")
-            .arg(QString::fromLocal8Bit(application->GetProjectPath().c_str())));
+    if(opening==RDK::ProjectRevision::opening())setProperty("savedProjectSignature",QByteArray());
+    if(error.isEmpty())error=NMSDK::Gui::russianSaveMessages()
+        ? QStringLiteral("Не удалось подтвердить, что сохранена текущая версия модели. Остановите расчёт и проверьте проект.")
+        : tr("Could not verify the current model was saved. Stop calculation and check the project.");
+    NMSDK::Gui::projectDecision(this,"designer",tr("Save project"),error,
+                                QDialogButtonBox::Ok,QDialogButtonBox::Ok);
     return false;
+}
+
+bool UGEngineControlWidget::hasUnsavedModelChanges() const
+{
+    if(!application || !application->GetProjectOpenFlag())return false;
+    const auto saved=property("savedProjectSignature").toByteArray();
+    return saved.isEmpty() || saved!=projectSignature();
 }
 
 bool UGEngineControlWidget::confirmProjectChange()
 {
-    if(!application || !application->GetProjectOpenFlag())return true;
-    const auto saved=property("savedProjectSignature").toByteArray();
-    if(!saved.isEmpty() && saved==projectSignature())return true;
-    if(application->GetProjectConfig().ProjectAutoSaveFlag)
-        return saveCurrentProject();
-    const auto answer=QMessageBox::question(this,tr("Unsaved changes"),
-        tr("Save changes to %1 before closing the project?").arg(
-            QDir::toNativeSeparators(QString::fromLocal8Bit(application->GetProjectPath().c_str()))),
-        QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Save);
-    return answer==QMessageBox::Discard ||
-           (answer==QMessageBox::Save && saveCurrentProject());
+    if(projectDescriptionWindow && projectDescriptionWindow->hasUnsavedChanges() &&
+       !projectDescriptionWindow->close())return false;
+    // CloseProject performs the checked autosave once, after all scenarios
+    // have had the opportunity to veto the exit.
+    if(!application || !application->GetProjectOpenFlag() ||
+       application->GetProjectConfig().ProjectAutoSaveFlag || !hasUnsavedModelChanges())return true;
+    using Buttons=QDialogButtonBox;
+    const auto opening=RDK::ProjectRevision::opening();
+    const auto signature=projectSignature();
+    const bool ru=NMSDK::Gui::russianSaveMessages();
+    const auto question=ru?QStringLiteral("Сохранить изменения модели в %1 перед закрытием проекта?")
+                          :tr("Save model changes to %1 before closing the project?");
+    const auto answer=NMSDK::Gui::projectDecision(this,"designer",
+        ru?QStringLiteral("Изменения в Проектировщике"):tr("Unsaved changes in Designer"),
+        question.arg(QDir::toNativeSeparators(QString::fromLocal8Bit(application->GetProjectPath().c_str()))),
+        Buttons::Save|Buttons::Discard|Buttons::Cancel,Buttons::Cancel);
+    if(!application->GetProjectOpenFlag() || opening!=RDK::ProjectRevision::opening() ||
+       signature!=projectSignature())return false;
+    return answer==Buttons::Discard || (answer==Buttons::Save && saveCurrentProject());
 }
 
 void UGEngineControlWidget::actionCreateConfig()
@@ -1353,6 +1480,7 @@ void UGEngineControlWidget::actionCreateConfig()
 
 void UGEngineControlWidget::actionCreateSimple()
 {
+  emit projectFileAction(ProjectFileAction::CreateBegin);
   try
   {
     const std::string default_path = application->GetDefaultConfigsDirectory();
@@ -1409,11 +1537,14 @@ void UGEngineControlWidget::actionCreateSimple()
     if(!confirmProjectChange())return;
     if(!application->CreateProject(file_name, "Model"))
     {
-        QMessageBox::critical(this,tr("New project"),tr("Cannot create %1.").arg(destination));
+        const auto status=RDK::project_files::lastSaveStatus(*application);
+        QMessageBox::critical(this,tr("New project"),status=="disk_conflict" || status=="busy"
+            ? NMSDK::Gui::projectSaveError(*application) : tr("Cannot create %1.").arg(destination));
         return;
     }
 
     RDK::UIVisualControllerStorage::UpdateInterface();
+    emit projectFileAction(ProjectFileAction::SimpleCreated);
   }
   catch(RDK::UException& e)
   {
@@ -1427,7 +1558,9 @@ void UGEngineControlWidget::actionCreateSimple()
 
 void UGEngineControlWidget::actionSaveConfig()
 {
-    if(application && application->GetProjectOpenFlag())saveCurrentProject();
+    emit projectFileAction(ProjectFileAction::SaveBegin);
+    if(application && application->GetProjectOpenFlag() && saveCurrentProject())
+        emit projectFileAction(ProjectFileAction::ConfigSaved);
 }
 
 void UGEngineControlWidget::actionCloseConfig()
@@ -1438,7 +1571,7 @@ void UGEngineControlWidget::actionCloseConfig()
   application->PauseChannel(-1);
   if(!application->CloseProject())
   {
-   QMessageBox::critical(this,tr("Close project"),tr("Autosave failed. The project is still open. Check the log and retry."));
+   QMessageBox::critical(this,tr("Close project"),NMSDK::Gui::projectSaveError(*application));
    return;
   }
   RDK::UIVisualControllerStorage::UpdateInterface(true);
@@ -1452,6 +1585,64 @@ void UGEngineControlWidget::actionCloseConfig()
  {
   QMessageBox::critical(this,"Error at load project", QString(e.what()), QMessageBox::Ok);
  }
+}
+
+static bool singleThreadCalculationRunning(RDK::UApplication* application);
+
+bool UGEngineControlWidget::calculationScheduled() const
+{
+    return m_stepsRequested || (application && singleThreadCalculationRunning(application));
+}
+
+bool UGEngineControlWidget::hasPendingEditor() const
+{
+    if(QApplication::activeModalWidget() || QApplication::activePopupWidget() ||
+       (createConfigurationWizardWidget && createConfigurationWizardWidget->isVisible()) ||
+       (projectDescriptionWindow && projectDescriptionWindow->hasUnsavedChanges()))return true;
+    for(auto* dialog:findChildren<UPropertyXMLWidget*>())
+        if(dialog->isVisible())return true;
+    // A delegate may still be open when the browser takes focus from the
+    // window. Check its viewport rather than just QApplication::focusWidget.
+    for(auto* tree:findChildren<QTreeWidget*>())
+        for(auto* edit:tree->viewport()->findChildren<QLineEdit*>())
+            if(!edit->isHidden())return true;
+    for(auto* spin:findChildren<QDoubleSpinBox*>(QStringLiteral("maxCalcSeconds")))
+        if(spin->hasFocus())return true;
+    return false;
+}
+
+void UGEngineControlWidget::refreshParameterEditor(int channel,const QString& component)
+{
+    auto* list=propertyChanger ? propertyChanger->componentsList : nullptr;
+    if(list && list->getWorkChannelIndex()==channel && list->getSelectedComponentLongName()==component)
+        list->reloadPropertys(true);
+}
+
+bool UGEngineControlWidget::saveProjectCopy(const QString& destination)
+{
+    if(!application || !application->GetProjectOpenFlag() || calculationScheduled() || hasPendingEditor())return false;
+    const auto path=destination.toLocal8Bit();
+    return QString::fromLocal8Bit(path)==destination && application->SaveProjectAs(path.constData());
+}
+
+static bool copyCurrentProject(UGEngineControlWidget* widget,const QString& destination)
+{
+    if(widget->saveProjectCopy(destination))return true;
+    QMessageBox::critical(widget,QObject::tr("Copy project"),
+        QObject::tr("Could not create %1. Stop calculation, finish editing and select a separate, empty, writable directory.").arg(destination));
+    return false;
+}
+
+static bool switchToProjectCopy(UGEngineControlWidget* widget,RDK::UApplication* app,
+                                const QString& file,bool automatic)
+{
+    const bool autosave=app->GetProjectConfig().ProjectAutoSaveFlag;
+    if(automatic && !autosave)return true; // openProjectFromGui checks unsaved edits.
+    auto text=QObject::tr("Copy created in %1. Open it now?").arg(QDir::toNativeSeparators(file));
+    if(autosave)
+        text+=QObject::tr("\nOpening the copy will also save the original because autosave is enabled.");
+    return QMessageBox::question(widget,QObject::tr("Copy project"),text,
+                                 QMessageBox::Yes|QMessageBox::No,QMessageBox::No)==QMessageBox::Yes;
 }
 
 void UGEngineControlWidget::actionCopyConfig()
@@ -1472,13 +1663,8 @@ void UGEngineControlWidget::actionCopyConfig()
 
  QString res_path=QFileDialog::getExistingDirectory(this, tr("Select an empty directory for the copy"), default_path, QFileDialog::ShowDirsOnly);
  if(res_path.isEmpty())return;
- res_path+="/";
- if(!application->CopyProject(res_path.toLocal8Bit().constData()))
- {
-  QMessageBox::critical(this,tr("Copy project"),tr("Cannot save the project or create a copy in %1. Choose a different, empty, writable directory.").arg(res_path));
-  return;
- }
- setProperty("savedProjectSignature",projectSignature());
+ const auto file=QDir(res_path).filePath(QString::fromLocal8Bit(application->GetProjectFileName().c_str()));
+ if(!copyCurrentProject(this,file))return;
 
  // Убеждаемся, что виджет видим и активен перед показом диалога (важно для Windows)
  if (!isVisible() || !isActiveWindow()) {
@@ -1486,12 +1672,7 @@ void UGEngineControlWidget::actionCopyConfig()
      activateWindow();
  }
 
- QMessageBox::StandardButton reply = QMessageBox::question(this, "Info", "Current configuration has been copied to selected destination. Switch to new destination? If you select NO we continue work with previous configuration.", QMessageBox::Yes|QMessageBox::No);
- if(reply == QMessageBox::Yes)
- {
-  const QString file=QString::fromLocal8Bit(application->GetProjectFileName().c_str());
-  openProjectFromGui(QDir(res_path).filePath(file));
- }
+ if(switchToProjectCopy(this,application,file,false))openProjectFromGui(file);
 
  }
  catch(RDK::UException& e)
@@ -1541,13 +1722,9 @@ void UGEngineControlWidget::actionAutoCopyConfig()
     std::string date_time_str=RDK::get_text_time(curr_time, '.', '_');
     config_path+=std::string(" ")+date_time_str+"/";
 
-    if(!application->CopyProject(config_path))
-    {
-        QMessageBox::critical(this,tr("Copy project"),tr("Cannot save the project or create a copy."));
-        return;
-    }
-    setProperty("savedProjectSignature",projectSignature());
-    openProjectFromGui(QString::fromLocal8Bit((config_path+application->GetProjectFileName()).c_str()));
+    const auto file=QString::fromLocal8Bit((config_path+application->GetProjectFileName()).c_str());
+    if(!copyCurrentProject(this,file))return;
+    if(switchToProjectCopy(this,application,file,true))openProjectFromGui(file);
   }
   catch(RDK::UException& e)
   {
@@ -1654,6 +1831,8 @@ bool UGEngineControlWidget::performSessionTeardown()
 {
     try
     {
+        if(projectDescriptionWindow && projectDescriptionWindow->hasUnsavedChanges() &&
+           !projectDescriptionWindow->close())return false;
         if(application)application->PauseChannel(-1);
         const bool open=application && application->GetProjectOpenFlag();
         // Autosave stages settings.qt together with the other project files.
@@ -1662,7 +1841,7 @@ bool UGEngineControlWidget::performSessionTeardown()
     }
     catch(const std::exception& e){qWarning() << e.what();}
     catch(...){qWarning() << "Project close failed";}
-    QMessageBox::critical(this,tr("Close project"),tr("Cannot close the project. Check the log and retry."));
+    QMessageBox::critical(this,tr("Close project"),NMSDK::Gui::projectSaveError(*application));
     return false;
 }
 
@@ -1800,16 +1979,25 @@ void UGEngineControlWidget::applyMaxCalcTime(double seconds)
         return;
     }
 
+    const auto previous=cfg;
     cfg.ChannelsConfig[ch].MaxCalculationModelTime = seconds;
-    application->SetProjectConfig(cfg);
+    if(!application->SetProjectConfig(cfg) || !application->SaveProjectConfig())
+    {
+        application->SetProjectConfig(previous);
+        syncMaxCalcTimeFromProject();
+        statusBar()->showMessage(NMSDK::Gui::projectSaveError(*application),15000);
+        return;
+    }
     if(auto env = RDK::GetEnvironmentLock(ch))
         env->SetMaxCalcTime(seconds);
-    application->SaveProjectConfig();
     syncMaxCalcTimeFromProject();
 }
 
 void UGEngineControlWidget::actionConfigOptions()
 {
+ if(projectDescriptionWindow && projectDescriptionWindow->hasUnsavedChanges() &&
+    !projectDescriptionWindow->close())return;
+ createConfigurationWizardWidget->setWindowModality(Qt::WindowModal);
  createConfigurationWizardWidget->beginEditing();
  UGuiWindowActivation::raiseAndActivateWidget(createConfigurationWizardWidget);
 }
@@ -2178,6 +2366,7 @@ void UGEngineControlWidget::actionWatchWindow()
     if (!watchWindow)
     {
         watchWindow = new UWatch(this, application);
+        UContextHelp::assign("watch-window.html#tabs", {watchWindow});
         watchWindow->setWindowTitle(tr("Watch window"));
     }
     watchWindow->setWindowState(watchWindow->windowState() & ~Qt::WindowMinimized);
@@ -2333,6 +2522,7 @@ void UGEngineControlWidget::addImagesWidged()
 
     //создаем каждую новый виджет с именем Images + номер
     imagesVector.push_back(new UImagesWidget(this));
+    UContextHelp::assign("images-widget.html#source", {imagesVector.back()});
     imagesVector.back()->setAccessibleName(QString("Images_")+RDK::sntoa(index).c_str());
     imagesVector.back()->setWindowTitle(QString("Images_")+RDK::sntoa(index).c_str());
 
@@ -2382,6 +2572,7 @@ void UGEngineControlWidget::addWatchesWidged()
 
     //создаем каждую новый виджет с именем Watches + номер
     watchesVector.push_back(new UWatchTab(this, application));
+    UContextHelp::assign("watch-window.html#layout", {watchesVector.back()});
     watchesVector.back()->setAccessibleName(QString("Watches_")+RDK::sntoa(index).c_str());
     watchesVector.back()->setWindowTitle(QString("Watches_")+RDK::sntoa(index).c_str());
 
@@ -2460,36 +2651,36 @@ void UGEngineControlWidget::writeSettings()
 {
     if(!application) return;
 
-    RDK::ProjectSettingsWriter projectSettings(QString::fromLocal8Bit(
-                         application->GetProjectPath().c_str())+"settings.qt",
-                       QSettings::IniFormat);
-    projectSettings.beginGroup(accessibleName());
-
-    auto user=NMSDK::Gui::preferences();
-    user.setValue("Ui/v1/Windows/Designer/geometry",saveGeometry());
-    user.setValue("Ui/v1/Windows/Designer/state",saveState());
-    if(!application->GetProjectOpenFlag())return;
-    user.beginGroup(NMSDK::Gui::projectUiKey(projectSettings.projectFile));
-    if(watchWindow)user.setValue("WatchGeometry",watchWindow->saveGeometry());
-    projectSettings.setValue("EnableComponentSpecialFormsQt", m_componentSpecialFormsEnabled);
-    projectSettings.setValue("EnableComponentSpecialFormsQt.MotionControl", m_componentSpecialFormsMotionControlEnabled);
-    projectSettings.setValue("EnableComponentSpecialFormsQt.PulseLib", m_componentSpecialFormsPulseLibEnabled);
-    projectSettings.setValue("EnableComponentSpecialFormsQt.BasicLib", m_componentSpecialFormsBasicLibEnabled);
-    projectSettings.setValue("EnableComponentSpecialFormsQt.CvBasicLib", m_componentSpecialFormsCvBasicLibEnabled);
-    projectSettings.setValue("EnableComponentSpecialFormsQt.HardwareLib", m_componentSpecialFormsHardwareLibEnabled);
-
-    if(imagesWindow)
+    if(!RDK::project_files::SettingsOutput::copying())
     {
-      user.setValue("ImagesGeometry", imagesWindow->saveGeometry());
-      user.setValue("ImagesState",    imagesWindow->saveState());
+        auto user=NMSDK::Gui::preferences();
+        user.setValue("Ui/v1/Windows/Designer/geometry",saveGeometry());
+        user.setValue("Ui/v1/Windows/Designer/state",saveState());
+        if(!application->GetProjectOpenFlag())return;
+        const auto path=QString::fromLocal8Bit(application->GetProjectPath().c_str())+"settings.qt";
+        user.beginGroup(NMSDK::Gui::projectUiKey(path));
+        if(watchWindow)user.setValue("WatchGeometry",watchWindow->saveGeometry());
+        if(imagesWindow)
+        {
+            user.setValue("ImagesGeometry", imagesWindow->saveGeometry());
+            user.setValue("ImagesState", imagesWindow->saveState());
+        }
+        writeComponentGuiSettings(user);
+        if(propertyChanger)propertyChanger->ASaveParameters();
     }
-
-    writeComponentGuiSettings(user);
-
-    if(propertyChanger)
-        propertyChanger->ASaveParameters();
-
-    projectSettings.endGroup();
+    // Closing without autosave writes personal preferences only. The flags
+    // below are read from the project or environment and are not user edits.
+    if(!RDK::project_files::SettingsOutput::active)return;
+    RDK::writeProjectSettings(application,[&](QSettings& projectSettings) {
+        projectSettings.beginGroup(accessibleName());
+        projectSettings.setValue("EnableComponentSpecialFormsQt", m_componentSpecialFormsEnabled);
+        projectSettings.setValue("EnableComponentSpecialFormsQt.MotionControl", m_componentSpecialFormsMotionControlEnabled);
+        projectSettings.setValue("EnableComponentSpecialFormsQt.PulseLib", m_componentSpecialFormsPulseLibEnabled);
+        projectSettings.setValue("EnableComponentSpecialFormsQt.BasicLib", m_componentSpecialFormsBasicLibEnabled);
+        projectSettings.setValue("EnableComponentSpecialFormsQt.CvBasicLib", m_componentSpecialFormsCvBasicLibEnabled);
+        projectSettings.setValue("EnableComponentSpecialFormsQt.HardwareLib", m_componentSpecialFormsHardwareLibEnabled);
+        projectSettings.endGroup();
+    });
 }
 
 void UGEngineControlWidget::readSettings()
@@ -2599,7 +2790,7 @@ void UGEngineControlWidget::showChannelsWidget (void)
 
 void UGEngineControlWidget::keyPressEvent(QKeyEvent *event)
 {
-    if(event->key() == Qt::Key_F1)
+    if(event->key() == Qt::Key_F1 && event->modifiers() == Qt::NoModifier && !event->isAutoRepeat())
     {
         openHelpWindow();
         event->accept();
@@ -2623,7 +2814,7 @@ static QMenu* ensureTopLevelMenu(QMenuBar* menuBar, const QString& title,
             return menu;
     }
 
-    QMenu* menu = new QMenu(title);
+    QMenu* menu = new QMenu(title, menuBar);
     if(insertBeforeTitle.isEmpty())
     {
         menuBar->addMenu(menu);
@@ -2726,6 +2917,7 @@ void UGEngineControlWidget::registerCustomWidget(const UCustomWidgetDescriptor &
         if(currentMenu)
         {
             QAction *action = currentMenu->addAction(descriptor.title);
+            UContextHelp::assign("designer.html#hosts", {action});
             if (!descriptor.shortcut.isEmpty())
             {
                 action->setShortcut(descriptor.shortcut);
@@ -2946,7 +3138,12 @@ void UGEngineControlWidget::AClearInterface(void)
 // Метод, вызываемый после загрузки проекта
 void UGEngineControlWidget::AAfterLoadProject(void)
 {
- setProperty("savedProjectSignature",projectSignature());
+ const auto opening=RDK::ProjectRevision::opening();
+ if(!property("savedProjectOpening").isValid() || property("savedProjectOpening").toULongLong()!=opening)
+ {
+  setProperty("savedProjectOpening",QVariant::fromValue<qulonglong>(opening));
+  setProperty("savedProjectSignature",projectSignature());
+ }
  UpdateInterface();
  syncMaxCalcTimeFromProject();
  updateCopyConfigFolderPathAction();
@@ -3000,7 +3197,15 @@ void UGEngineControlWidget::AAfterCalculate(void)
 // Сохраняет параметры интерфейса в xml
 void UGEngineControlWidget::ASaveParameters(RDK::USerStorageXML &xml)
 {
-    if(RDK::project_files::SettingsOutput::active)writeSettings();
+    if(RDK::project_files::SettingsOutput::active)
+    {
+        writeSettings();
+        // The container's parameter methods do not override the XML callbacks.
+        // Never transfer a previous project's timer data to a newly created one.
+        if(modernDiagram && modernDiagram->modernDiagramWidget() &&
+           property("savedProjectOpening").toULongLong()==RDK::ProjectRevision::opening())
+            modernDiagram->modernDiagramWidget()->SaveViewState();
+    }
     // Штатно: реестр MDI Watches/Images; тело каждого виджета пишет storage.
     xml.WriteInteger("WatchesCount", int(watchesVector.size()));
     xml.SelectNodeForce("Watches");
@@ -3028,6 +3233,9 @@ void UGEngineControlWidget::ASaveParameters(RDK::USerStorageXML &xml)
 // Загружает параметры интерфейса из xml
 void UGEngineControlWidget::ALoadParameters(RDK::USerStorageXML &xml)
 {
+    if(modernDiagram && modernDiagram->modernDiagramWidget())
+        modernDiagram->modernDiagramWidget()->LoadViewState();
+
     // Штатно: пересоздаём MDI-окна и выставляем accessibleName.
     // PlotDocument подтянет UIVisualControllerStorage на следующем проходе.
     size_t watches_size = watchesVector.size();
@@ -3541,6 +3749,7 @@ void UGEngineControlWidget::showComponentGuiHostMenu(UVisualControllerWidget* wi
     QAction* attachAction = menu.addAction("Attach to MDI");
     QAction* moveToTabHostAction = menu.addAction("Move to Tab Host...");
     QAction* moveToSecondaryDockAction = menu.addAction("Move to Secondary Host");
+    UContextHelp::assign("designer.html#hosts", {detachAction, attachAction, moveToTabHostAction, moveToSecondaryDockAction});
     detachAction->setEnabled(mode == UComponentGuiHostMode::Mdi ||
                              mode == UComponentGuiHostMode::TabHost ||
                              mode == UComponentGuiHostMode::SecondaryDock);
@@ -3659,6 +3868,11 @@ void UGEngineControlWidget::ensureComponentGuiQuickActionsInstalled(UVisualContr
     {
         panel = new QWidget(widget);
         panel->setObjectName(QStringLiteral("ComponentGuiQuickActionsPanel"));
+        // Docked and floating forms need the same menu as MDI tabs.
+        panel->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(panel, &QWidget::customContextMenuRequested, this, [this, widget, panel](const QPoint& point) {
+            showComponentGuiHostMenu(widget, panel->mapToGlobal(point));
+        });
         panel->setStyleSheet(QStringLiteral(
             "QWidget#ComponentGuiQuickActionsPanel {"
             " background: rgba(40,40,40,120);"
@@ -3686,6 +3900,9 @@ void UGEngineControlWidget::ensureComponentGuiQuickActionsInstalled(UVisualContr
         QToolButton* toTab = makeButton(QStringLiteral("To Tab"), tr("Move to Tab Host"));
         QToolButton* toSecondary = makeButton(QStringLiteral("To Secondary"), tr("Move to Secondary Host"));
 
+        // The form can leave the Designer tree when detached.
+        new UContextHelp(panel,application,"index.html",property("designerHelpLanguage").toString());
+        UContextHelp::assign("designer.html#hosts", {toMdi, toTab, toSecondary});
         connect(toMdi, &QToolButton::clicked, this, [this, widget]() {
             UComponentGuiContext context;
             if(!m_componentGuiService.tryGetContextByWidget(widget, context))
@@ -3854,12 +4071,7 @@ void UGEngineControlWidget::on_actionAbout_triggered()
 
 void UGEngineControlWidget::openHelpWindow(const QString& topic)
 {
- if(!helpWindow)
- {
-  helpWindow = new UHelpWindow(this, application);
- }
- helpWindow->showHelp(topic);
- UGuiWindowActivation::raiseAndActivateWidget(helpWindow);
+    if(guide)guide->open(topic);
 }
 
 void UGEngineControlWidget::openClassDescriptionWindow(const std::string& class_name)
@@ -3919,6 +4131,8 @@ void UGEngineControlWidget::createThemeMenu()
     m_darkThemeAction = themeMenu->addAction(tr("Dark"));
     m_darkThemeAction->setCheckable(true);
     themeGroup->addAction(m_darkThemeAction);
+
+    UContextHelp::assign("designer.html#theme", {m_lightThemeAction, m_darkThemeAction});
 
     // Connect theme actions
     connect(m_lightThemeAction, &QAction::triggered, this, [this]() {
@@ -3984,12 +4198,14 @@ void UGEngineControlWidget::createWorkspaceLayoutMenu()
         QAction* apply = workspaceMenu->addAction(label);
         connect(apply, &QAction::triggered, this, [this, key]() { applyNamedWorkspace(key); });
         QAction* save = workspaceMenu->addAction(tr("Save as \"%1\"…").arg(label));
+        UContextHelp::assign("designer.html#preset", {apply, save});
         connect(save, &QAction::triggered, this, [this, key]() { captureNamedWorkspace(key); });
     }
     workspaceMenu->addSeparator();
     QAction* reset = workspaceMenu->addAction(tr("Reset to factory layout"));
     connect(reset, &QAction::triggered, this, [this]() { applyNamedWorkspace(QStringLiteral("factory")); });
     QAction* captureFactory = workspaceMenu->addAction(tr("Capture factory layout"));
+    UContextHelp::assign("designer.html#preset", {reset, captureFactory});
     connect(captureFactory, &QAction::triggered, this, [this]() { captureNamedWorkspace(QStringLiteral("factory")); });
 
     ui->menuWindow->addSeparator();
@@ -4054,6 +4270,7 @@ void UGEngineControlWidget::updateRecentConfigsMenu()
         if (displayName.isEmpty())
             displayName = path;
         QAction* action = ui->menuRecentConfigs->addAction(displayName);
+        UContextHelp::assign("designer.html#open", {action});
         action->setData(path);
         action->setToolTip(path);
         connect(action, &QAction::triggered, this, [this, path]() { loadProjectExternal(path); });
@@ -4147,7 +4364,7 @@ void UGEngineControlWidget::switchToTheme(const QString& themeName)
 void SubWindowCloseIgnore::keyPressEvent(QKeyEvent *event)
 {
     // Forward F1 to parent window if it's UGEngineControlWidget
-    if(event->key() == Qt::Key_F1)
+    if(event->key() == Qt::Key_F1 && event->modifiers() == Qt::NoModifier && !event->isAutoRepeat())
     {
         QWidget* parent = parentWidget();
         while(parent)

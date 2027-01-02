@@ -1,4 +1,4 @@
-﻿#ifndef UENGINE_CONTROL_THREAD_H
+#ifndef UENGINE_CONTROL_THREAD_H
 #define UENGINE_CONTROL_THREAD_H
 
 #include <string>
@@ -37,6 +37,9 @@ typedef enum { csStopped=0, csRunning=1 } UCalcState;
 protected: // Параметры
 /// Индекс канала в библиотеке аналитики, управляемый тредом
 int EngineIndex;
+
+friend class UEngineControl;
+void ReindexStoppedChannel(int index);
 
 /// Режим счета
 /// 0 - простой расчет

@@ -5,6 +5,15 @@
 
 namespace NMSDK::Gui
 {
+// All sizes are in logical pixels. Only enlarge the unsaved initial Designer layout.
+inline QSize designerInitialSize(QSize form, QSize available, bool hasSavedGeometry)
+{
+    if (hasSavedGeometry || available.width() < 1280 || form.isEmpty() || available.isEmpty())
+        return form;
+    const auto target = QSize(1536, 940).boundedTo(available - QSize(64, 60));
+    return target.width() >= form.width() && target.height() >= form.height() ? target : form;
+}
+
 inline QRect fitWindowFrameToWorkArea(const QRect& frame, const QRect& workArea)
 {
     if (frame.isEmpty() || workArea.isEmpty())
